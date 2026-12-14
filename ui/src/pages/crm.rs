@@ -24,6 +24,9 @@ struct AgendaItem {
     related: String,
 }
 
+/// Open activities split into (overdue, today, next 7 days).
+type Agenda = (Vec<AgendaItem>, Vec<AgendaItem>, Vec<AgendaItem>);
+
 /// The record an activity belongs to, for display.
 fn related_label(d: &Database, a: &Activity) -> String {
     let pick = [
@@ -77,7 +80,7 @@ pub fn ActivitiesPage() -> impl IntoView {
         })
     });
 
-    let column = move |title: &'static str, tone: &'static str, empty: &'static str, pick: fn(&(Vec<AgendaItem>, Vec<AgendaItem>, Vec<AgendaItem>)) -> Vec<AgendaItem>| {
+    let column = move |title: &'static str, tone: &'static str, empty: &'static str, pick: fn(&Agenda) -> &Vec<AgendaItem>| {
         view! {
             <div class={format!("card agenda {tone}")}>
                 <div class="card-head">
@@ -86,7 +89,7 @@ pub fn ActivitiesPage() -> impl IntoView {
                 </div>
                 <div class="list">
                     {move || {
-                        let items = agenda.with(pick);
+                        let items = agenda.with(|g| pick(g).clone());
                         if items.is_empty() {
                             return view! { <p class="muted small">{empty}</p> }.into_any();
                         }
@@ -143,9 +146,9 @@ pub fn ActivitiesPage() -> impl IntoView {
                 </button>
             </PageHeader>
             <div class="grid-3 agenda-grid">
-                {column("Overdue", "late", "Nothing overdue. Nice!", |g| g.0.clone())}
-                {column("Today", "today", "Nothing planned for today.", |g| g.1.clone())}
-                {column("Next 7 days", "soon", "Nothing planned this week.", |g| g.2.clone())}
+                {column("Overdue", "late", "Nothing overdue. Nice!", |g| &g.0)}
+                {column("Today", "today", "Nothing planned for today.", |g| &g.1)}
+                {column("Next 7 days", "soon", "Nothing planned this week.", |g| &g.2)}
             </div>
             <h3 class="section-title">"All activities"</h3>
             <EntityPage kind=EntityKind::Activity hide_header=true/>

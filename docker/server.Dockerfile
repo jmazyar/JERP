@@ -13,6 +13,8 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     trunk build --release --public-url / \
+ && find dist -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.svg' -o -name '*.json' \) \
+      -exec gzip -k -9 {} + \
  && cargo build --release -p jerp-server \
  && cp target/release/jerp-server /jerp-server
 

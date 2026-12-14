@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::{Ctx, Database};
 use crate::model::*;
+use crate::records::{with_type, Record};
 
 const ROUNDS: usize = 4096;
 
@@ -146,6 +147,10 @@ impl Database {
     /// The desktop backend sends only this to the user interface. Password
     /// hashes never leave the backend, and areas the role has no access to
     /// (payroll, recruiting, accounting, the audit log) are left out.
+    /// The data `user` may see: everything for administrators; others do
+    /// not get the record kinds their role [`hides`], salaries and bank
+    /// details without payroll access, or the audit log. Nobody gets password
+    /// hashes. Signed out: published jobs only (careers page).
     pub fn view_for(&self, user: Option<&User>) -> Database {
         let Some(u) = user else {
             let mut jobs: Vec<Job> = self.jobs.iter().filter(|j| j.status == JobStatus::Published).cloned().collect();
@@ -173,26 +178,42 @@ impl Database {
         if role != Role::Admin {
             d.audit_log.clear();
         }
+        for kind in HIDEABLE {
+            if hides(role, kind) {
+                with_type!(kind, T => T::coll_mut(&mut d).clear());
+            }
+        }
         if !role.can(Module::Payroll) {
-            d.payslips.clear();
             for e in &mut d.employees {
                 e.salary = 0.0;
                 e.iban.clear();
             }
         }
-        if !role.can(Module::Recruiting) {
-            d.candidates.clear();
-            d.interviews.clear();
-            d.offers.clear();
-            d.email_templates.clear();
-        }
-        if !role.can(Module::Finance) {
-            d.journal_entries.clear();
-            d.bank_transactions.clear();
-            d.budgets.clear();
-        }
         d.comments.retain(|c| role.can(c.record_kind.module()));
         d
+    }
+}
+
+/// Record kinds that only some roles see at all.
+const HIDEABLE: [EntityKind; 8] = [
+    EntityKind::Payslip,
+    EntityKind::Candidate,
+    EntityKind::Interview,
+    EntityKind::Offer,
+    EntityKind::EmailTemplate,
+    EntityKind::JournalEntry,
+    EntityKind::BankTransaction,
+    EntityKind::Budget,
+];
+
+/// True when `role` must not see any record of `kind` (see [`Database::view_for`]).
+pub fn hides(role: Role, kind: EntityKind) -> bool {
+    use EntityKind as K;
+    match kind {
+        K::Payslip => !role.can(Module::Payroll),
+        K::Candidate | K::Interview | K::Offer | K::EmailTemplate => !role.can(Module::Recruiting),
+        K::JournalEntry | K::BankTransaction | K::Budget => !role.can(Module::Finance),
+        _ => false,
     }
 }
 

@@ -2,7 +2,7 @@
 
 use jerp_core::money::SumExact;
 use jerp_core::util::{add_days, add_months, month_start, year_start};
-use jerp_core::Statement;
+use jerp_core::{Command, Role, Statement};
 use leptos::prelude::*;
 
 use crate::api;
@@ -308,6 +308,12 @@ pub fn Reports() -> impl IntoView {
         ("all", "All time"),
     ];
 
+    // Period closing: by default up to the end of last month.
+    let close_until = RwSignal::new(add_days(&month_start(&today), -1));
+    let closed = move || st.db.with(|d| d.settings.books_closed_until.clone());
+    let is_admin = move || st.user.with(|u| u.as_ref().is_some_and(|u| u.role == Role::Admin));
+    let close = move |_| st.run(Command::CloseBooks { until: close_until.get_untracked() }, |_| {});
+
     view! {
         <div class="page">
             <PageHeader title="Financial reports" icon="chart" subtitle="Live statements built from posted journal entries.">
@@ -315,22 +321,38 @@ pub fn Reports() -> impl IntoView {
             </PageHeader>
             <div class="tabs">{tabs}</div>
             <div class="card filters">
-                <div class="field">
+                <label class="field">
                     <span class="label">"Period"</span>
                     <select on:change=move |ev| set_preset(event_target_value(&ev))>
                         {presets.into_iter().map(|(v, l)| view! { <option value=v selected={v == "year"}>{l}</option> }).collect_view()}
                     </select>
-                </div>
-                <div class="field">
+                </label>
+                <label class="field">
                     <span class="label">"From"</span>
                     <input type="date" prop:value=move || from.get() on:input=move |ev| from.set(event_target_value(&ev))/>
-                </div>
-                <div class="field">
+                </label>
+                <label class="field">
                     <span class="label">"To / as of"</span>
                     <input type="date" prop:value=move || to.get() on:input=move |ev| to.set(event_target_value(&ev))/>
-                </div>
+                </label>
             </div>
             <div class="card print-area">{content}</div>
+            <div class="card no-print">
+                <div class="card-head"><h3>"Period closing"</h3></div>
+                <div class="pad">
+                    <p class="muted">
+                        {move || match closed() {
+                            c if c.is_empty() => "All periods are open. Close the books after the month-end work, so nothing can be posted into finished months.".to_string(),
+                            c => format!("The books are closed up to {c}. Nothing can be posted on or before that date."),
+                        }}
+                        {move || is_admin().then_some(" To reopen, close up to an earlier date (or clear the date).")}
+                    </p>
+                    <div class="inline-form">
+                        <input type="date" aria-label="Close books up to" prop:value=move || close_until.get() on:input=move |ev| close_until.set(event_target_value(&ev))/>
+                        <button class="btn primary" disabled=move || st.busy.get() on:click=close><Icon name="lock"/>" Close books up to this date"</button>
+                    </div>
+                </div>
+            </div>
         </div>
     }
 }

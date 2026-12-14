@@ -21,5 +21,6 @@ features = [
   "Window", "Document", "Element", "HtmlElement", "HtmlInputElement",
   "HtmlAnchorElement", "Storage", "Location", "Blob", "BlobPropertyBag",
   "Url", "File", "FileList", "DragEvent", "DataTransfer", "KeyboardEvent",
-  "Event", "EventTarget", "MediaQueryList",
+  "Event", "EventTarget", "MediaQueryList", "Node", "NodeList", "FocusOptions",
+  "DomRectList",
 ]

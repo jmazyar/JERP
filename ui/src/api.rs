@@ -9,7 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use jerp_core::{Command, Database, Envelope, ExecResult, LoginResult, User};
+use jerp_core::{Command, Database, Delta, Envelope, Id, LoginResult, Outcome, SyncResult, User};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -105,6 +105,17 @@ thread_local! {
     static SERVER: Cell<bool> = const { Cell::new(false) };
     /// The server revision of the data on screen.
     static SHOWN: Cell<u64> = const { Cell::new(0) };
+    /// Goes up with every sign-in and sign-out: replies to requests sent
+    /// before are not shown (they belong to another user's screen).
+    static SESSION: Cell<u64> = const { Cell::new(0) };
+}
+
+fn session_gen() -> u64 {
+    SESSION.with(|s| s.get())
+}
+
+fn new_session() {
+    SESSION.with(|s| s.set(s.get() + 1));
 }
 
 pub fn is_tauri() -> bool {
@@ -182,12 +193,15 @@ pub async fn touch() -> bool {
     call("touch", &[]).await.map(|r| r == "1").unwrap_or(true)
 }
 
-/// Company server: the latest data, unless what is on screen is already as new.
-/// Show the result straight away (no `await` before `db.set`).
-pub async fn load_newer() -> Result<Option<Database>, String> {
-    let (json, rev) = call_rev("load", &[("background", "1".into())]).await?;
-    let db: Database = serde_json::from_str(&json).map_err(|e| format!("Corrupt data: {e}"))?;
-    Ok(show(rev).then_some(db))
+/// Company server: what changed since the data on screen (whose newest audit
+/// entry is `audit_after`), unless newer data is already on screen.
+/// Merge the result straight away (no `await` before it).
+pub async fn load_newer(audit_after: Id) -> Result<Option<Delta>, String> {
+    let gen = session_gen();
+    let args = [("background", "1".into()), ("since", rev().to_string()), ("audit_after", audit_after.to_string())];
+    let (json, rev) = call_rev("changes", &args).await?;
+    let delta: Delta = serde_json::from_str(&json).map_err(|e| format!("Corrupt data: {e}"))?;
+    Ok((gen == session_gen() && show(rev)).then_some(delta))
 }
 
 /// Local time as `YYYY-MM-DDTHH:MM:SS`.
@@ -313,6 +327,7 @@ pub async fn login(username: &str, password: &str) -> Result<(User, Database), S
     if remote() {
         let (json, rev) = call_rev("login", &[("username", username.to_string()), ("password", password.to_string())]).await?;
         let r: LoginResult = serde_json::from_str(&json).map_err(|e| format!("Bad response: {e}"))?;
+        new_session();
         show(rev);
         return Ok((r.user, r.db));
     }
@@ -325,8 +340,14 @@ pub async fn login(username: &str, password: &str) -> Result<(User, Database), S
     })
 }
 
+/// Wait `ms` milliseconds.
+pub async fn sleep(ms: i32) {
+    jerp_sleep(ms).await;
+}
+
 /// Sign out. Desktop: returns the signed-out data (careers page only).
 pub async fn logout() -> Option<Database> {
+    new_session();
     if remote() {
         let (json, rev) = call_rev("logout", &[]).await.ok()?;
         let db = serde_json::from_str(&json).ok()?;
@@ -364,7 +385,9 @@ pub async fn startup_notice() -> Option<String> {
     call("startup_notice", &[]).await.ok().filter(|s| !s.is_empty())
 }
 
-/// Run a command as `user`; returns the outcome and the new state.
+/// Run a command as `user`; returns the outcome and how the data changed
+/// (company server: only what changed since the data on screen, whose newest
+/// audit entry is `audit_after`).
 /// (Desktop and server: the backend uses its own session and ignores `user`.)
 ///
 /// `base` is the revision the screen was opened at: the server refuses to
@@ -372,8 +395,9 @@ pub async fn startup_notice() -> Option<String> {
 ///
 /// The flag is false when newer data is already on screen (a refresh
 /// overtook this reply): then show the outcome but keep the data.
-pub async fn exec(user: String, cmd: Command, base: Option<u64>) -> Result<(ExecResult, bool), String> {
+pub async fn exec(user: String, cmd: Command, base: Option<u64>, audit_after: Id) -> Result<(Outcome, Delta, bool), String> {
     let env = Envelope { user, now: now(), cmd };
+    let gen = session_gen();
     if remote() {
         let req = serde_json::to_string(&env).map_err(|e| e.to_string())?;
         let mut args = vec![("req", req)];
@@ -382,7 +406,10 @@ pub async fn exec(user: String, cmd: Command, base: Option<u64>) -> Result<(Exec
             // The same id on every try: the server runs the command only once,
             // even when a reply was lost on the way back.
             args.push(("request_id", jerp_request_id()));
+            args.push(("since", rev().to_string()));
         }
+        // Reply with the changes only (server and desktop).
+        args.push(("audit_after", audit_after.to_string()));
         let mut tries = 0;
         let (json, rev) = loop {
             match call_rev("execute", &args).await {
@@ -393,9 +420,10 @@ pub async fn exec(user: String, cmd: Command, base: Option<u64>) -> Result<(Exec
                 other => break other?,
             }
         };
-        let result: ExecResult = serde_json::from_str(&json).map_err(|e| format!("Bad response: {e}"))?;
-        let fresh = show(rev);
-        return Ok((result, fresh));
+        let r: SyncResult = serde_json::from_str(&json).map_err(|e| format!("Bad response: {e}"))?;
+        let (outcome, delta) = (r.outcome, r.delta);
+        let fresh = gen == session_gen() && show(rev);
+        return Ok((outcome, delta, fresh));
     }
     LOCAL.with(|l| {
         let mut guard = l.borrow_mut();
@@ -406,7 +434,7 @@ pub async fn exec(user: String, cmd: Command, base: Option<u64>) -> Result<(Exec
             *db = before; // keep memory and storage in step
             return Err(e);
         }
-        Ok((ExecResult { outcome, db: db.clone() }, true))
+        Ok((outcome, Delta::full(db.clone()), true))
     })
 }
 

@@ -144,7 +144,7 @@ pub fn Board(kind: EntityKind) -> impl IntoView {
                 .collect_view()
         };
         view! {
-            <select class="filter-select" on:change=move |ev| filter.set(event_target_value(&ev).parse::<u64>().ok())>
+            <select class="filter-select" aria-label="Filter" on:change=move |ev| filter.set(event_target_value(&ev).parse::<u64>().ok())>
                 <option value="">{all}</option>
                 {opts}
             </select>
@@ -169,9 +169,9 @@ pub fn Board(kind: EntityKind) -> impl IntoView {
             .map(|(ci, stage)| {
                 let stage: &'static str = stage;
                 let in_col = move || cards.with(|cs| cs.iter().filter(|c| vstr(&c.value, field) == stage).cloned().collect::<Vec<_>>());
-                let count = move || in_col().len();
+                let count = move || cards.with(|cs| cs.iter().filter(|c| vstr(&c.value, field) == stage).count());
                 let sum = move || {
-                    let total: f64 = in_col().iter().map(|c| c.amount).sum_exact();
+                    let total: f64 = cards.with(|cs| cs.iter().filter(|c| vstr(&c.value, field) == stage).map(|c| c.amount).sum_exact());
                     if total > 0.0 { fmt::compact(total, &st.currency()) } else { String::new() }
                 };
                 let prev = if ci > 0 { Some(cols[ci - 1]) } else { None };
@@ -196,9 +196,15 @@ pub fn Board(kind: EntityKind) -> impl IntoView {
                             <span class="col-sum muted">{sum}</span>
                         </header>
                         <div class="column-body">
-                            {move || in_col().into_iter().map(|c| {
+                            {move || {
+                                let list = in_col();
+                                if list.is_empty() {
+                                    return view! { <p class="muted small center column-empty">"No cards yet"</p> }.into_any();
+                                }
+                                list.into_iter().map(|c| {
                                 let id = c.id;
                                 let v = c.value.clone();
+                                let v2 = v.clone();
                                 let person = c.person.clone();
                                 let chip = c.chip.clone();
                                 let badge = matches!(kind, EntityKind::Task | EntityKind::Case);
@@ -215,7 +221,14 @@ pub fn Board(kind: EntityKind) -> impl IntoView {
                                             dragging.set(Some(id));
                                         }
                                         on:dragend=move |_| dragging.set(None)
+                                        tabindex="0"
                                         on:click=move |_| open.set(Some(v.clone()))
+                                        on:keydown=move |ev| {
+                                            // Enter on the card itself, not on its move buttons.
+                                            if ev.key() == "Enter" && ev.target() == ev.current_target() {
+                                                open.set(Some(v2.clone()));
+                                            }
+                                        }
                                     >
                                         <div class="kcard-top">
                                             <strong>{c.title.clone()}</strong>
@@ -242,7 +255,8 @@ pub fn Board(kind: EntityKind) -> impl IntoView {
                                         </div>
                                     </article>
                                 }
-                            }).collect_view()}
+                            }).collect_view().into_any()
+                            }}
                         </div>
                     </section>
                 }

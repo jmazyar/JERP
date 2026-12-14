@@ -33,6 +33,7 @@ impl Database {
         if lines.is_empty() {
             return Ok(None);
         }
+        self.check_open(date)?;
         let dr: f64 = lines.iter().map(|l| l.debit).sum_exact();
         let cr: f64 = lines.iter().map(|l| l.credit).sum_exact();
         if !same_amount(dr, cr) {
@@ -48,6 +49,71 @@ impl Database {
             ..Default::default()
         };
         Ok(Some(self.add(je)))
+    }
+
+    /// Refuse postings in a closed period.
+    pub(crate) fn check_open(&self, date: &str) -> Result<(), String> {
+        let closed = self.settings.books_closed_until.as_str();
+        if !closed.is_empty() && date <= closed {
+            return Err(format!(
+                "The books are closed up to {closed}. Use a later date, or ask an administrator to reopen the period."
+            ));
+        }
+        Ok(())
+    }
+
+    /// Close the books up to `until` (inclusive). An earlier date (or none)
+    /// reopens periods, which only administrators may do.
+    pub(crate) fn close_books(&mut self, ctx: &Ctx, until: &str) -> Result<Outcome, String> {
+        let until = match until.trim() {
+            "" => String::new(),
+            d => fmt_iso(parse_date(d).ok_or("Enter the closing date like 2026-11-30")?),
+        };
+        let until = until.as_str();
+        // Today is still open: goods arrive and are shipped today.
+        if until >= ctx.today.as_str() {
+            return Err("The books can only be closed up to yesterday".into());
+        }
+        let current = self.settings.books_closed_until.clone();
+        if until == current {
+            return Err(if until.is_empty() { "All periods are already open".into() } else { format!("The books are already closed up to {until}") });
+        }
+        let reopening = until < current.as_str();
+        if reopening && !self.user_by_name(&ctx.user).is_some_and(|u| u.role == Role::Admin) {
+            return Err("Only an administrator can reopen a closed period".into());
+        }
+        if !reopening {
+            // Drafts in the period could never be posted afterwards.
+            let drafts: Vec<String> = self
+                .invoices
+                .iter()
+                .filter(|d| d.status == InvoiceStatus::Draft && !d.date.is_empty() && d.date.as_str() <= until)
+                .map(|d| d.number.clone())
+                .chain(self.bills.iter().filter(|d| d.status == InvoiceStatus::Draft && !d.date.is_empty() && d.date.as_str() <= until).map(|d| d.number.clone()))
+                .chain(
+                    self.journal_entries
+                        .iter()
+                        .filter(|d| d.status == DocStatus::Draft && !d.date.is_empty() && d.date.as_str() <= until)
+                        .map(|d| d.number.clone()),
+                )
+                .collect();
+            if !drafts.is_empty() {
+                let shown: Vec<&str> = drafts.iter().take(5).map(|s| s.as_str()).collect();
+                return Err(format!(
+                    "{} draft document(s) are dated on or before {until}: {}{}. Post them or change their date first.",
+                    drafts.len(),
+                    shown.join(", "),
+                    if drafts.len() > 5 { " …" } else { "" }
+                ));
+            }
+        }
+        self.settings.books_closed_until = until.to_string();
+        let msg = match (until.is_empty(), reopening) {
+            (true, _) => "All periods are open again".to_string(),
+            (false, true) => format!("Books reopened: now closed up to {until}"),
+            (false, false) => format!("Books closed up to {until}"),
+        };
+        Ok(Outcome::new(msg, None, None))
     }
 
     /// Post the mirror image of an existing entry.
@@ -90,6 +156,7 @@ impl Database {
         if je.status != DocStatus::Draft {
             return Err("Only draft entries can be posted".into());
         }
+        self.check_open(&je.date)?;
         if je.lines.len() < 2 {
             return Err("A journal entry needs at least two lines".into());
         }

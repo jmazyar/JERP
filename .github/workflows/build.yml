@@ -126,6 +126,54 @@ jobs:
         if: always()
         run: cat server.log || true
 
+  browser:
+    name: Test in a real browser (sign-in, conflicts, live updates, idle sign-out)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the company server with demo data
+        run: |
+          printf 'POSTGRES_PASSWORD=jerp-ci-db\nJERP_MODE=development\nJERP_START=demo\n' > ci.env
+          docker compose -p jerp-ci --env-file ci.env up -d --build --wait db app
+      - name: Browser tests (Playwright, Chromium)
+        run: |
+          docker run --rm --network jerp-ci_default -v "$PWD/server/tests:/tests:ro" \
+            mcr.microsoft.com/playwright/python:v1.49.1-noble \
+            sh -c "pip install -q --break-system-packages playwright==1.49.1 && python3 /tests/browser.py http://app:8080"
+      - name: Server log
+        if: always()
+        run: docker compose -p jerp-ci --env-file ci.env logs app || true
+
+  scale:
+    name: Load test and upgrade from the last release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags, for the upgrade test
+      - name: Upgrade from the last release
+        run: |
+          printf 'POSTGRES_PASSWORD=jerp-ci-db\nJERP_MODE=development\nJERP_START=demo\n' > ci.env
+          last=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          if [ -z "$last" ]; then echo "No release yet: skipping the upgrade test"; exit 0; fi
+          echo "Upgrading from $last"
+          mkdir old && git archive "$last" | tar -x -C old
+          docker build -q -t jerp-server:upgrade-from -f old/docker/server.Dockerfile old
+          # Older images may lack the health check: upgrade.py waits for the server itself.
+          JERP_IMAGE=jerp-server:upgrade-from docker compose -p jerp-ci --env-file ci.env up -d db app
+          (cd server/tests && python3 upgrade.py before http://localhost:8080)
+          docker compose -p jerp-ci --env-file ci.env rm -sf app
+          docker compose -p jerp-ci --env-file ci.env up -d --build --wait db app
+          (cd server/tests && python3 upgrade.py after http://localhost:8080)
+          docker compose -p jerp-ci --env-file ci.env down -v
+      - name: Load test (50 people, a company with 20,000 more invoices)
+        run: |
+          docker compose -p jerp-ci --env-file ci.env up -d --build --wait db app
+          cd server/tests && python3 load.py http://localhost:8080 --users 50 --seconds 30 --invoices 20000
+      - name: Server log
+        if: always()
+        run: docker compose -p jerp-ci --env-file ci.env logs --tail 200 app || true
+
   # ── 2. Web (static site, runs fully in the browser) ───────────────────────
   web:
     name: Web

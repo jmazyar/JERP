@@ -18,20 +18,20 @@ pub fn SettingsPage() -> impl IntoView {
     let text = move |label: &'static str, get: fn(&Settings) -> String, put: fn(&mut Settings, String)| {
         let initial = s.with_untracked(get);
         view! {
-            <div class="field">
+            <label class="field">
                 <span class="label">{label}</span>
                 <input type="text" value=initial on:input=move |ev| { let v = event_target_value(&ev); s.update(|x| put(x, v)); }/>
-            </div>
+            </label>
         }
     };
     let number = move |label: &'static str, get: fn(&Settings) -> f64, put: fn(&mut Settings, f64)| {
         let initial = fmt::num(s.with_untracked(get)).replace(',', "");
         view! {
-            <div class="field">
+            <label class="field">
                 <span class="label">{label}</span>
                 <input type="number" step="0.01" class="num" value=initial
                     on:input=move |ev| { let v = event_target_value(&ev).parse::<f64>().unwrap_or(0.0); s.update(|x| put(x, v)); }/>
-            </div>
+            </label>
         }
     };
 
@@ -40,7 +40,7 @@ pub fn SettingsPage() -> impl IntoView {
     view! {
         <div class="page narrow">
             <PageHeader title="Company settings" icon="settings" subtitle="Your company details, currency, taxes and appearance.">
-                <button class="btn primary" on:click=save><Icon name="check"/><span>"Save settings"</span></button>
+                <button class="btn primary" on:click=save disabled=move || st.busy.get()><Icon name="check"/><span>"Save settings"</span></button>
             </PageHeader>
             <div class="card">
                 <div class="card-head"><h3>"Company"</h3></div>
@@ -322,8 +322,8 @@ pub fn AssetsPage() -> impl IntoView {
     view! {
         <div class="page">
             <PageHeader title="Fixed assets" icon="monitor" subtitle="Equipment, machinery and vehicles with straight-line depreciation.">
-                <input type="month" class="month-input" prop:value=move || period.get() on:input=move |ev| period.set(event_target_value(&ev))/>
-                <button class="btn ghost" on:click=run><Icon name="play"/><span>"Run depreciation"</span></button>
+                <input type="month" class="month-input" aria-label="Depreciation period" prop:value=move || period.get() on:input=move |ev| period.set(event_target_value(&ev))/>
+                <button class="btn ghost" on:click=run disabled=move || st.busy.get()><Icon name="play"/><span>"Run depreciation"</span></button>
                 <button class="btn primary" on:click=move |_| st.open(EntityKind::Asset, 0)><Icon name="plus"/><span>"New asset"</span></button>
             </PageHeader>
             <EntityPage kind=EntityKind::Asset hide_header=true/>

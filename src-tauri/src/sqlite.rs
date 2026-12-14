@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use jerp_core::store::{Changes, Snapshot};
-use jerp_core::{Database, Id};
+use jerp_core::{Database, EntityKind, Id};
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// How many audit entries are loaded into memory (all of them stay on disk).
@@ -69,12 +69,13 @@ impl Store {
             let it = stmt.query_map([AUDIT_IN_MEMORY], |r| Ok((r.get::<_, i64>(0)? as Id, r.get::<_, String>(1)?))).map_err(err)?;
             it.collect::<Result<_, _>>().map_err(err)?
         };
+        let snapshot = Snapshot::from_stored(&meta, &rows, audit.last().map(|(id, a)| (*id, a.as_str())));
         let db = Database::from_rows(
             &meta,
-            rows.iter().map(|(k, _, d)| (k.clone(), d.clone())).collect(),
-            audit.iter().map(|(_, a)| a.clone()).collect(),
+            rows.into_iter().map(|(k, _, d)| (k, d)).collect(),
+            audit.into_iter().map(|(_, a)| a).collect(),
         )?;
-        self.snapshot = Snapshot::from_stored(&meta, &rows, audit.last().map(|(id, a)| (*id, a.as_str())));
+        self.snapshot = snapshot;
         // Store whatever the upgrade changed (usually nothing).
         self.write(&db)?;
         Ok(db)
@@ -82,13 +83,28 @@ impl Store {
 
     /// Write the changes since the last write, in one transaction.
     pub fn write(&mut self, db: &Database) -> Result<(), String> {
-        let (changes, next) = self.snapshot.diff(db)?;
+        self.write_since(db, None).map(drop)
+    }
+
+    /// Like [`Store::write`]; `before`, the data as last written, makes
+    /// finding the changes much faster. Returns the records written or deleted.
+    pub fn write_since(&mut self, db: &Database, before: Option<&Database>) -> Result<Vec<(EntityKind, Id)>, String> {
+        let (changes, next) = match before {
+            Some(b) => self.snapshot.diff_since(b, db)?,
+            None => self.snapshot.diff(db)?,
+        };
         if changes.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         apply(&mut self.conn, &changes).map_err(|e| format!("Could not save data: {e}"))?;
         self.snapshot = next;
-        Ok(())
+        Ok(changes
+            .upserts
+            .iter()
+            .map(|r| (r.kind.as_str(), r.id))
+            .chain(changes.deletes.iter().map(|(k, id)| (k.as_str(), *id)))
+            .filter_map(|(k, id)| EntityKind::parse(k).map(|k| (k, id)))
+            .collect())
     }
 }
 

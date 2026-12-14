@@ -98,7 +98,7 @@ pub fn App() -> impl IntoView {
     on_key.forget();
 
     // Re-render the root only when signing in or out, not on every user update.
-    let signed_in = Memo::new(move |_| st.user.with(|u| u.is_some()));
+    let signed_in = Memo::new(move |_| !st.leaving.get() && st.user.with(|u| u.is_some()));
     view! {
         {move || {
             if let Some(e) = st.load_error.get() {
@@ -147,17 +147,27 @@ fn Login() -> impl IntoView {
     let username = RwSignal::new(if api::is_server() { String::new() } else { String::from("admin") });
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
+    let signing_in = RwSignal::new(false);
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        if signing_in.get_untracked() {
+            return;
+        }
         let (u, p) = (username.get_untracked(), password.get_untracked());
+        signing_in.set(true);
         leptos::task::spawn_local(async move {
             match api::login(&u, &p).await {
                 Ok((user, db)) => {
                     error.set(None);
+                    signing_in.set(false);
                     st.db.set(db);
+                    // Signing in removes this form: touch none of its signals after this.
                     st.login(user);
                 }
-                Err(e) => error.set(Some(e)),
+                Err(e) => {
+                    error.set(Some(e));
+                    signing_in.set(false);
+                }
             }
         });
     };
@@ -188,16 +198,18 @@ fn Login() -> impl IntoView {
                 <form class="login-card" on:submit=submit>
                     <h2>"Welcome back"</h2>
                     <p class="muted">"Sign in to your workspace"</p>
-                    <div class="field">
+                    <label class="field">
                         <span class="label">"Username"</span>
-                        <input type="text" autocomplete="username" prop:value=move || username.get() on:input=move |ev| username.set(event_target_value(&ev))/>
-                    </div>
-                    <div class="field">
+                        <input type="text" autocomplete="username" required prop:value=move || username.get() on:input=move |ev| username.set(event_target_value(&ev))/>
+                    </label>
+                    <label class="field">
                         <span class="label">"Password"</span>
                         <input type="password" autocomplete="current-password" prop:value=move || password.get() on:input=move |ev| password.set(event_target_value(&ev))/>
-                    </div>
-                    {move || error.get().map(|e| view! { <div class="form-error"><Icon name="alert"/>{e}</div> })}
-                    <button type="submit" class="btn primary block">"Sign in"</button>
+                    </label>
+                    {move || error.get().map(|e| view! { <div class="form-error" role="alert"><Icon name="alert"/>{e}</div> })}
+                    <button type="submit" class="btn primary block" disabled=move || signing_in.get()>
+                        {move || if signing_in.get() { "Signing in…" } else { "Sign in" }}
+                    </button>
                     // A company server holds real accounts: no demo shortcuts there.
                     {(!api::is_server()).then(|| view! {
                         <div class="demo-users">
@@ -428,7 +440,7 @@ fn Topbar() -> impl IntoView {
     let st = use_app();
     let menu = RwSignal::new(false);
     let title = move || st.page.get().info().title;
-    let name = move || st.user.with(|u| u.as_ref().map(|u| u.title_name()).unwrap_or_default());
+    let name = move || st.user.with(|u| u.as_ref().map(display_name).unwrap_or_default());
     let role = move || st.user.with(|u| u.as_ref().map(|u| crate::fmt::humanize(u.role.as_str())).unwrap_or_default());
     let change_pw = move |_| {
         menu.set(false);
@@ -438,16 +450,16 @@ fn Topbar() -> impl IntoView {
     };
     view! {
         <header class="topbar">
-            <button class="icon-btn only-sm" title="Menu" on:click=move |_| st.nav_open.update(|o| *o = !*o)><Icon name="menu"/></button>
+            <button class="icon-btn only-sm" title="Menu" aria-label="Menu" on:click=move |_| st.nav_open.update(|o| *o = !*o)><Icon name="menu"/></button>
             <h2 class="topbar-title">{title}</h2>
             <GlobalSearch/>
             <div class="topbar-actions">
-                {move || st.busy.get().then(|| view! { <div class="spinner sm" title="Working…"></div> })}
-                <button class="icon-btn" title="Toggle dark mode" on:click=move |_| st.dark.update(|d| *d = !*d)>
+                {move || st.busy.get().then(|| view! { <div class="spinner sm" title="Working…" role="status" aria-label="Working…"></div> })}
+                <button class="icon-btn" title="Toggle dark mode" aria-label="Toggle dark mode" on:click=move |_| st.dark.update(|d| *d = !*d)>
                     {move || if st.dark.get() { view! { <Icon name="sun"/> }.into_any() } else { view! { <Icon name="moon"/> }.into_any() }}
                 </button>
                 <div class="user-menu">
-                    <button class="user-chip" on:click=move |_| menu.update(|m| *m = !*m)>
+                    <button class="user-chip" aria-label="Account menu" aria-haspopup="menu" aria-expanded=move || menu.get().to_string() on:click=move |_| menu.update(|m| *m = !*m)>
                         {move || view! { <Avatar name=name()/> }}
                         <span class="user-text hide-sm"><strong>{name}</strong><small>{role}</small></span>
                         <Icon name="chevron-down" class="hide-sm"/>
@@ -467,17 +479,12 @@ fn Topbar() -> impl IntoView {
     }
 }
 
-trait TitleName {
-    fn title_name(&self) -> String;
-}
-
-impl TitleName for jerp_core::User {
-    fn title_name(&self) -> String {
-        if self.full_name.trim().is_empty() {
-            self.username.clone()
-        } else {
-            self.full_name.clone()
-        }
+/// Full name, or the username when no name is set.
+fn display_name(u: &jerp_core::User) -> String {
+    if u.full_name.trim().is_empty() {
+        u.username.clone()
+    } else {
+        u.full_name.clone()
     }
 }
 
@@ -485,6 +492,14 @@ impl TitleName for jerp_core::User {
 fn GlobalSearch() -> impl IntoView {
     let st = use_app();
     let q = RwSignal::new(String::new());
+    // Esc closes the result list.
+    Effect::new(move |prev: Option<u32>| {
+        let n = st.esc.get();
+        if prev.is_some() {
+            q.set(String::new());
+        }
+        n
+    });
     let results = Memo::new(move |_| {
         let query = q.get().trim().to_lowercase();
         if query.chars().count() < 2 {
@@ -533,28 +548,77 @@ fn GlobalSearch() -> impl IntoView {
         });
         out
     });
+    // Highlighted result (ArrowUp/ArrowDown move it, Enter opens it).
+    let hi = RwSignal::new(0usize);
+    let showing = move || q.with(|s| s.trim().chars().count() >= 2);
+    let active = move || {
+        let n = results.with(|r| r.len());
+        (showing() && n > 0).then(|| hi.get().min(n - 1))
+    };
+    let on_key = move |e: web_sys::KeyboardEvent| {
+        let n = results.with_untracked(|r| r.len());
+        if !showing() || n == 0 {
+            return;
+        }
+        let cur = hi.get_untracked().min(n - 1);
+        let next = match e.key().as_str() {
+            "ArrowDown" => (cur + 1) % n,
+            "ArrowUp" => (cur + n - 1) % n,
+            "Enter" => {
+                e.prevent_default();
+                if let Some((k, id, _, _)) = results.with_untracked(|r| r.get(cur).cloned()) {
+                    q.set(String::new());
+                    st.open(k, id);
+                }
+                return;
+            }
+            _ => return,
+        };
+        e.prevent_default();
+        hi.set(next);
+        if let Some(el) = document().get_element_by_id(&format!("gs-item-{next}")) {
+            el.scroll_into_view_with_bool(false);
+        }
+    };
     view! {
         <div class="global-search">
             <Icon name="search"/>
             <input
                 id="global-search"
                 type="search"
+                role="combobox"
+                aria-label="Search records"
+                aria-autocomplete="list"
+                aria-controls="global-search-list"
+                aria-expanded=move || if showing() { "true" } else { "false" }
+                aria-activedescendant=move || active().map(|i| format!("gs-item-{i}"))
                 placeholder="Search accounts, contacts, deals, people…  (Ctrl K)"
                 prop:value=move || q.get()
-                on:input=move |ev| q.set(event_target_value(&ev))
+                on:input=move |ev| { hi.set(0); q.set(event_target_value(&ev)) }
+                on:keydown=on_key
             />
             {move || {
                 let r = results.get();
-                (!q.get().trim().is_empty() && q.get().trim().chars().count() >= 2).then(|| {
+                showing().then(|| {
                     if r.is_empty() {
-                        view! { <div class="search-results"><p class="muted pad">"No matches"</p></div> }.into_any()
+                        view! { <div class="search-results" id="global-search-list"><p class="muted pad">"No matches"</p></div> }.into_any()
                     } else {
                         let items = r
                             .into_iter()
-                            .map(|(k, id, title, label)| {
+                            .enumerate()
+                            .map(|(i, (k, id, title, label))| {
                                 let icon = jerp_core::meta(k).icon;
                                 view! {
-                                    <button class="search-item" on:click=move |_| { q.set(String::new()); st.open(k, id); }>
+                                    <button
+                                        class="search-item"
+                                        class:active=move || active() == Some(i)
+                                        id=format!("gs-item-{i}")
+                                        role="option"
+                                        aria-selected=move || if active() == Some(i) { "true" } else { "false" }
+                                        tabindex="-1"
+                                        on:mousemove=move |_| if hi.get_untracked() != i { hi.set(i) }
+                                        on:click=move |_| { q.set(String::new()); st.open(k, id); }
+                                    >
                                         <Icon name=icon/>
                                         <span>{title}</span>
                                         <small class="muted">{label}</small>
@@ -562,7 +626,7 @@ fn GlobalSearch() -> impl IntoView {
                                 }
                             })
                             .collect_view();
-                        view! { <div class="search-results">{items}</div> }.into_any()
+                        view! { <div class="search-results" id="global-search-list" role="listbox" aria-label="Search results">{items}</div> }.into_any()
                     }
                 })
             }}
@@ -574,7 +638,7 @@ fn GlobalSearch() -> impl IntoView {
 fn Toasts() -> impl IntoView {
     let st = use_app();
     view! {
-        <div class="toasts" aria-live="polite">
+        <div class="toasts" role="status" aria-live="polite">
             {move || {
                 st.toasts
                     .get()

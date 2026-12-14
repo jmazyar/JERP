@@ -14,6 +14,8 @@ Built with **Rust** and **Tauri 2**. Runs on **Windows, macOS, Linux, the web, A
 [![Downloads](https://img.shields.io/github/downloads/jmazyar/JERP/total?logo=github)](https://github.com/jmazyar/JERP/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
+<table><tr><td align="center">&nbsp;<b>🏠 Overview</b>&nbsp;</td><td align="center">&nbsp;<a href="docs/GUIDE.md">📘 User guide</a>&nbsp;</td><td align="center">&nbsp;<a href="docs/SERVER.md">🖥️ Server guide</a>&nbsp;</td></tr></table>
+
 **[⬇️ Download the latest version](https://github.com/jmazyar/JERP/releases/latest)**
 
 <img src="docs/screenshots/dashboard.svg" alt="JERP dashboard" width="100%" />
@@ -30,6 +32,7 @@ Built with **Rust** and **Tauri 2**. Runs on **Windows, macOS, Linux, the web, A
 4. [Quick start](#-quick-start)
 5. [Demo accounts](#-demo-accounts)
 6. [User guide](#-user-guide)
+   - [Company server administrator guide](docs/SERVER.md)
 7. [Build from source](#-build-from-source)
 8. [Build & release with GitHub Actions](#-build--release-with-github-actions)
 9. [Architecture](#-architecture)
@@ -59,7 +62,7 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 |---|---|---|---|
 | <img src="docs/icons/finance.svg" width="32"/> | **Finance** | Chart of accounts, journal entries, customer invoices, vendor bills, payments (partial too), VAT, cost centers, fixed assets with monthly depreciation, **payment reminders in three levels (dunning)** | ERP |
 | <img src="docs/icons/bank.svg" width="32"/> | **Bank reconciliation** | Import a bank statement (CSV file or pasted lines), automatic matching to payments by amount and reference, manual match, book fees and interest to any account, undo | ERP |
-| <img src="docs/icons/reports.svg" width="32"/> | **Reports** | Live P&L, balance sheet, trial balance, receivables/payables aging, sales by customer, **VAT return**, **budget vs actual**, monthly charts, CSV export, print to PDF | ERP |
+| <img src="docs/icons/reports.svg" width="32"/> | **Reports** | Live P&L, balance sheet, trial balance, receivables/payables aging, sales by customer, **VAT return**, **budget vs actual**, **period closing**, monthly charts, CSV export, print to PDF | ERP |
 | <img src="docs/icons/builder.svg" width="32"/> | **Report builder** | Group any list (deals, invoices, cases, employees …) by any field or month, count or sum any amount, bar chart, table and CSV export | ERP · CRM · HR |
 | <img src="docs/icons/finance.svg" width="32"/> | **Budgets** | Yearly budgets per account and cost center, actual vs budget with percentage used | ERP |
 | <img src="docs/icons/crm.svg" width="32"/> | **CRM** | Leads with automatic scoring, duplicate check and one-click conversion; accounts with a 360° view; contacts; opportunity board with stages, probabilities and weighted amounts; sales forecast by month and owner; record ownership with a *Mine* filter | CRM |
@@ -162,6 +165,8 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 
 One shared company database for everyone: people sign in from any browser and see each other's changes.
 
+> 📗 **Administrators:** the full guide to installing, HTTPS, updating, backups, monitoring and troubleshooting is in **[docs/SERVER.md](docs/SERVER.md)**.
+
 ```sh
 cp .env.example .env                          # set your passwords and your domain in .env
 docker compose --profile https up -d --build  # PostgreSQL, the JERP server, HTTPS and nightly backups
@@ -187,6 +192,7 @@ Without the `https` profile, JERP is only reachable on the server computer itsel
 | `JERP_BIND`, `JERP_PORT`, `JERP_SECURE_COOKIE` | Without HTTPS on a trusted network only: `JERP_BIND=0.0.0.0` and `JERP_SECURE_COOKIE=0` |
 | `JERP_IMAGE` | A released image to use instead of building, e.g. `ghcr.io/jmazyar/jerp-server:1.2.0` |
 | `JERP_LOG` | `json` for JSON log lines |
+| `JERP_METRICS_TOKEN` | If set, `/metrics` asks for `Authorization: Bearer <token>` |
 
 **Production safeguards.** In production mode the server refuses to start without an administrator password, with demo data, or while the user `admin` still has the password `admin`. Sign-in cookies are sent over HTTPS only.
 
@@ -202,7 +208,7 @@ docker compose start app
 
 Test a restore now and then, for example into a scratch database (`createdb -U jerp restore_test`, then `pg_restore -d restore_test`). **Export backup** in the app still works as well (a JSON file for any JERP edition). For point-in-time recovery, run PostgreSQL with WAL archiving (for example pgBackRest) or use a managed PostgreSQL service.
 
-**Monitoring.** `GET /health/live` (the process runs), `GET /health/ready` (the database answers and data is served) and `GET /version` (program and data format version). `docker compose logs app` shows one line per command with its name, user id, result and duration. Amounts, names and passwords are never logged.
+**Monitoring.** `GET /health/live` (the process runs), `GET /health/ready` (the database answers and data is served) `GET /version` (program and data format version) and `GET /metrics` for Prometheus or any compatible tool: whether data is served and the database answers, signed-in sessions, records, commands by result (saved, conflict, refused, failed), command duration, repeated requests, sign-ins and failed sign-ins, and pauses. It holds counts only; set `JERP_METRICS_TOKEN` to keep it private. `docker compose logs app` shows one line per command with its name, user id, result and duration. Amounts, names and passwords are never logged.
 
 - **Stop:** `docker compose down` keeps the data. **Update:** `docker compose --profile https up -d --build` after pulling the new version.
 - **Remove everything,** including the data: `docker compose down -v --rmi all`.
@@ -279,6 +285,16 @@ docker run --rm -v "$PWD":/w -v jerp-cargo:/usr/local/cargo/registry jerp-dev ca
 docker run --rm -v "$PWD":/w -v jerp-cargo:/usr/local/cargo/registry jerp-dev cargo check -p jerp-ui --target wasm32-unknown-unknown
 ```
 
+Browser tests run the real web app in Chromium against a company server with demo data (sign-in, two people editing the same record, colleagues' changes appearing, period closing, idle sign-out, and no crashes in the browser console):
+
+```sh
+printf 'POSTGRES_PASSWORD=local-test-db\nJERP_MODE=development\nJERP_START=demo\n' > test.env
+docker compose -p jerp-test --env-file test.env up -d --build --wait db app
+docker run --rm --network jerp-test_default -v "$PWD/server/tests:/tests:ro" mcr.microsoft.com/playwright/python:v1.49.1-noble \
+  sh -c "pip install -q --break-system-packages playwright==1.49.1 && python3 /tests/browser.py http://app:8080"
+docker compose -p jerp-test --env-file test.env down -v
+```
+
 ### Commands
 
 ```bash
@@ -320,7 +336,7 @@ Both workflows run **only when you start them by hand**. Nothing builds on push.
 
 From a terminal with the [GitHub CLI](https://cli.github.com): `gh workflow run build.yml -f android=true -f ios=false`
 
-What it does: runs the core tests, then builds the web app, Windows (`.msi`, `.exe`), macOS (Apple Silicon and Intel `.dmg`), Linux (`.deb`, `.rpm`, `.AppImage`), a signed Android `.apk`, and an iOS `.ipa` if you ticked it.
+What it does: runs the core tests, the multi-user, browser, load and upgrade tests of the company server, then builds the web app, Windows (`.msi`, `.exe`), macOS (Apple Silicon and Intel `.dmg`), Linux (`.deb`, `.rpm`, `.AppImage`), a signed Android `.apk`, and an iOS `.ipa` if you ticked it.
 
 ### <img src="docs/icons/release.svg" width="22"/> Release: publish a version
 
@@ -382,6 +398,9 @@ flowchart LR
 - **Company server.** `server/` serves the web app and stores the data in PostgreSQL, using the same record-level storage as SQLite. Changes run one at a time (so they can never interleave half-way); reading data runs side by side. If saving fails, the data is read back from the database, so memory and database never disagree. Sign-in uses an HttpOnly cookie.
 - **No lost updates.** Every saved change gets a revision number, stored with each changed record. Every command on an existing record (and on the company settings) must name the revision its screen showed; the server refuses a save or workflow action (post, approve, hire …) on a record that a colleague changed in the meantime, instead of overwriting their work. `Command::target` names the record of each command. This works across server restarts. Commands that work on many records at once (payroll, contract billing, planning) are protected by their own rules, for example payroll runs once per month. Open screens pick up colleagues' changes within about 15 seconds, and a reply older than what is already on screen is never shown. The web app finds the server by itself (`POST api/health`); the same files still run stand-alone on a static host.
 - **Tested with several users.** `server/tests/multi_user.py` drives a running server as several people at once: what each role sees, conflicting saves, approvals and settings, a payment sent twice, a restored backup, idle sessions, the database stopping during a save, a second server, and restarts. CI runs it against a real PostgreSQL on every build.
+- **Tested in a real browser.** `server/tests/browser.py` (Playwright, Chromium) signs in as several people, saves conflicting changes, waits for a colleague's new record to appear, closes the books, lets a screen sit idle for 30 minutes on a fake clock, and fails if the app logs a crash. CI runs it on every build.
+- **Tested under load and across upgrades.** `server/tests/load.py` has 50 people working at once, also on a company with 100,000 extra invoices (saves stay well under a second). `server/tests/upgrade.py` checks that a database written by the previous release keeps working after an update, and `core/tests/upgrade.rs` that backups from older releases open with nothing lost.
+- **Only changes travel.** After signing in, saving and refreshing send just the records that changed since the data on screen, filtered for the user's role (on the company server and inside the desktop app). Replies are compressed, and the web app's files are compressed once when the server image is built.
 - **Command bus.** The UI never edits data directly. It sends a `Command` (for example `PostInvoice` or `HireCandidate`). The engine checks permissions, validates, applies the change atomically, writes the audit log, and returns the new state.
 - **Connected CRM.** Leads, accounts, contacts, opportunities, activities, cases and campaigns live in the same database as orders and invoices (`core/src/crm.rs`). The sales flow is one chain of linked records:
 

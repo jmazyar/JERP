@@ -264,15 +264,15 @@ pub fn ReportBuilder() -> impl IntoView {
                 <button class="btn ghost" on:click=move |_| api::print()><Icon name="printer"/><span class="hide-sm">"Print"</span></button>
             </PageHeader>
             <div class="card filters">
-                <div class="field">
+                <label class="field">
                     <span class="label">"Records"</span>
                     <select on:change=move |ev| if let Some(k) = EntityKind::parse(&event_target_value(&ev)) { kind.set(k) }>
                         {kinds_view.into_iter().map(|k| view! {
                             <option value=k.as_str() selected=move || kind.get() == k>{meta(k).plural}</option>
                         }).collect_view()}
                     </select>
-                </div>
-                <div class="field">
+                </label>
+                <label class="field">
                     <span class="label">"Group by"</span>
                     <select on:change=move |ev| group_by.set(event_target_value(&ev))>
                         {move || fields.get().into_iter().filter(groupable).map(|f| {
@@ -280,7 +280,7 @@ pub fn ReportBuilder() -> impl IntoView {
                             view! { <option value=key selected=move || group_by.get() == key>{f.label}</option> }
                         }).collect_view()}
                     </select>
-                </div>
+                </label>
                 {move || {
                     let gk = group_by.get();
                     fields.with(|fs| fs.iter().any(|f| f.key == gk && f.kind == FieldKind::Date)).then(|| view! {
@@ -293,7 +293,7 @@ pub fn ReportBuilder() -> impl IntoView {
                         </div>
                     })
                 }}
-                <div class="field">
+                <label class="field">
                     <span class="label">"Measure"</span>
                     <select on:change=move |ev| measure.set(event_target_value(&ev))>
                         <option value="" selected=move || measure.get().is_empty()>"Number of records"</option>
@@ -302,16 +302,16 @@ pub fn ReportBuilder() -> impl IntoView {
                             view! { <option value=key selected=move || measure.get() == key>{format!("Sum of {}", f.label)}</option> }
                         }).collect_view()}
                     </select>
-                </div>
+                </label>
                 {move || date_field.get().map(|(_, label)| view! {
-                    <div class="field">
+                    <label class="field">
                         <span class="label">{format!("{label} from")}</span>
                         <input type="date" prop:value=move || from.get() on:input=move |ev| from.set(event_target_value(&ev))/>
-                    </div>
-                    <div class="field">
+                    </label>
+                    <label class="field">
                         <span class="label">"to"</span>
                         <input type="date" prop:value=move || to.get() on:input=move |ev| to.set(event_target_value(&ev))/>
-                    </div>
+                    </label>
                 })}
                 <div class="field">
                     <span class="label">"Sort"</span>

@@ -10,7 +10,7 @@
 //! JSON data file, so stores written by older versions keep working.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
@@ -74,7 +74,7 @@ fn fingerprint(s: &str) -> u64 {
     h.finish()
 }
 
-fn kinds() -> impl Iterator<Item = EntityKind> {
+pub(crate) fn kinds() -> impl Iterator<Item = EntityKind> {
     EntityKind::ALL.iter().filter_map(|k| EntityKind::parse(k))
 }
 
@@ -90,6 +90,11 @@ impl Database {
             });
         }
         Ok(out)
+    }
+
+    /// How many records there are, of all kinds.
+    pub fn record_count(&self) -> usize {
+        kinds().map(|kind| with_type!(kind, T => T::coll(self).len())).sum()
     }
 
     fn meta_json(&self) -> Result<String, String> {
@@ -137,6 +142,75 @@ impl Snapshot {
         }
     }
 
+    /// Like [`Snapshot::diff`], given `before`, the data as it was last
+    /// stored: records are compared in memory and only those that differ are
+    /// serialized, which is much faster for a large company. (The audit log
+    /// of `before` is not used.)
+    pub fn diff_since(&self, before: &Database, db: &Database) -> Result<(Changes, Snapshot), String> {
+        if !self.stored {
+            return self.diff(db);
+        }
+        let mut ch = Changes::default();
+        let mut next = Snapshot { rows: self.rows.clone(), meta: self.meta, audit_last: self.audit_last, stored: true };
+        for kind in kinds() {
+            with_type!(kind, T => {
+                let (old, new) = (T::coll(before), T::coll(db));
+                if old != new {
+                    let old: HashMap<Id, &T> = old.iter().map(|r| (r.id(), r)).collect();
+                    let mut ids = HashSet::new();
+                    for r in new {
+                        ids.insert(r.id());
+                        if old.get(&r.id()) != Some(&r) {
+                            let data = serde_json::to_string(r).map_err(|e| e.to_string())?;
+                            let f = fingerprint(&data);
+                            if self.rows.get(&(kind, r.id())) != Some(&f) {
+                                ch.upserts.push(Row { kind: kind.to_string(), id: r.id(), data });
+                            }
+                            next.rows.insert((kind, r.id()), f);
+                        }
+                    }
+                    for id in old.keys().filter(|id| !ids.contains(id)) {
+                        if next.rows.remove(&(kind, *id)).is_some() {
+                            ch.deletes.push((kind.to_string(), *id));
+                        }
+                    }
+                }
+            });
+        }
+        let meta = db.meta_json()?;
+        next.meta = fingerprint(&meta);
+        if next.meta != self.meta {
+            ch.meta = Some(meta);
+        }
+        self.audit_changes(db, &mut ch, &mut next)?;
+        Ok((ch, next))
+    }
+
+    /// Audit log: append after the last stored entry, or rewrite it if it
+    /// was replaced. Only the new entries are serialized.
+    fn audit_changes(&self, db: &Database, ch: &mut Changes, next: &mut Snapshot) -> Result<(), String> {
+        let log = &db.audit_log;
+        let start = match self.audit_last {
+            None if self.stored => Some(0), // the stored log is empty: just append
+            None => None,
+            Some((last, f)) => log
+                .iter()
+                .rposition(|a| a.id == last)
+                .filter(|p| serde_json::to_string(&log[*p]).map(|s| fingerprint(&s) == f).unwrap_or(false))
+                .map(|p| p + 1),
+        };
+        ch.audit_reset = start.is_none();
+        for a in &log[start.unwrap_or(0)..] {
+            ch.audit.push((a.id, serde_json::to_string(a).map_err(|e| e.to_string())?));
+        }
+        next.audit_last = match ch.audit.last() {
+            Some((id, s)) => Some((*id, fingerprint(s))),
+            None if ch.audit_reset => None,
+            None => self.audit_last,
+        };
+        Ok(())
+    }
+
     /// The changes needed to store `db`, and the snapshot after writing them.
     /// Keep the old snapshot if the write fails.
     pub fn diff(&self, db: &Database) -> Result<(Changes, Snapshot), String> {
@@ -159,28 +233,7 @@ impl Snapshot {
         if next.meta != self.meta {
             ch.meta = Some(meta);
         }
-        // Audit log: append after the last stored entry, or rewrite it if it was replaced.
-        let entries: Vec<(Id, String)> = db
-            .audit_log
-            .iter()
-            .map(|a| serde_json::to_string(a).map(|s| (a.id, s)).map_err(|e| e.to_string()))
-            .collect::<Result<_, _>>()?;
-        let start = match self.audit_last {
-            None if self.stored => 0, // the stored log is empty: just append
-            None => {
-                ch.audit_reset = true;
-                0
-            }
-            Some((last, f)) => match entries.iter().position(|(id, s)| *id == last && fingerprint(s) == f) {
-                Some(p) => p + 1,
-                None => {
-                    ch.audit_reset = true;
-                    0
-                }
-            },
-        };
-        ch.audit = entries[start..].to_vec();
-        next.audit_last = entries.last().map(|(id, s)| (*id, fingerprint(s))).or(if ch.audit_reset { None } else { self.audit_last });
+        self.audit_changes(db, &mut ch, &mut next)?;
         Ok((ch, next))
     }
 }
@@ -192,6 +245,40 @@ mod tests {
 
     fn env(cmd: Command) -> Envelope {
         Envelope { user: "admin".into(), now: "2026-12-13T10:00:00".into(), cmd }
+    }
+
+    #[test]
+    fn diff_since_finds_the_same_changes_as_a_full_diff() {
+        let mut db = Database::demo("2026-12-13");
+        let (_, mut snap) = Snapshot::default().diff(&db).unwrap();
+        let c = db.customers[0].clone();
+        let mut changed = serde_json::to_value(&c).unwrap();
+        changed["notes"] = "changed".into();
+        let cmds = vec![
+            Command::Save { kind: EntityKind::Customer, record: changed },
+            Command::Save { kind: EntityKind::Customer, record: serde_json::json!({"name": "New"}) },
+            Command::Delete { kind: EntityKind::Comment, id: db.comments[0].id },
+            Command::CloseBooks { until: "2026-06-30".into() },
+            Command::ResetDemo,
+        ];
+        for cmd in cmds {
+            let label = cmd.label();
+            let (_, undo) = db.execute_undoable(env(cmd)).unwrap();
+            let (a, na) = snap.diff(&db).unwrap();
+            let (b, nb) = snap.diff_since(undo.before(), &db).unwrap();
+            let sorted = |c: &Changes| {
+                let mut u: Vec<_> = c.upserts.iter().map(|r| (r.kind.clone(), r.id, r.data.clone())).collect();
+                let mut d = c.deletes.clone();
+                u.sort();
+                d.sort();
+                (u, d, c.audit.clone(), c.audit_reset, c.meta.clone())
+            };
+            assert!(!a.is_empty(), "{label}");
+            assert_eq!(sorted(&a), sorted(&b), "{label}");
+            assert_eq!(na.rows, nb.rows, "{label}");
+            assert_eq!(na.audit_last, nb.audit_last, "{label}");
+            snap = nb;
+        }
     }
 
     /// Apply changes to an in-memory "store", like the SQLite layer does.

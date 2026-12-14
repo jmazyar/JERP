@@ -135,7 +135,7 @@ str_enum!(OfferStatus { Draft, PendingApproval, Approved, Sent, Accepted, Declin
 
 // ──────────────────────────── settings ───────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub company_name: String,
@@ -157,6 +157,9 @@ pub struct Settings {
     pub onboarding_checklist: String,
     /// Rejected candidates are anonymized after this many months (0 = never).
     pub candidate_retention_months: u32,
+    /// The books are closed up to and including this date (`YYYY-MM-DD`;
+    /// empty: every period is open). Nothing can be posted on or before it.
+    pub books_closed_until: String,
 }
 
 pub const DEFAULT_ONBOARDING: &str = "Send welcome e-mail and first-day schedule\nPrepare laptop and accounts\nSign employment contract\nAdd to payroll\nIntroduce team and buddy\n30-day check-in";
@@ -181,6 +184,7 @@ impl Default for Settings {
             careers_intro: "Join our team and help us build something great.".into(),
             onboarding_checklist: DEFAULT_ONBOARDING.into(),
             candidate_retention_months: 12,
+            books_closed_until: String::new(),
         }
     }
 }
@@ -201,7 +205,7 @@ pub struct User {
     pub salt: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AuditEntry {
     pub id: Id,
@@ -215,7 +219,7 @@ pub struct AuditEntry {
 
 // ──────────────────────────── finance ────────────────────────────
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Account {
     pub id: Id,
@@ -225,7 +229,7 @@ pub struct Account {
     pub description: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CostCenter {
     pub id: Id,
@@ -235,7 +239,7 @@ pub struct CostCenter {
     pub budget: f64,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct JournalLine {
     pub account_id: Option<Id>,
@@ -245,7 +249,7 @@ pub struct JournalLine {
     pub cost_center_id: Option<Id>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct JournalEntry {
     pub id: Id,
@@ -275,7 +279,7 @@ impl JournalEntry {
 }
 
 /// A commercial document line (quotes, orders, invoices, bills).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DocLine {
     pub product_id: Option<Id>,
@@ -306,7 +310,7 @@ pub fn totals(lines: &[DocLine]) -> (f64, f64, f64) {
     (sub, tax, crate::money::add(sub, tax))
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Invoice {
     pub id: Id,
@@ -340,7 +344,7 @@ impl Invoice {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bill {
     pub id: Id,
@@ -370,7 +374,7 @@ impl Bill {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Payment {
     pub id: Id,
@@ -385,7 +389,7 @@ pub struct Payment {
     pub journal_id: Option<Id>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Asset {
     pub id: Id,
@@ -418,7 +422,7 @@ impl Asset {
 
 // ───────────────────────────── sales ─────────────────────────────
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Customer {
     pub id: Id,
@@ -440,7 +444,7 @@ pub struct Customer {
     pub notes: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SalesOrder {
     pub id: Id,
@@ -465,7 +469,7 @@ pub struct SalesOrder {
 // and opportunities turn into quotes, orders and invoices in the ERP.
 
 /// An unqualified prospect.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Lead {
     pub id: Id,
@@ -500,7 +504,7 @@ impl Lead {
 }
 
 /// A person at a customer account.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Contact {
     pub id: Id,
@@ -525,7 +529,7 @@ impl Contact {
 }
 
 /// A potential deal with an account.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Opportunity {
     pub id: Id,
@@ -584,7 +588,7 @@ impl Opportunity {
 }
 
 /// A call, e-mail, meeting, to-do or note, linked to CRM records.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Activity {
     pub id: Id,
@@ -604,7 +608,7 @@ pub struct Activity {
 }
 
 /// A customer service request.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Case {
     pub id: Id,
@@ -644,7 +648,7 @@ impl Priority {
 }
 
 /// A marketing campaign that generates leads and opportunities.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Campaign {
     pub id: Id,
@@ -662,7 +666,7 @@ pub struct Campaign {
 
 // ─────────────────────────── purchasing ──────────────────────────
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vendor {
     pub id: Id,
@@ -678,7 +682,7 @@ pub struct Vendor {
     pub notes: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PurchaseOrder {
     pub id: Id,
@@ -695,7 +699,7 @@ pub struct PurchaseOrder {
 
 // ─────────────────────────── inventory ───────────────────────────
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Product {
     pub id: Id,
@@ -716,7 +720,7 @@ pub struct Product {
     pub lead_time_days: u32,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Warehouse {
     pub id: Id,
@@ -726,7 +730,7 @@ pub struct Warehouse {
 }
 
 /// One line of the (immutable) stock ledger. Positive quantity = stock in.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StockMove {
     pub id: Id,
@@ -741,14 +745,14 @@ pub struct StockMove {
 
 // ───────────────────────── manufacturing ─────────────────────────
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BomLine {
     pub product_id: Option<Id>,
     pub quantity: f64,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bom {
     pub id: Id,
@@ -759,7 +763,7 @@ pub struct Bom {
     pub notes: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkOrder {
     pub id: Id,
@@ -774,7 +778,7 @@ pub struct WorkOrder {
 
 // ─────────────────────────────── HR ──────────────────────────────
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Department {
     pub id: Id,
@@ -785,7 +789,7 @@ pub struct Department {
     pub description: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Employee {
     pub id: Id,
@@ -817,7 +821,7 @@ impl Employee {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LeaveRequest {
     pub id: Id,
@@ -861,7 +865,7 @@ impl LeaveRequest {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExpenseClaim {
     pub id: Id,
@@ -875,7 +879,7 @@ pub struct ExpenseClaim {
     pub journal_id: Option<Id>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Payslip {
     pub id: Id,
@@ -892,7 +896,7 @@ pub struct Payslip {
 
 // ─────────────────────────── recruiting ──────────────────────────
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Job {
     pub id: Id,
@@ -973,7 +977,7 @@ pub struct CriterionScore {
 }
 
 /// A job offer with approval, sending and the candidate's answer.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Offer {
     pub id: Id,
@@ -993,7 +997,7 @@ pub struct Offer {
 }
 
 /// Reusable candidate e-mail with {placeholders}.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EmailTemplate {
     pub id: Id,
@@ -1003,7 +1007,7 @@ pub struct EmailTemplate {
     pub body: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Candidate {
     pub id: Id,
@@ -1039,7 +1043,7 @@ impl Candidate {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Interview {
     pub id: Id,
@@ -1057,7 +1061,7 @@ pub struct Interview {
 
 // ──────────────────────────── projects ───────────────────────────
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Project {
     pub id: Id,
@@ -1074,7 +1078,7 @@ pub struct Project {
     pub description: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Task {
     pub id: Id,
@@ -1088,7 +1092,7 @@ pub struct Task {
     pub description: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TimeEntry {
     pub id: Id,
@@ -1106,7 +1110,7 @@ pub struct TimeEntry {
 // ──────────────────────── bank & budgets ────────────────────────
 
 /// One line of a bank statement, reconciled against payments.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BankTransaction {
     pub id: Id,
@@ -1125,7 +1129,7 @@ pub struct BankTransaction {
 }
 
 /// Planned amount for an account (and optionally a cost center) in a year.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Budget {
     pub id: Id,
@@ -1139,7 +1143,7 @@ pub struct Budget {
 
 // ──────────────────────── sales additions ────────────────────────
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PriceListLine {
     pub product_id: Option<Id>,
@@ -1149,7 +1153,7 @@ pub struct PriceListLine {
 }
 
 /// Special prices for some customers (a price book).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PriceList {
     pub id: Id,
@@ -1164,7 +1168,7 @@ pub struct PriceList {
 }
 
 /// Goods sent back by a customer (RMA) and the credit for them.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReturnOrder {
     pub id: Id,
@@ -1183,7 +1187,7 @@ pub struct ReturnOrder {
 }
 
 /// A recurring agreement: service, subscription, maintenance or support.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Contract {
     pub id: Id,
@@ -1225,7 +1229,7 @@ impl Contract {
 }
 
 /// A sales target for a salesperson in a quarter (or a whole year when `quarter` is 0).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Quota {
     pub id: Id,
@@ -1258,7 +1262,7 @@ impl Quota {
 }
 
 /// A knowledge-base article for customer service.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Article {
     pub id: Id,
@@ -1274,7 +1278,7 @@ pub struct Article {
 // ──────────────────────── purchasing additions ────────────────────────
 
 /// An internal request to buy something, approved before it becomes a purchase order.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Requisition {
     pub id: Id,
@@ -1292,7 +1296,7 @@ pub struct Requisition {
 
 // ──────────────────────── quality & maintenance ────────────────────────
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Inspection {
     pub id: Id,
@@ -1320,7 +1324,7 @@ impl Inspection {
 }
 
 /// A machine or installation that needs servicing.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Equipment {
     pub id: Id,
@@ -1337,7 +1341,7 @@ pub struct Equipment {
     pub notes: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MaintenanceOrder {
     pub id: Id,
@@ -1357,7 +1361,7 @@ pub struct MaintenanceOrder {
 // ──────────────────────────── HR additions ────────────────────────────
 
 /// A performance review.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Review {
     pub id: Id,
@@ -1376,7 +1380,7 @@ pub struct Review {
 // ──────────────────────────── collaboration ────────────────────────────
 
 /// A comment on any record (a simple activity feed).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Comment {
     pub id: Id,

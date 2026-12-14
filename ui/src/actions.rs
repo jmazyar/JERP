@@ -237,8 +237,8 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, role: Role) -> Vec<
             if closed {
                 a.push(run("Reopen", "refresh", false, Command::SetStage { kind, id, stage: "Negotiation".into() }));
             } else {
-                a.push(run("Won", "check", false, Command::SetStage { kind, id, stage: "ClosedWon".into() }));
-                a.push(run("Lost", "x", false, Command::SetStage { kind, id, stage: "ClosedLost".into() }));
+                a.push(run("Mark won", "check", false, Command::SetStage { kind, id, stage: "ClosedWon".into() }));
+                a.push(run("Mark lost", "x", false, Command::SetStage { kind, id, stage: "ClosedLost".into() }));
             }
             if let Some(c) = vid(v, "customer_id") {
                 a.push(act("Open account", "building", false, ActKind::Open { kind: E::Customer, id: c }));
@@ -370,9 +370,9 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, role: Role) -> Vec<
                     a.push(confirm("Withdraw", "ban", Command::Cancel { kind, id }, "The offer will be withdrawn."));
                 }
                 "Sent" => {
-                    a.push(run("Accepted", "check", true, Command::RespondOffer { id, accept: true }));
+                    a.push(run("Mark accepted", "check", true, Command::RespondOffer { id, accept: true }));
                     a.push(confirm(
-                        "Declined",
+                        "Mark declined",
                         "x",
                         Command::RespondOffer { id, accept: false },
                         "The candidate declined. They are moved to Rejected with the reason “Offer declined”.",
@@ -467,8 +467,8 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, role: Role) -> Vec<
             _ => {}
         },
         E::Inspection if status == "Planned" => {
-            a.push(run("Passed", "check", true, Command::SetStage { kind, id, stage: "Passed".into() }));
-            a.push(run("Failed", "x", false, Command::SetStage { kind, id, stage: "Failed".into() }));
+            a.push(run("Mark passed", "check", true, Command::SetStage { kind, id, stage: "Passed".into() }));
+            a.push(run("Mark failed", "x", false, Command::SetStage { kind, id, stage: "Failed".into() }));
         }
         E::MaintenanceOrder => match status.as_str() {
             "Planned" => {

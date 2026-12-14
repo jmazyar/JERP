@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use jerp_core::{Command, Database, Envelope, ExecResult, Id, LoginResult, Module, User};
+use jerp_core::{Command, Database, Delta, EntityKind, Envelope, ExecResult, Id, LoginResult, Module, SyncResult, User};
 use tauri::Manager;
 
 use sqlite::Store;
@@ -111,8 +111,10 @@ fn logout(state: tauri::State<'_, AppData>) -> Result<String, String> {
     json(&g.db.view_for(None))
 }
 
-#[tauri::command(async)]
-fn execute(state: tauri::State<'_, AppData>, req: String) -> Result<String, String> {
+/// With `audit_after` (the newest audit entry on screen) the reply holds only
+/// what changed, else all the data.
+#[tauri::command(async, rename_all = "snake_case")]
+fn execute(state: tauri::State<'_, AppData>, req: String, audit_after: Option<String>) -> Result<String, String> {
     let mut env: Envelope = serde_json::from_str(&req).map_err(|e| format!("Bad request: {e}"))?;
     env.now = now(); // the backend clock is authoritative
     let mut g = state.lock()?;
@@ -121,10 +123,14 @@ fn execute(state: tauri::State<'_, AppData>, req: String) -> Result<String, Stri
     env.user = user_of(&inner.db, &inner.session).map(|u| u.username).unwrap_or_default();
     let own_password = matches!(&env.cmd, Command::SetPassword { user_id, .. } if inner.session.as_ref().is_some_and(|s| s.0 == *user_id));
     let (outcome, undo) = inner.db.execute_undoable(env)?;
+    let mut changed = None;
     if let Some(store) = inner.store.as_mut() {
-        if let Err(e) = store.write(&inner.db) {
-            inner.db.undo(undo); // nothing was written: keep memory and disk in step
-            return Err(e);
+        match store.write_since(&inner.db, Some(undo.before())) {
+            Ok(keys) => changed = Some(keys),
+            Err(e) => {
+                inner.db.undo(undo); // nothing was written: keep memory and disk in step
+                return Err(e);
+            }
         }
     }
     if own_password {
@@ -134,7 +140,17 @@ fn execute(state: tauri::State<'_, AppData>, req: String) -> Result<String, Stri
         }
     }
     let user = user_of(&inner.db, &inner.session);
-    json(&ExecResult { outcome, db: inner.db.view_for(user.as_ref()) })
+    let Some(audit_after) = audit_after else {
+        return json(&ExecResult { outcome, db: inner.db.view_for(user.as_ref()) });
+    };
+    let delta = match (&user, changed) {
+        // Their own account changed (perhaps their role): send everything.
+        (Some(u), Some(keys)) if !keys.contains(&(EntityKind::User, u.id)) => {
+            inner.db.delta(&keys, audit_after.parse().unwrap_or(0), u)
+        }
+        _ => Delta::full(inner.db.view_for(user.as_ref())),
+    };
+    json(&SyncResult { outcome, delta })
 }
 
 /// The complete data as a backup file (administrators only, passwords included

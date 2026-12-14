@@ -41,6 +41,7 @@ pub mod schema;
 pub mod seed;
 pub mod store;
 pub mod supply;
+pub mod sync;
 pub mod util;
 
 pub use auth::*;
@@ -52,3 +53,4 @@ pub use ops::*;
 pub use records::{Hooks, Record};
 pub use reports::*;
 pub use schema::*;
+pub use sync::{Delta, SyncResult};

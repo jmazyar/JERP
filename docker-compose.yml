@@ -43,6 +43,8 @@ services:
       JERP_SECURE_COOKIE: ${JERP_SECURE_COOKIE:-}
       JERP_SESSION_MINUTES: ${JERP_SESSION_MINUTES:-30}
       JERP_LOG: ${JERP_LOG:-text}
+      JERP_METRICS_TOKEN: ${JERP_METRICS_TOKEN:-}
+      JERP_MAX_REQUEST_MB: ${JERP_MAX_REQUEST_MB:-256}
     healthcheck:
       test: ["CMD", "/app/jerp-server", "--ready"]
       interval: 15s

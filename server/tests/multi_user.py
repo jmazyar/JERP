@@ -42,6 +42,7 @@ class Client:
         jar = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
         self.rev = 0  # revision of the data this "screen" shows
+        self.audit = 0  # newest audit entry on this screen
 
     def call(self, cmd, content_type="application/json", **args):
         req = urllib.request.Request(
@@ -58,16 +59,29 @@ class Client:
         status, rev, body = self.call("login", username=user, password=password)
         assert status == 200, f"login {user}: {status} {body}"
         self.rev = rev
-        return json.loads(body)["db"]
+        db = json.loads(body)["db"]
+        self.audit = max([a["id"] for a in db["audit_log"]], default=0)
+        return db
 
     def load(self):
         status, rev, body = self.call("load")
         self.rev = rev
         return json.loads(body)
 
-    def run(self, cmd, base=SCREEN, request_id=None):
+    def changes(self):
+        """What changed since the data on this screen, as the web app asks."""
+        status, rev, body = self.call("changes", background="1", since=str(self.rev), audit_after=str(self.audit))
+        if status == 200:
+            self.seen(rev, json.loads(body))
+        return status
+
+    def seen(self, rev, delta):
+        self.rev = max(self.rev, rev)
+        self.audit = max([self.audit] + [a["id"] for a in delta["db"]["audit_log"]])
+
+    def run(self, cmd, base=SCREEN, request_id=None, sync=False):
         """Run a command; `base` is the revision the screen was opened at
-        (None: send none)."""
+        (None: send none). `sync`: ask for the changes only, like the web app."""
         args = {"req": json.dumps({"user": "", "now": "", "cmd": cmd})}
         if base is SCREEN:
             base = self.rev
@@ -75,10 +89,14 @@ class Client:
             args["rev"] = str(base)
         if request_id:
             args["request_id"] = request_id
+        if sync:
+            args.update(since=str(self.rev), audit_after=str(self.audit))
         status, rev, body = self.call("execute", **args)
         if status == 200:
+            body = json.loads(body)
+            if sync:
+                self.seen(rev, body["delta"])
             self.rev = rev
-            return status, json.loads(body)
         return status, body
 
 
@@ -87,6 +105,12 @@ def ready():
         return urllib.request.urlopen(BASE.replace("/api/", "/health/ready"), timeout=5).status == 200
     except Exception:
         return False
+
+
+def metrics():
+    """/metrics as {name{labels}: value}."""
+    text = urllib.request.urlopen(BASE.replace("/api/", "/metrics"), timeout=5).read().decode()
+    return {k: float(v) for k, v in (l.rsplit(" ", 1) for l in text.splitlines() if l and not l.startswith("#"))}
 
 
 def wait_until_up(seconds=90):
@@ -198,6 +222,45 @@ def main():
     results = [c.run({"type": "DecideExpense", "id": claim["id"], "approve": True}) for c in (a, b)]
     check(sorted(r[0] for r in results) == [200, 409], "exactly one approval succeeds")
 
+    print("Sending only what changed")
+    watcher = Client()
+    wdb = watcher.login("admin", "admin")
+    target = wdb["customers"][1]
+    hannah.load()
+    hannah.run({"type": "Save", "kind": "Customer", "record": dict(target, notes="Seen as a change")})
+    status, rev, body = watcher.call("changes", background="1", since=str(watcher.rev), audit_after=str(watcher.audit))
+    delta = json.loads(body)
+    check(status == 200 and not delta["full"] and [c["id"] for c in delta["db"]["customers"]] == [target["id"]]
+          and delta["db"]["customers"][0]["notes"] == "Seen as a change" and not delta["db"]["invoices"],
+          "a refresh gets only the changed record")
+    status, _, body = paul.call("changes", background="1", since=str(watcher.rev), audit_after="0")
+    check(not json.loads(body)["db"]["payslips"] and not json.loads(body)["db"]["audit_log"], "changes are filtered by role like a full download")
+    status, body = watcher.run({"type": "Save", "kind": "Customer", "record": {"name": "Sync Test Customer"}}, None, sync=True)
+    new_ids = [c["id"] for c in body["delta"]["db"]["customers"]] if status == 200 else []
+    check(status == 200 and not body["delta"]["full"] and len(new_ids) >= 1 and not body["delta"]["db"]["invoices"],
+          "a save replies with the changes only")
+    status, _ = watcher.run({"type": "Delete", "kind": "Customer", "id": max(new_ids)}, sync=True) if new_ids else (0, None)
+    status, _, body = paul.call("changes", background="1", since=str(watcher.rev - 1), audit_after="0")
+    check(["Customer", max(new_ids or [0])] in json.loads(body)["deleted"], "deleted records are reported as deleted")
+    status, _, body = watcher.call("changes", background="1", since="1", audit_after="0")
+    check(json.loads(body)["full"], "a screen older than the server's memory gets everything")
+    paul.load()
+    me = next(u for u in watcher.load()["users"] if u["username"] == "paul")
+    status, _ = watcher.run({"type": "Save", "kind": "User", "record": dict(me, role="Accountant")})
+    status2, _, body = paul.call("changes", background="1", since=str(paul.rev), audit_after="0")
+    d = json.loads(body)
+    check(status == 200 and d["full"] and d["db"]["journal_entries"], "after a role change, the screen gets everything the new role may see")
+    watcher.load()
+    watcher.run({"type": "Save", "kind": "User", "record": dict(me, role="Employee")})
+
+    print("Monitoring")
+    m = metrics()
+    check(m.get("jerp_up") == 1 and m.get("jerp_database_reachable") == 1, "/metrics reports the server up")
+    check(m.get('jerp_commands_total{result="ok"}', 0) >= 5 and m.get('jerp_commands_total{result="conflict"}', 0) >= 3,
+          "/metrics counts saved and conflicting commands")
+    check(m.get("jerp_failed_sign_ins_total", 0) >= 1 and m.get("jerp_replayed_requests_total", 0) >= 1 and m.get("jerp_sessions", 0) >= 2,
+          "/metrics counts failed sign-ins, repeated requests and sessions")
+
     idle = float(os.environ.get("IDLE_SECONDS") or 0)
     if idle:
         print("Unattended screens")
@@ -240,6 +303,7 @@ def main():
         status, _, body = Client().call("load")
         check(status == 503, "no data is served while it is unknown what was saved")
         check(not ready(), "the server reports itself not ready")
+        check(metrics().get("jerp_up") == 0, "/metrics reports the pause")
         subprocess.run(start, shell=True, check=True)
         wait_until_up()
         after = next(c for c in admin.load()["customers"] if c["id"] == target["id"])

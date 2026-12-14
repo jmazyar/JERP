@@ -7,6 +7,7 @@ mod charts;
 mod components;
 mod entity;
 mod fmt;
+mod focus;
 mod icons;
 mod modals;
 mod pages;

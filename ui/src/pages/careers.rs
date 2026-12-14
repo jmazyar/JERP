@@ -163,10 +163,10 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
     };
     let input = |label: &'static str, ty: &'static str, sig: RwSignal<String>, required: bool| {
         view! {
-            <div class="field">
+            <label class="field">
                 <span class="label">{label}{required.then(|| view! { <em class="req">" *"</em> })}</span>
                 <input type=ty required=required on:input=move |ev| sig.set(event_target_value(&ev))/>
-            </div>
+            </label>
         }
     };
     let paragraphs = |text: String| {
@@ -200,10 +200,10 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
                 .into_any(),
             };
             view! {
-                <div class="field">
+                <label class="field">
                     <span class="label">{q.question.clone()}{req.then(|| view! { <em class="req">" *"</em> })}</span>
                     {control}
-                </div>
+                </label>
             }
         })
         .collect_view();
@@ -235,15 +235,15 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
                     {input("LinkedIn or portfolio URL", "url", linkedin, false)}
                     {has_questions.then(|| view! { <h4 class="apply-section">"A few questions"</h4> })}
                     {question_views}
-                    <div class="field">
+                    <label class="field">
                         <span class="label">"Cover letter"</span>
                         <textarea rows="5" placeholder="Tell us about yourself and why this role interests you"
                             on:input=move |ev| cover.set(event_target_value(&ev))></textarea>
-                    </div>
-                    <div class="field">
+                    </label>
+                    <label class="field">
                         <span class="label">"Anything else? (salary expectations, notice period …)"</span>
                         <textarea rows="2" on:input=move |ev| notes.set(event_target_value(&ev))></textarea>
-                    </div>
+                    </label>
                     <label class="consent">
                         <input type="checkbox" required=true on:change=move |ev| consent.set(event_target_checked(&ev))/>
                         <span>{privacy}</span>

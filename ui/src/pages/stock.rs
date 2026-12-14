@@ -33,10 +33,18 @@ pub fn StockPage() -> impl IntoView {
         let q = query.get().to_lowercase();
         let low = low_only.get();
         let cur = st.currency();
-        levels
-            .get()
+        let all = levels.get();
+        let any_stock = !all.is_empty();
+        let shown: Vec<_> = all
             .into_iter()
             .filter(|r| (!low || r.low()) && (q.is_empty() || r.name.to_lowercase().contains(&q) || r.sku.to_lowercase().contains(&q)))
+            .collect();
+        if shown.is_empty() {
+            let text = if any_stock { "No products match your search or filter." } else { "No stocked products yet." };
+            return view! { <tr><td colspan="99" class="table-empty">{text}</td></tr> }.into_any();
+        }
+        shown
+            .into_iter()
             .map(|r| {
                 let per = r.per_warehouse.iter().map(|q| view! { <td class="num">{fmt::num(*q)}</td> }).collect_view();
                 let pid = r.product_id;
@@ -57,6 +65,7 @@ pub fn StockPage() -> impl IntoView {
                 }
             })
             .collect_view()
+            .into_any()
     };
 
     view! {
@@ -83,7 +92,7 @@ pub fn StockPage() -> impl IntoView {
                 <div class="toolbar">
                     <div class="search">
                         <Icon name="search"/>
-                        <input type="search" placeholder="Search SKU or product…" on:input=move |ev| query.set(event_target_value(&ev))/>
+                        <input type="search" aria-label="Search stock" placeholder="Search SKU or product…" on:input=move |ev| query.set(event_target_value(&ev))/>
                     </div>
                     <label class="check">
                         <input type="checkbox" on:change=move |ev| low_only.set(event_target_checked(&ev))/>

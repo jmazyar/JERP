@@ -30,8 +30,28 @@ const REQUEST_DAYS: i32 = 30;
 /// The revision at which each record was last changed, by `(kind, id)`.
 pub type Revisions = HashMap<(String, Id), u64>;
 
+/// How long a query may take before the database counts as unreachable
+/// (a dead network otherwise leaves a query waiting forever).
+const QUERY_WAIT: Duration = Duration::from_secs(20);
+/// Reading or writing a whole company (start, recovery, restoring a backup).
+const BULK_WAIT: Duration = Duration::from_secs(300);
+
 fn err(e: tokio_postgres::Error) -> String {
     format!("Database error: {e}")
+}
+
+/// A query that failed; `timed_out`: the connection may be dead.
+struct Failed {
+    timed_out: bool,
+    msg: String,
+}
+
+/// Run a query, giving up after `wait`.
+async fn within<T>(wait: Duration, f: impl std::future::Future<Output = Result<T, tokio_postgres::Error>>) -> Result<T, Failed> {
+    match tokio::time::timeout(wait, f).await {
+        Ok(r) => r.map_err(|e| Failed { timed_out: false, msg: err(e) }),
+        Err(_) => Err(Failed { timed_out: true, msg: "Database error: no answer from the database".into() }),
+    }
 }
 
 /// Why connecting failed.
@@ -65,12 +85,17 @@ pub struct Request<'a> {
 pub struct Store {
     url: String,
     client: Client,
+    /// A query timed out: connect again before the next one.
+    stale: bool,
     /// What is in the database, to find the changed records.
     snapshot: Snapshot,
 }
 
 async fn connect(url: &str) -> Result<Client, ConnectError> {
-    let (client, conn) = tokio_postgres::connect(url, NoTls).await.map_err(|e| ConnectError::Unreachable(err(e)))?;
+    let mut config: tokio_postgres::Config = url.parse().map_err(|e| ConnectError::Unreachable(err(e)))?;
+    // Notice a dead network instead of waiting for it.
+    config.connect_timeout(Duration::from_secs(10)).keepalives_idle(Duration::from_secs(30));
+    let (client, conn) = config.connect(NoTls).await.map_err(|e| ConnectError::Unreachable(err(e)))?;
     tokio::spawn(async move {
         if let Err(e) = conn.await {
             tracing::warn!("database connection closed: {e}");
@@ -124,54 +149,70 @@ impl Store {
             ))
             .await
             .map_err(err)?;
-        Ok(Store { url: url.to_string(), client, snapshot: Snapshot::default() })
+        Ok(Store { url: url.to_string(), client, stale: false, snapshot: Snapshot::default() })
     }
 
     /// Connect again if the database restarted (taking the lock again).
     async fn reconnect_if_needed(&mut self) -> Result<(), String> {
-        if self.client.is_closed() {
+        if self.stale || self.client.is_closed() {
             self.client = connect(&self.url).await.map_err(|e| e.to_string())?;
+            self.stale = false;
         }
         Ok(())
     }
 
-    /// True when the database answers.
+    /// Remember a timeout (the connection is replaced before the next query).
+    fn check<T>(&mut self, r: Result<T, Failed>) -> Result<T, String> {
+        r.map_err(|f| {
+            self.stale |= f.timed_out;
+            f.msg
+        })
+    }
+
+    /// True when the database answers (within a few seconds).
     pub async fn ping(&self) -> bool {
-        !self.client.is_closed() && self.client.simple_query("SELECT 1").await.is_ok()
+        !self.stale
+            && !self.client.is_closed()
+            && within(Duration::from_secs(3), self.client.simple_query("SELECT 1")).await.is_ok()
     }
 
     /// True for a new, empty database.
-    pub async fn is_empty(&self) -> Result<bool, String> {
-        let row = self.client.query_opt("SELECT value FROM meta WHERE key = 'core'", &[]).await.map_err(err)?;
-        Ok(row.is_none())
+    pub async fn is_empty(&mut self) -> Result<bool, String> {
+        let r = within(QUERY_WAIT, self.client.query_opt("SELECT value FROM meta WHERE key = 'core'", &[])).await;
+        Ok(self.check(r)?.is_none())
     }
 
     /// The revision of the last transaction that was saved.
     pub async fn committed_rev(&mut self) -> Result<u64, String> {
         self.reconnect_if_needed().await?;
-        let row = self.client.query_opt("SELECT value FROM meta WHERE key = 'rev'", &[]).await.map_err(err)?;
-        Ok(row.and_then(|r| r.get::<_, String>(0).parse().ok()).unwrap_or(0))
+        let r = within(QUERY_WAIT, self.client.query_opt("SELECT value FROM meta WHERE key = 'rev'", &[])).await;
+        Ok(self.check(r)?.and_then(|r| r.get::<_, String>(0).parse().ok()).unwrap_or(0))
     }
 
     /// A remembered request: the user who sent it and its outcome (JSON).
     pub async fn find_request(&mut self, id: &str) -> Result<Option<(Id, String)>, String> {
         self.reconnect_if_needed().await?;
-        let row = self.client.query_opt("SELECT user_id, outcome FROM requests WHERE id = $1", &[&id]).await.map_err(err)?;
-        Ok(row.map(|r| (r.get::<_, i64>(0) as Id, r.get::<_, String>(1))))
+        let r = within(QUERY_WAIT, self.client.query_opt("SELECT user_id, outcome FROM requests WHERE id = $1", &[&id])).await;
+        Ok(self.check(r)?.map(|r| (r.get::<_, i64>(0) as Id, r.get::<_, String>(1))))
+    }
+
+    /// Forget remembered requests older than [`REQUEST_DAYS`].
+    pub async fn prune_requests(&mut self) {
+        let sql = format!("DELETE FROM requests WHERE at < now() - interval '{REQUEST_DAYS} days'");
+        let r = within(QUERY_WAIT, self.client.batch_execute(&sql)).await;
+        let _ = self.check(r);
     }
 
     /// Read everything (upgrading data written by older versions), with the
     /// revision of each record's last change.
     pub async fn load(&mut self) -> Result<(Database, Revisions), String> {
         self.reconnect_if_needed().await?;
-        let meta: String =
-            self.client.query_one("SELECT value FROM meta WHERE key = 'core'", &[]).await.map_err(err)?.get(0);
+        let r = within(QUERY_WAIT, self.client.query_one("SELECT value FROM meta WHERE key = 'core'", &[])).await;
+        let meta: String = self.check(r)?.get(0);
         let mut revs = Revisions::new();
+        let r = within(BULK_WAIT, self.client.query("SELECT kind, id, data, rev FROM records", &[])).await;
         let rows: Vec<(String, Id, String)> = self
-            .client
-            .query("SELECT kind, id, data, rev FROM records", &[])
-            .await
-            .map_err(err)?
+            .check(r)?
             .iter()
             .map(|r| {
                 let (kind, id) = (r.get::<_, String>(0), r.get::<_, i64>(1) as Id);
@@ -179,71 +220,100 @@ impl Store {
                 (kind, id, r.get::<_, String>(2))
             })
             .collect();
-        let audit: Vec<(Id, String)> = self
-            .client
-            .query(
+        let r = within(
+            BULK_WAIT,
+            self.client.query(
                 "SELECT id, data FROM (SELECT id, data FROM audit ORDER BY id DESC LIMIT $1) a ORDER BY id",
                 &[&AUDIT_IN_MEMORY],
-            )
-            .await
-            .map_err(err)?
+            ),
+        )
+        .await;
+        let audit: Vec<(Id, String)> = self
+            .check(r)?
             .iter()
             .map(|r| (r.get::<_, i64>(0) as Id, r.get::<_, String>(1)))
             .collect();
+        let snapshot = Snapshot::from_stored(&meta, &rows, audit.last().map(|(id, a)| (*id, a.as_str())));
         let db = Database::from_rows(
             &meta,
-            rows.iter().map(|(k, _, d)| (k.clone(), d.clone())).collect(),
-            audit.iter().map(|(_, a)| a.clone()).collect(),
+            rows.into_iter().map(|(k, _, d)| (k, d)).collect(),
+            audit.into_iter().map(|(_, a)| a).collect(),
         )?;
-        self.snapshot = Snapshot::from_stored(&meta, &rows, audit.last().map(|(id, a)| (*id, a.as_str())));
+        self.snapshot = snapshot;
         // Store whatever the upgrade changed (usually nothing).
         let rev = revs.values().copied().max().unwrap_or(0).max(self.committed_rev().await?);
-        self.write(&db, rev, None).await?;
+        self.write(&db, rev, None, None).await?;
         Ok((db, revs))
     }
 
     /// Write the changes since the last write, in one transaction, marking
-    /// changed records with `rev` (and remembering `request`). Returns `None`
+    /// changed records with `rev` (and remembering `request`). `before`, the
+    /// data as last written, makes finding the changes much faster. Returns `None`
     /// when there was nothing to write, else the records that were written or
     /// deleted, as `(kind, id)` (empty when only settings or the audit log
     /// changed).
-    pub async fn write(&mut self, db: &Database, rev: u64, request: Option<Request<'_>>) -> Result<Option<Vec<(String, Id)>>, String> {
-        let (changes, next) = self.snapshot.diff(db)?;
+    pub async fn write(
+        &mut self,
+        db: &Database,
+        rev: u64,
+        request: Option<Request<'_>>,
+        before: Option<&Database>,
+    ) -> Result<Option<Vec<(String, Id)>>, String> {
+        let (changes, next) = match before {
+            Some(b) => self.snapshot.diff_since(b, db)?,
+            None => self.snapshot.diff(db)?,
+        };
         if changes.is_empty() {
             return Ok(None);
         }
         // The database restarted: connect again (nothing was lost, the
         // snapshot still describes what is stored).
         self.reconnect_if_needed().await.map_err(|e| format!("Could not save data: {e}"))?;
-        apply(&mut self.client, &changes, rev as i64, request).await.map_err(|e| format!("Could not save data: {e}"))?;
+        let wait = if changes.upserts.len() + changes.deletes.len() > 1000 { BULK_WAIT } else { QUERY_WAIT };
+        let r = within(wait, apply(&mut self.client, &changes, rev as i64, request)).await;
+        self.check(r).map_err(|e| format!("Could not save data: {e}"))?;
         self.snapshot = next;
         Ok(Some(changes.upserts.iter().map(|r| (r.kind.clone(), r.id)).chain(changes.deletes.iter().cloned()).collect()))
     }
 }
 
 async fn apply(client: &mut Client, ch: &Changes, rev: i64, request: Option<Request<'_>>) -> Result<(), tokio_postgres::Error> {
+    // Rows go in batches (one statement each) rather than one round trip per row.
+    const BATCH: usize = 2000;
     let tx = client.transaction().await?;
-    let up = tx
-        .prepare(
-            "INSERT INTO records (kind, id, data, rev) VALUES ($1, $2, $3, $4)
+    for part in ch.upserts.chunks(BATCH) {
+        let kinds: Vec<&str> = part.iter().map(|r| r.kind.as_str()).collect();
+        let ids: Vec<i64> = part.iter().map(|r| r.id as i64).collect();
+        let data: Vec<&str> = part.iter().map(|r| r.data.as_str()).collect();
+        tx.execute(
+            "INSERT INTO records (kind, id, data, rev)
+             SELECT k, i, d, $4 FROM UNNEST($1::text[], $2::bigint[], $3::text[]) AS t(k, i, d)
              ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, rev = excluded.rev",
+            &[&kinds, &ids, &data, &rev],
         )
         .await?;
-    for r in &ch.upserts {
-        tx.execute(&up, &[&r.kind, &(r.id as i64), &r.data, &rev]).await?;
     }
-    let del = tx.prepare("DELETE FROM records WHERE kind = $1 AND id = $2").await?;
-    for (kind, id) in &ch.deletes {
-        tx.execute(&del, &[kind, &(*id as i64)]).await?;
+    for part in ch.deletes.chunks(BATCH) {
+        let kinds: Vec<&str> = part.iter().map(|(k, _)| k.as_str()).collect();
+        let ids: Vec<i64> = part.iter().map(|(_, id)| *id as i64).collect();
+        tx.execute(
+            "DELETE FROM records r USING UNNEST($1::text[], $2::bigint[]) AS t(k, i) WHERE r.kind = t.k AND r.id = t.i",
+            &[&kinds, &ids],
+        )
+        .await?;
     }
     if ch.audit_reset {
         tx.execute("DELETE FROM audit", &[]).await?;
     }
-    let au = tx
-        .prepare("INSERT INTO audit (id, data) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET data = excluded.data")
+    for part in ch.audit.chunks(BATCH) {
+        let ids: Vec<i64> = part.iter().map(|(id, _)| *id as i64).collect();
+        let data: Vec<&str> = part.iter().map(|(_, d)| d.as_str()).collect();
+        tx.execute(
+            "INSERT INTO audit (id, data) SELECT i, d FROM UNNEST($1::bigint[], $2::text[]) AS t(i, d)
+             ON CONFLICT (id) DO UPDATE SET data = excluded.data",
+            &[&ids, &data],
+        )
         .await?;
-    for (id, data) in &ch.audit {
-        tx.execute(&au, &[&(*id as i64), data]).await?;
     }
     let meta = "INSERT INTO meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value";
     if let Some(m) = &ch.meta {

@@ -37,7 +37,7 @@ pub trait Hooks {
     }
 }
 
-pub trait Record: Serialize + DeserializeOwned + Clone + Default + Hooks {
+pub trait Record: Serialize + DeserializeOwned + Clone + Default + PartialEq + Hooks {
     const KIND: EntityKind;
     /// Name of the collection in the data file (`"invoices"`).
     const FIELD: &'static str;

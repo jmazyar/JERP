@@ -27,10 +27,12 @@ pub fn ModalHost() -> impl IntoView {
                 Modal::Email { candidate_id, refresh } => (true, email_view(candidate_id, refresh)),
                 Modal::Reject { candidate_id, name, refresh } => (false, reject_view(candidate_id, name, refresh)),
             };
+            let dialog = NodeRef::<leptos::html::Div>::new();
+            let trap = crate::focus::trap(dialog);
             view! {
                 <div class="modal-backdrop" on:click=close></div>
-                <div class={if wide { "modal wide" } else { "modal" }} role="dialog">
-                    <button class="icon-btn modal-close no-print" title="Close (Esc)" on:click=close><Icon name="x"/></button>
+                <div class={if wide { "modal wide" } else { "modal" }} role="dialog" aria-modal="true" tabindex="-1" node_ref=dialog on:keydown=trap>
+                    <button class="icon-btn modal-close no-print" title="Close (Esc)" aria-label="Close" on:click=close><Icon name="x"/></button>
                     {body}
                 </div>
             }
@@ -91,14 +93,14 @@ fn password_view(user_id: u64, name: String) -> AnyView {
                 <div class="modal-icon"><Icon name="key"/></div>
                 <h3>"Set password"</h3>
                 <p class="muted">"For " <strong>{name}</strong></p>
-                <div class="field"><span class="label">"New password"</span>
-                    <input type="password" autocomplete="new-password" on:input=move |ev| pw.set(event_target_value(&ev))/></div>
-                <div class="field"><span class="label">"Repeat password"</span>
-                    <input type="password" autocomplete="new-password" on:input=move |ev| pw2.set(event_target_value(&ev))/></div>
+                <label class="field"><span class="label">"New password"</span>
+                    <input type="password" autocomplete="new-password" required on:input=move |ev| pw.set(event_target_value(&ev))/></label>
+                <label class="field"><span class="label">"Repeat password"</span>
+                    <input type="password" autocomplete="new-password" required on:input=move |ev| pw2.set(event_target_value(&ev))/></label>
             </div>
             <div class="modal-foot">
                 <button type="button" class="btn ghost" on:click=move |_| st.modal.set(None)>"Cancel"</button>
-                <button type="submit" class="btn primary">"Save password"</button>
+                <button type="submit" class="btn primary" disabled=move || st.busy.get()>"Save password"</button>
             </div>
         </form>
     }
@@ -145,21 +147,21 @@ fn payment_view(
                 <h3>{if incoming { "Register customer payment" } else { "Pay vendor bill" }}</h3>
                 <p class="muted">{number} " · open " {st.money(open)}</p>
                 <div class="form-grid">
-                    <div class="field"><span class="label">"Amount"</span>
-                        <input type="number" step="0.01" class="num" prop:value=move || amount.get() on:input=move |ev| amount.set(event_target_value(&ev))/></div>
-                    <div class="field"><span class="label">"Date"</span>
-                        <input type="date" prop:value=move || date.get() on:input=move |ev| date.set(event_target_value(&ev))/></div>
-                    <div class="field"><span class="label">"Method"</span>
+                    <label class="field"><span class="label">"Amount"</span>
+                        <input type="number" step="0.01" class="num" prop:value=move || amount.get() on:input=move |ev| amount.set(event_target_value(&ev))/></label>
+                    <label class="field"><span class="label">"Date"</span>
+                        <input type="date" prop:value=move || date.get() on:input=move |ev| date.set(event_target_value(&ev))/></label>
+                    <label class="field"><span class="label">"Method"</span>
                         <select on:change=move |ev| method.set(event_target_value(&ev))>
                             {methods.into_iter().map(|m| view! { <option value=m>{m}</option> }).collect_view()}
-                        </select></div>
-                    <div class="field"><span class="label">"Reference"</span>
-                        <input type="text" placeholder="Bank reference" on:input=move |ev| reference.set(event_target_value(&ev))/></div>
+                        </select></label>
+                    <label class="field"><span class="label">"Reference"</span>
+                        <input type="text" placeholder="Bank reference" on:input=move |ev| reference.set(event_target_value(&ev))/></label>
                 </div>
             </div>
             <div class="modal-foot">
                 <button type="button" class="btn ghost" on:click=move |_| st.modal.set(None)>"Cancel"</button>
-                <button type="submit" class="btn primary"><Icon name="check"/><span>"Record payment"</span></button>
+                <button type="submit" class="btn primary" disabled=move || st.busy.get()><Icon name="check"/><span>"Record payment"</span></button>
             </div>
         </form>
     }
@@ -210,20 +212,20 @@ fn email_view(candidate_id: u64, refresh: Option<RwSignal<Option<Value>>>) -> An
             <div class="modal-icon"><Icon name="mail"/></div>
             <h3>"E-mail " {name}</h3>
             <p class="muted">{to}</p>
-            <div class="field">
+            <label class="field">
                 <span class="label">"Template"</span>
                 <select on:change=pick>
                     {templates.into_iter().map(|(id, n, _)| view! { <option value=id.to_string() selected={Some(id) == first}>{n}</option> }).collect_view()}
                 </select>
-            </div>
-            <div class="field">
+            </label>
+            <label class="field">
                 <span class="label">"Subject"</span>
                 <input type="text" prop:value=move || subject.get() on:input=move |ev| subject.set(event_target_value(&ev))/>
-            </div>
-            <div class="field">
+            </label>
+            <label class="field">
                 <span class="label">"Message"</span>
                 <textarea rows="10" prop:value=move || body.get() on:input=move |ev| body.set(event_target_value(&ev))></textarea>
-            </div>
+            </label>
             <p class="muted small">"Open in mail app starts your e-mail program with this message. Log as sent keeps a copy in the candidate's comments."</p>
         </div>
         <div class="modal-foot">
@@ -253,16 +255,16 @@ fn reject_view(candidate_id: u64, name: String, refresh: Option<RwSignal<Option<
             <div class="modal-icon danger"><Icon name="x"/></div>
             <h3>"Disqualify " {name}</h3>
             <p class="muted">"The candidate moves to Rejected and open offers are withdrawn. The reason appears in the recruiting reports."</p>
-            <div class="field">
+            <label class="field">
                 <span class="label">"Reason"</span>
                 <select on:change=move |ev| reason.set(event_target_value(&ev))>
                     {reasons.into_iter().map(|r| view! { <option value=r selected={r == "NotQualified"}>{fmt::humanize(r)}</option> }).collect_view()}
                 </select>
-            </div>
+            </label>
         </div>
         <div class="modal-foot">
             <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Cancel"</button>
-            <button class="btn danger-solid" on:click=go>"Disqualify"</button>
+            <button class="btn danger-solid" on:click=go disabled=move || st.busy.get()>"Disqualify"</button>
         </div>
     }
     .into_any()
@@ -368,7 +370,7 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
             _ => "due_date",
         },
     );
-    let paid_so_far = v.get("paid").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let paid = v.get("paid").and_then(|x| x.as_f64()).unwrap_or(0.0);
     let reminder = if kind == EntityKind::Invoice && matches!(vstr(&v, "status").as_str(), "Posted" | "Partial") {
         v.get("reminder_level").and_then(|x| x.as_u64()).unwrap_or(0)
     } else {
@@ -412,7 +414,6 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
             }
         })
         .collect_view();
-    let paid = v.get("paid").and_then(|x| x.as_f64()).unwrap_or(0.0);
     let notes = vstr(&v, "notes");
     view! {
         <div class="print-area doc">
@@ -448,7 +449,7 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
                 </div>
             </div>
             {(reminder > 0).then(|| {
-                let open = total - paid_so_far;
+                let open = total - paid;
                 let text = match reminder {
                     1 => format!("Our records show that the amount below was due on {} and has not been paid yet. Perhaps this has been overlooked — please transfer {} within 7 days. If you have already paid, please ignore this letter.", fmt::date(&vstr(&v, "due_date")), fmt::money(open, &cur)),
                     2 => format!("Despite our earlier reminder, {} is still outstanding. Please pay within 7 days to avoid further steps.", fmt::money(open, &cur)),

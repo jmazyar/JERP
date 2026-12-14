@@ -333,7 +333,7 @@ pub fn EntityPage(kind: EntityKind, #[prop(optional)] hide_header: bool) -> impl
                 let o = a.cells[ci].sort.cmp_key(&b.cells[ci].sort);
                 if asc { o } else { o.reverse() }
             }),
-            None => out.sort_by(|a, b| b.id.cmp(&a.id)),
+            None => out.sort_by_key(|r| std::cmp::Reverse(r.id)),
         }
         out
     });
@@ -390,15 +390,24 @@ pub fn EntityPage(kind: EntityKind, #[prop(optional)] hide_header: bool) -> impl
             .map(|f| {
                 let key = f.key.to_string();
                 let key2 = key.clone();
+                let key3 = key.clone();
                 let numeric = matches!(f.kind, FieldKind::Money | FieldKind::Number | FieldKind::Integer | FieldKind::Percent);
                 let arrow = move || {
                     let (k, asc) = sort.get();
                     if k == key2 { if asc { " ↑" } else { " ↓" } } else { "" }
                 };
+                let aria_sort = move || {
+                    let (k, asc) = sort.get();
+                    if k != key3 { "none" } else if asc { "ascending" } else { "descending" }
+                };
                 let label = f.label;
+                // The button gives keyboard access (Enter/Space click it);
+                // its click bubbles to the th, which also takes mouse clicks
+                // on the cell padding.
                 view! {
                     <th
                         class={if numeric { "num sortable" } else { "sortable" }}
+                        aria-sort=aria_sort
                         on:click=move |_| {
                             let k = key.clone();
                             sort.update(|s| {
@@ -406,8 +415,10 @@ pub fn EntityPage(kind: EntityKind, #[prop(optional)] hide_header: bool) -> impl
                             });
                         }
                     >
-                        {label}
-                        <span class="arrow">{arrow}</span>
+                        <button type="button" class="th-sort">
+                            {label}
+                            <span class="arrow" aria-hidden="true">{arrow}</span>
+                        </button>
                     </th>
                 }
             })
@@ -423,8 +434,15 @@ pub fn EntityPage(kind: EntityKind, #[prop(optional)] hide_header: bool) -> impl
                 .take(PAGE)
                 .map(|r| {
                     let v = r.value.clone();
+                    let v2 = v.clone();
                     let cells = r.cells.iter().cloned().zip(body_cols.iter()).map(|(c, f)| cell_view(c, f)).collect_view();
-                    view! { <tr class="clickable" on:click=move |_| open.set(Some(v.clone()))>{cells}</tr> }
+                    // Rows open with Enter too, so the list works from the keyboard.
+                    view! {
+                        <tr class="clickable" tabindex="0"
+                            on:click=move |_| open.set(Some(v.clone()))
+                            on:keydown=move |ev| if ev.key() == "Enter" { open.set(Some(v2.clone())) }
+                        >{cells}</tr>
+                    }
                 })
                 .collect_view()
         })
@@ -466,6 +484,7 @@ pub fn EntityPage(kind: EntityKind, #[prop(optional)] hide_header: bool) -> impl
                         <Icon name="search"/>
                         <input
                             type="search"
+                            aria-label={format!("Search {}", m.plural.to_lowercase())}
                             placeholder={format!("Search {}…", m.plural.to_lowercase())}
                             prop:value=move || query.get()
                             on:input=move |ev| {
@@ -508,27 +527,49 @@ pub fn EntityPage(kind: EntityKind, #[prop(optional)] hide_header: bool) -> impl
                             on:click=move |_| { mine.update(|m| *m = !*m); page_no.set(0); }
                         ><Icon name="user"/>"Mine"</button>
                     })}
-                    <span class="muted count">{move || format!("{} records", count())}</span>
+                    <span class="muted count">{move || match count() { 1 => "1 record".to_string(), n => format!("{n} records") }}</span>
                 </div>
                 <div class="table-wrap">
                     <table class="table">
                         <thead><tr>{head}</tr></thead>
                         <tbody>{body}</tbody>
                     </table>
-                    {move || (count() == 0).then(|| view! {
-                        <div class="empty small">
-                            <div class="empty-icon"><Icon name=m.icon/></div>
-                            <p class="muted">"Nothing here yet."</p>
-                        </div>
+                    {move || (count() == 0).then(|| {
+                        // Tell an empty list apart from a search or filter that hides everything.
+                        let filtered = query.with(|q| !q.trim().is_empty()) || chip.with(|c| !c.is_empty()) || mine.get();
+                        let clear = move |_| {
+                            query.set(String::new());
+                            chip.set(String::new());
+                            mine.set(false);
+                            page_no.set(0);
+                        };
+                        view! {
+                            <div class="empty small">
+                                <div class="empty-icon"><Icon name=m.icon/></div>
+                                {if filtered {
+                                    view! {
+                                        <p class="muted">"No records match your search or filters."</p>
+                                        <button class="btn ghost sm" on:click=clear>"Clear filters"</button>
+                                    }.into_any()
+                                } else if creatable {
+                                    view! {
+                                        <p class="muted">{format!("No {} yet.", m.plural.to_lowercase())}</p>
+                                        <button class="btn primary sm" on:click=new_click><Icon name="plus"/><span>"New " {m.singular.to_lowercase()}</span></button>
+                                    }.into_any()
+                                } else {
+                                    view! { <p class="muted">{format!("No {} yet.", m.plural.to_lowercase())}</p> }.into_any()
+                                }}
+                            </div>
+                        }
                     })}
                 </div>
                 {move || (pages() > 1).then(|| view! {
                     <div class="pager">
-                        <button class="btn ghost sm" disabled=move || page_no.get() == 0 on:click=move |_| page_no.update(|p| *p = p.saturating_sub(1))>
+                        <button class="btn ghost sm" aria-label="Previous page" disabled=move || page_no.get() == 0 on:click=move |_| page_no.update(|p| *p = p.saturating_sub(1))>
                             <Icon name="chevron-left"/>
                         </button>
                         <span class="muted">{move || format!("Page {} of {}", page_no.get() + 1, pages())}</span>
-                        <button class="btn ghost sm" disabled=move || page_no.get() + 1 >= pages() on:click=move |_| page_no.update(|p| *p += 1)>
+                        <button class="btn ghost sm" aria-label="Next page" disabled=move || page_no.get() + 1 >= pages() on:click=move |_| page_no.update(|p| *p += 1)>
                             <Icon name="chevron-right"/>
                         </button>
                     </div>
@@ -568,6 +609,8 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>) -> impl
     let locked = !is_new && st.db.with_untracked(|d| d.is_locked(kind, id));
     let read_only = locked || !can_edit || !m.creatable;
     let rec = RwSignal::new(v.clone());
+    let dialog = NodeRef::<leptos::html::Aside>::new();
+    let trap = crate::focus::trap(dialog);
     // The data revision this form was opened at (company server only).
     let base = api::rev();
 
@@ -635,7 +678,7 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>) -> impl
             let icon = a.icon;
             let kind_act = a.kind;
             view! {
-                <button class=cls on:click=move |_| {
+                <button class=cls disabled=move || st.busy.get() on:click=move |_| {
                     let changes_data = matches!(kind_act, ActKind::Run(_) | ActKind::Confirm { .. } | ActKind::Payment { .. });
                     if changes_data && !read_only && original.with_value(|o| rec.with_untracked(|r| r != o)) {
                         st.toast(false, "Save your changes first".to_string());
@@ -652,7 +695,7 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>) -> impl
 
     view! {
         <div class="drawer-backdrop" on:click=move |_| open.set(None)></div>
-        <aside class="drawer" role="dialog" aria-label=title.clone()>
+        <aside class="drawer" role="dialog" aria-modal="true" aria-label=title.clone() tabindex="-1" node_ref=dialog on:keydown=trap>
             <header class="drawer-head">
                 <span class="drawer-icon"><Icon name=m.icon/></span>
                 <div class="drawer-title">
@@ -660,7 +703,7 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>) -> impl
                     <h2>{title.clone()}</h2>
                 </div>
                 {status.map(|s| view! { <Badge status=s/> })}
-                <button class="icon-btn" title="Close (Esc)" on:click=move |_| open.set(None)><Icon name="x"/></button>
+                <button class="icon-btn" title="Close (Esc)" aria-label="Close" on:click=move |_| open.set(None)><Icon name="x"/></button>
             </header>
             {locked.then(|| view! {
                 <div class="notice"><Icon name="lock"/>"This record has been processed and is read-only. Use the actions below to continue."</div>
@@ -796,7 +839,7 @@ fn field_view(f: Field, rec: RwSignal<Value>, st: AppState, kind: EntityKind, re
             let checked = initial.as_bool().unwrap_or(false);
             view! {
                 <label class="switch">
-                    <input type="checkbox" prop:checked=checked disabled=disabled
+                    <input type="checkbox" aria-label=label prop:checked=checked disabled=disabled
                         on:change=move |ev| set(rec, key, Value::Bool(event_target_checked(&ev)))/>
                     <span class="slider"></span>
                 </label>
@@ -858,13 +901,19 @@ fn field_view(f: Field, rec: RwSignal<Value>, st: AppState, kind: EntityKind, re
         FieldKind::Lines(sub) => lines_editor(key, sub, rec, st, kind, disabled),
     };
 
-    view! {
-        <div class=class>
-            <span class="label">{label}{required.then(|| view! { <em class="req">" *"</em> })}</span>
-            {input}
-        </div>
+    let caption = view! { <span class="label">{label}{required.then(|| view! { <em class="req">" *"</em> })}</span> };
+    // A <label> around one control names it; tables of lines and read-only values stay a <div>.
+    let single_control = matches!(
+        f.kind,
+        FieldKind::Text | FieldKind::Email | FieldKind::Phone | FieldKind::Url | FieldKind::TextArea
+            | FieldKind::Integer | FieldKind::Number | FieldKind::Money | FieldKind::Percent
+            | FieldKind::Date | FieldKind::Select(_) | FieldKind::Ref(_)
+    );
+    if single_control {
+        view! { <label class=class>{caption}{input}</label> }.into_any()
+    } else {
+        view! { <div class=class>{caption}{input}</div> }.into_any()
     }
-    .into_any()
 }
 
 /// A dropdown for a reference to another record.
@@ -1715,7 +1764,7 @@ fn bank_match_view(id: Id, d: &Database, st: AppState, open: RwSignal<Option<Val
             <section class="extra">
                 <h4>"Reconciled"</h4>
                 <p class="muted">{what}</p>
-                <button class="btn ghost sm" on:click=move |_| st.run(Command::UnmatchBank { id }, move |_| refresh(st, open, EntityKind::BankTransaction, id))>
+                <button class="btn ghost sm" disabled=move || st.busy.get() on:click=move |_| st.run(Command::UnmatchBank { id }, move |_| refresh(st, open, EntityKind::BankTransaction, id))>
                     <Icon name="rotate"/><span>"Undo"</span>
                 </button>
             </section>
@@ -1740,7 +1789,7 @@ fn bank_match_view(id: Id, d: &Database, st: AppState, open: RwSignal<Option<Val
                     <div class="mini-row">
                         <span>{label}</span>
                         {exact.then(|| view! { <span class="badge green">"Same amount"</span> })}
-                        <button class="btn ghost sm" on:click=move |_| st.run(Command::MatchBank { id, payment_id: pid }, move |_| refresh(st, open, EntityKind::BankTransaction, id))>
+                        <button class="btn ghost sm" disabled=move || st.busy.get() on:click=move |_| st.run(Command::MatchBank { id, payment_id: pid }, move |_| refresh(st, open, EntityKind::BankTransaction, id))>
                             <Icon name="link"/><span>"Match"</span>
                         </button>
                     </div>
@@ -1763,7 +1812,7 @@ fn bank_match_view(id: Id, d: &Database, st: AppState, open: RwSignal<Option<Val
             <p class="muted small">"For bank charges, interest or card payments that have no payment record. Posts a journal entry against the bank account."</p>
             <div class="row-inline">
                 {ref_select(accounts, default_acc, false, move |v| account.set(v.as_u64()))}
-                <button class="btn primary sm" on:click=book><Icon name="check"/><span>"Book"</span></button>
+                <button class="btn primary sm" on:click=book disabled=move || st.busy.get()><Icon name="check"/><span>"Book"</span></button>
             </div>
         </section>
     }
@@ -1798,8 +1847,17 @@ fn comments_view(kind: EntityKind, id: Id, d: &Database, st: AppState, open: RwS
                     <div class="comment-body">
                         <div class="comment-head"><strong>{name}</strong><span class="muted small">{when}</span>
                             {mine.then(|| view! {
-                                <button class="icon-btn sm" title="Delete comment"
-                                    on:click=move |_| st.run(Command::Delete { kind: EntityKind::Comment, id: cid }, move |_| refresh(st, open, kind, id))>
+                                <button class="icon-btn sm" title="Delete comment" aria-label="Delete comment"
+                                    on:click=move |_| st.modal.set(Some(Modal::Confirm {
+                                        title: "Delete this comment?".into(),
+                                        message: "This cannot be undone.".into(),
+                                        confirm: "Delete".into(),
+                                        cmd: Command::Delete { kind: EntityKind::Comment, id: cid },
+                                        danger: true,
+                                        // Afterwards show the record the comment was on.
+                                        close: Some(open),
+                                        reopen: Some((kind, id)),
+                                    }))>
                                     <Icon name="trash"/>
                                 </button>
                             })}
@@ -1815,7 +1873,7 @@ fn comments_view(kind: EntityKind, id: Id, d: &Database, st: AppState, open: RwS
             <h4>"Comments"<span class="muted">{format!(" · {n}")}</span></h4>
             <div class="comment-list">{rows}</div>
             <div class="comment-new">
-                <textarea rows="2" placeholder="Write a comment for your colleagues… (use @name to mention someone)"
+                <textarea rows="2" aria-label="New comment" placeholder="Write a comment for your colleagues… (use @name to mention someone)"
                     prop:value=move || text.get()
                     on:input=move |ev| text.set(event_target_value(&ev))></textarea>
                 <button class="btn primary sm" on:click=post disabled=move || st.busy.get()><Icon name="send"/><span>"Post"</span></button>
@@ -2007,15 +2065,15 @@ fn timeline_view(kind: EntityKind, id: Id, d: &Database, st: AppState, open: RwS
         .collect_view();
 
     view! {
-        <section class="extra timeline">
+        <section class="extra activity-feed">
             <h4>"Activity"<span class="muted">{format!(" · {n}")}</span></h4>
             <div class="tl-log">
                 <div class="segmented small">{kind_buttons}</div>
-                <textarea rows="2" placeholder="What happened, or what needs doing?"
+                <textarea rows="2" aria-label="Activity notes" placeholder="What happened, or what needs doing?"
                     prop:value=move || text.get()
                     on:input=move |ev| text.set(event_target_value(&ev))></textarea>
                 <div class="tl-log-foot">
-                    <input type="date" prop:value=move || when.get() on:input=move |ev| when.set(event_target_value(&ev))/>
+                    <input type="date" aria-label="Date" prop:value=move || when.get() on:input=move |ev| when.set(event_target_value(&ev))/>
                     <button class="btn primary sm" on:click=log disabled=move || st.busy.get()>
                         <Icon name="plus"/><span>"Log"</span>
                     </button>

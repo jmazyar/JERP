@@ -34,7 +34,10 @@
 //! | `JERP_LISTEN` | Address and port to listen on | `0.0.0.0:8080` |
 //! | `JERP_WEB_DIR` | Folder with the built web app | `dist` |
 //! | `JERP_LOG` | `json` for JSON log lines | text |
+//! | `JERP_MAX_REQUEST_MB` | Largest request, e.g. a backup being restored | `256` |
+//! | `JERP_METRICS_TOKEN` | If set, `/metrics` needs `Authorization: Bearer <token>` | open |
 
+mod metrics;
 mod pg;
 
 use std::collections::HashMap;
@@ -42,14 +45,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use jerp_core::{Command, Ctx, Database, Envelope, ExecResult, Id, LoginResult, Module, Outcome, User, SCHEMA_VERSION};
+use jerp_core::{Command, Ctx, Database, Delta, EntityKind, Envelope, ExecResult, Id, LoginResult, Module, Outcome, SyncResult, User, SCHEMA_VERSION};
 use serde_json::Value;
 use tokio::sync::RwLock;
+use tower_http::compression::{CompressionLayer, CompressionLevel};
 use tower_http::services::{ServeDir, ServeFile};
 
 const COOKIE: &str = "jerp_session";
@@ -64,9 +68,28 @@ struct Data {
     rev: u64,
     /// The revision at which each record (and the settings) last changed.
     changed_at: pg::Revisions,
+    /// `changed_at` knows every change (and deletion) after this revision:
+    /// a screen at least this new can be sent just the changes.
+    floor: u64,
     /// Set when it is unknown whether the database holds what memory holds:
     /// nothing is served until the data has been read back.
     broken: Option<String>,
+    /// A backup restore may have been saved just before the database stopped
+    /// answering: sign everybody out once the data is read back.
+    sign_out_on_recover: bool,
+}
+
+impl Data {
+    /// Take the data as read from the database. Changes before `rev` are no
+    /// longer known one by one, so screens older than it get everything, and
+    /// settings opened before it count as changed by someone else.
+    fn reloaded(&mut self, db: Database, revs: pg::Revisions, rev: u64) {
+        self.rev = self.rev.max(rev).max(revs.values().copied().max().unwrap_or(0));
+        self.db = db;
+        self.changed_at = revs;
+        self.floor = self.rev;
+        self.changed_at.insert(settings_key(), self.rev);
+    }
 }
 
 struct Session {
@@ -77,6 +100,7 @@ struct Session {
 }
 
 struct Config {
+    production: bool,
     secure_cookie: bool,
     idle: Duration,
 }
@@ -86,6 +110,7 @@ struct App {
     data: Arc<RwLock<Data>>,
     sessions: Arc<Mutex<HashMap<String, Session>>>,
     cfg: Arc<Config>,
+    metrics: Arc<metrics::Metrics>,
 }
 
 type Failure = (StatusCode, String);
@@ -140,6 +165,7 @@ async fn run() -> Result<(), String> {
     let url = std::env::var("DATABASE_URL").map_err(|_| "Set DATABASE_URL, e.g. postgres://jerp:secret@db/jerp".to_string())?;
     let production = setting("JERP_MODE", "production") != "development";
     let cfg = Config {
+        production,
         secure_cookie: setting("JERP_SECURE_COOKIE", if production { "1" } else { "0" }) == "1",
         idle: Duration::from_secs_f64(setting("JERP_SESSION_MINUTES", "30").parse::<f64>().unwrap_or(30.0).max(0.05) * 60.0),
     };
@@ -172,7 +198,7 @@ async fn run() -> Result<(), String> {
             }
             None => tracing::warn!("user 'admin' has the password 'admin' (development mode)"),
         }
-        store.write(&db, clock, None).await?;
+        store.write(&db, clock, None, None).await?;
         tracing::info!("created a new company database");
         (db, pg::Revisions::new())
     } else {
@@ -181,22 +207,33 @@ async fn run() -> Result<(), String> {
     if production && db.authenticate("admin", "admin").is_some() {
         return Err("The user 'admin' still has the password 'admin'. Start once with JERP_MODE=development, change the password, then restart.".into());
     }
-    let rev = changed_at.values().copied().max().unwrap_or(0).max(store.committed_rev().await?).max(clock);
+    let committed = store.committed_rev().await?.max(clock);
+    let mut data = Data { db: Database::default(), store, rev: 0, changed_at: pg::Revisions::new(), floor: 0, broken: None, sign_out_on_recover: false };
+    data.reloaded(db, changed_at, committed);
 
     let app = App {
-        data: Arc::new(RwLock::new(Data { db, store, rev, changed_at, broken: None })),
+        data: Arc::new(RwLock::new(data)),
         sessions: Arc::new(Mutex::new(HashMap::new())),
         cfg: Arc::new(cfg),
+        metrics: Arc::default(),
     };
     tokio::spawn(recover(app.clone()));
     let index = format!("{web}/index.html");
+    // Restoring a backup sends the whole company in one request.
+    let max_request = setting("JERP_MAX_REQUEST_MB", "256").parse::<usize>().unwrap_or(256) * 1024 * 1024;
     let router = Router::new()
-        .route("/api/{cmd}", post(api))
+        // Only commands can be large (a backup being restored); other requests are small.
+        .route("/api/execute", post(api_execute).layer(DefaultBodyLimit::max(max_request)))
+        .route("/api/{cmd}", post(api).layer(DefaultBodyLimit::max(1024 * 1024)))
         .route("/health/live", get(|| async { "live" }))
         .route("/health/ready", get(ready))
         .route("/version", get(version))
+        .route("/metrics", get(metrics_page))
         .with_state(app)
-        .fallback_service(ServeDir::new(&web).fallback(ServeFile::new(index)));
+        // The web app's files are compressed once when the image is built (*.gz).
+        .fallback_service(ServeDir::new(&web).precompressed_gzip().fallback(ServeFile::new(index).precompressed_gzip()))
+        // Browsers ask for gzip: the data and the web app travel a fraction of their size.
+        .layer(CompressionLayer::new().quality(CompressionLevel::Fastest));
 
     let listener = tokio::net::TcpListener::bind(&addr).await.map_err(|e| format!("Cannot listen on {addr}: {e}"))?;
     tracing::info!(mode = if production { "production" } else { "development" }, "JERP server is running on http://{addr}");
@@ -219,20 +256,27 @@ async fn shutdown() {
 }
 
 /// In maintenance, read the data back from the database as soon as it answers.
+/// Also forgets old request ids now and then.
 async fn recover(app: App) {
+    let mut pruned = Instant::now();
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;
         if app.data.read().await.broken.is_none() {
+            if pruned.elapsed() > Duration::from_secs(3600) {
+                pruned = Instant::now();
+                app.data.write().await.store.prune_requests().await;
+            }
             continue;
         }
         let mut data = app.data.write().await;
         match data.store.load().await {
             Ok((db, revs)) => {
                 let committed = data.store.committed_rev().await.unwrap_or(0);
-                data.rev = data.rev.max(committed).max(revs.values().copied().max().unwrap_or(0));
-                data.db = db;
-                data.changed_at = revs;
+                data.reloaded(db, revs, committed);
                 data.broken = None;
+                if std::mem::take(&mut data.sign_out_on_recover) {
+                    app.end_all_sessions();
+                }
                 tracing::info!("database is back; serving data again");
             }
             Err(e) => tracing::warn!("still waiting for the database: {e}"),
@@ -248,6 +292,30 @@ async fn ready(State(app): State<App>) -> (StatusCode, &'static str) {
     } else {
         (StatusCode::SERVICE_UNAVAILABLE, "not ready")
     }
+}
+
+/// `GET /metrics`: counts for monitoring (Prometheus text format).
+async fn metrics_page(State(app): State<App>, headers: HeaderMap) -> Response {
+    let token = setting("JERP_METRICS_TOKEN", "");
+    if !token.is_empty() {
+        let given = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+        if given != Some(token.as_str()) {
+            return (StatusCode::UNAUTHORIZED, "Send Authorization: Bearer <JERP_METRICS_TOKEN>").into_response();
+        }
+    }
+    let idle = app.cfg.idle;
+    let sessions = app.sessions.lock().map(|s| s.values().filter(|s| s.seen.elapsed() < idle).count()).unwrap_or(0);
+    let gauges = {
+        let data = app.data.read().await;
+        metrics::Gauges {
+            up: data.broken.is_none(),
+            database_reachable: data.store.ping().await,
+            sessions,
+            records: data.db.record_count(),
+            revision: data.rev,
+        }
+    };
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], app.metrics.render(&gauges)).into_response()
 }
 
 /// `GET /version`: the program and data format versions.
@@ -333,6 +401,10 @@ impl App {
 /// `POST /api/<command>` with a JSON object of arguments. The same commands
 /// as the desktop backend, so the web app talks to both the same way.
 /// Every reply carries the data revision it describes (`x-jerp-rev`).
+async fn api_execute(state: State<App>, headers: HeaderMap, body: Bytes) -> Response {
+    api(state, Path("execute".to_string()), headers, body).await
+}
+
 async fn api(State(app): State<App>, Path(cmd): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
     // Only JSON requests: a form on another web site cannot send these.
     let is_json = headers
@@ -359,17 +431,39 @@ async fn api(State(app): State<App>, Path(cmd): Path<String>, headers: HeaderMap
     // Changes take the data exclusively; everything else only reads it.
     if cmd == "execute" {
         let started = Instant::now();
+        // Read the command before taking the data (a restored backup can be large).
+        let req = arg("req");
+        let env = match tokio::task::spawn_blocking(move || serde_json::from_str::<Envelope>(&req)).await {
+            Ok(Ok(env)) => env,
+            Ok(Err(e)) => return reply(Err((StatusCode::BAD_REQUEST, format!("Bad request: {e}"))), 0, None),
+            Err(e) => return reply(Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())), 0, None),
+        };
+        let since = args.get("since").is_some().then(|| (arg("since"), arg("audit_after")));
+        let request = ExecRequest { env, rev: arg("rev"), request_id: arg("request_id"), since };
         let mut data = app.data.write().await;
         if data.broken.is_some() {
             return reply(Err((StatusCode::SERVICE_UNAVAILABLE, MAINTENANCE.into())), 0, None);
         }
         let user = app.session_user(&data.db, token.as_deref(), true);
         let uid = user.as_ref().map(|u| u.id);
-        let (result, label, cookie) =
-            execute(&app, &mut data, user, token.as_deref(), &arg("req"), &arg("rev"), &arg("request_id")).await;
+        let (result, label, cookie) = execute(&app, &mut data, user, token.as_deref(), request).await;
+        let rev = data.rev;
+        drop(data);
+        // Written out as JSON after letting go of the data.
+        let result = match result {
+            Ok(r) => tokio::task::spawn_blocking(move || match r {
+                Reply::Full(r) => json(&r),
+                Reply::Sync(r) => json(&r),
+            })
+            .await
+            .unwrap_or_else(|e| Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))),
+            Err(e) => Err(e),
+        };
         let status = result.as_ref().map(|_| 200).unwrap_or_else(|(s, _)| s.as_u16());
-        tracing::info!(command = %label, user = uid, status, ms = started.elapsed().as_millis() as u64, request = %arg("request_id"), "command");
-        return reply(result, data.rev, cookie);
+        let ms = started.elapsed().as_millis() as u64;
+        app.metrics.command(metrics::Outcome::of(status), ms);
+        tracing::info!(command = %label, user = uid, status, ms, request = %arg("request_id"), "command");
+        return reply(result, rev, cookie);
     }
     let data = app.data.read().await;
     if data.broken.is_some() {
@@ -380,51 +474,108 @@ async fn api(State(app): State<App>, Path(cmd): Path<String>, headers: HeaderMap
     let user = app.session_user(&data.db, token.as_deref(), touch);
     let mut cookie = None;
     let mut failed_login = false;
-    let result: Result<String, Failure> = match cmd.as_str() {
-        // The revision, and whether this browser is still signed in.
-        "rev" => Ok(format!("{}:{}", data.rev, user.is_some() as u8)),
-        // Real use without a request (reading, scrolling): keeps the session alive.
-        "touch" => Ok((user.is_some() as u8).to_string()),
-        "load" => json(&data.db.view_for(user.as_ref())),
-        "session" => json(&user.map(without_secrets)),
+    // Large replies are copied while holding the data and written out as
+    // JSON after letting go of it, so that saving does not wait for them.
+    let result: Body = match cmd.as_str() {
+        "load" => Body::View(data.db.view_for(user.as_ref())),
         "login" => match data.db.authenticate(arg("username").trim(), &arg("password")) {
             Some(u) => match app.start_session(&u) {
                 Some(c) => {
                     cookie = Some(c);
                     tracing::info!(user = u.id, "signed in");
-                    let view = data.db.view_for(Some(&u));
-                    json(&LoginResult { user: without_secrets(u), db: view })
+                    app.metrics.sign_in(true);
+                    let db = data.db.view_for(Some(&u));
+                    Body::Login(Box::new(LoginResult { user: without_secrets(u), db }))
                 }
-                None => Err((StatusCode::INTERNAL_SERVER_ERROR, "Could not start a session".into())),
+                None => Body::Text(Err((StatusCode::INTERNAL_SERVER_ERROR, "Could not start a session".into()))),
             },
             None => {
                 failed_login = true;
-                Err((StatusCode::UNAUTHORIZED, "Wrong username or password".into()))
+                Body::Text(Err((StatusCode::UNAUTHORIZED, "Wrong username or password".into())))
             }
         },
-        "logout" => {
-            app.end_session(token.as_deref());
-            cookie = Some(clear_cookie());
-            json(&data.db.view_for(None))
-        }
+        // What changed since the revision on screen (a refresh).
+        "changes" => Body::Delta(Box::new(changes(&data, user.as_ref(), &arg("since"), &arg("audit_after")))),
         "export_backup" => match &user {
-            Some(u) if u.role.can(Module::Admin) => {
-                serde_json::to_string_pretty(&data.db).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
-            }
-            _ => Err((StatusCode::FORBIDDEN, "Only administrators can export a backup".into())),
+            Some(u) if u.role.can(Module::Admin) => Body::Backup(data.db.clone()),
+            _ => Body::Text(Err((StatusCode::FORBIDDEN, "Only administrators can export a backup".into()))),
         },
-        "startup_notice" => Ok(String::new()),
-        "data_location" => Ok("Company server: a PostgreSQL database shared by your team".into()),
-        _ => Err((StatusCode::NOT_FOUND, "Unknown request".into())),
+        _ => Body::Text(small_reply(&app, &data, &cmd, user, token.as_deref(), &mut cookie)),
     };
     let rev = data.rev;
     drop(data);
     if failed_login {
         tracing::warn!("failed sign-in");
+        app.metrics.sign_in(false);
         // Slow down password guessing (after releasing the data).
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+    let result = match result {
+        Body::Text(r) => r,
+        big => tokio::task::spawn_blocking(move || match big {
+            Body::View(db) => json(&db),
+            Body::Login(l) => json(&*l),
+            Body::Delta(d) => json(&*d),
+            Body::Backup(db) => serde_json::to_string_pretty(&db).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+            Body::Text(_) => unreachable!("answered above"),
+        })
+        .await
+        .unwrap_or_else(|e| Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))),
+    };
     reply(result, rev, cookie)
+}
+
+/// A reply to `/api/...`: ready, or data still to be written out as JSON.
+enum Body {
+    Text(Result<String, Failure>),
+    View(Database),
+    Login(Box<LoginResult>),
+    Delta(Box<Delta>),
+    Backup(Database),
+}
+
+/// The reply to a command: all the data, or only what changed.
+enum Reply {
+    Full(ExecResult),
+    Sync(SyncResult),
+}
+
+/// The requests with short replies.
+fn small_reply(
+    app: &App,
+    data: &Data,
+    cmd: &str,
+    user: Option<User>,
+    token: Option<&str>,
+    cookie: &mut Option<String>,
+) -> Result<String, Failure> {
+    match cmd {
+        // The revision, and whether this browser is still signed in.
+        "rev" => Ok(format!("{}:{}", data.rev, user.is_some() as u8)),
+        // Real use without a request (reading, scrolling): keeps the session alive.
+        "touch" => Ok((user.is_some() as u8).to_string()),
+        "session" => json(&user.map(without_secrets)),
+        "logout" => {
+            app.end_session(token);
+            *cookie = Some(clear_cookie());
+            json(&data.db.view_for(None))
+        }
+        "startup_notice" => Ok(String::new()),
+        "data_location" => Ok("Company server: a PostgreSQL database shared by your team".into()),
+        _ => Err((StatusCode::NOT_FOUND, "Unknown request".into())),
+    }
+}
+
+/// The arguments of `/api/execute`.
+struct ExecRequest {
+    env: Envelope,
+    /// The revision the screen was opened at.
+    rev: String,
+    /// Same id on every try of the same command.
+    request_id: String,
+    /// The revision on screen and the newest audit entry there: reply with
+    /// the changes since then instead of all the data.
+    since: Option<(String, String)>,
 }
 
 /// Run one command. Returns the reply, the command's name for the log and a
@@ -434,26 +585,33 @@ async fn execute(
     data: &mut Data,
     user: Option<User>,
     token: Option<&str>,
-    req: &str,
-    rev: &str,
-    request_id: &str,
-) -> (Result<String, Failure>, String, Option<String>) {
-    let mut env: Envelope = match serde_json::from_str(req) {
-        Ok(e) => e,
-        Err(e) => return (Err((StatusCode::BAD_REQUEST, format!("Bad request: {e}"))), "?".into(), None),
-    };
+    r: ExecRequest,
+) -> (Result<Reply, Failure>, String, Option<String>) {
+    let ExecRequest { mut env, rev, request_id, since } = r;
+    let (rev, request_id) = (rev.as_str(), request_id.as_str());
     let label = env.cmd.label();
-    let view = |data: &Data, user: Option<&User>, outcome: Outcome| json(&ExecResult { outcome, db: data.db.view_for(user) });
+    // The reply carries the data after the command: everything, or (when the
+    // screen said which revision it shows) only what changed since.
+    let view = |data: &Data, user: Option<&User>, outcome: Outcome| {
+        Ok(match &since {
+            Some((since, audit_after)) => Reply::Sync(SyncResult { outcome, delta: changes(data, user, since, audit_after) }),
+            None => Reply::Full(ExecResult { outcome, db: data.db.view_for(user) }),
+        })
+    };
 
     // The same request again (the reply to the first one was lost): answer it again.
     if !request_id.is_empty() {
         match data.store.find_request(request_id).await {
             Ok(Some((owner, outcome))) => {
+                if user.is_none() {
+                    return (Err((StatusCode::UNAUTHORIZED, "Please sign in again".into())), label, None);
+                }
                 if Some(owner) != user.as_ref().map(|u| u.id) {
                     return (Err((StatusCode::CONFLICT, "This request belongs to another session".into())), label, None);
                 }
                 let outcome: Outcome = serde_json::from_str(&outcome).unwrap_or_default();
                 tracing::info!(request = request_id, "repeated request answered from its first result");
+                app.metrics.replayed();
                 return (view(data, user.as_ref(), outcome), label, None);
             }
             Ok(None) => {}
@@ -489,26 +647,31 @@ async fn execute(
 
     let everyone_out = matches!(env.cmd, Command::Import { .. } | Command::ResetDemo);
     let own_password = matches!(&env.cmd, Command::SetPassword { user_id, .. } if Some(*user_id) == user.as_ref().map(|u| u.id));
-    let settings_before = serde_json::to_string(&data.db.settings).unwrap_or_default();
+    if app.cfg.production && matches!(env.cmd, Command::ResetDemo) {
+        let msg = "Demo data cannot be loaded on a company server in production: it would replace your company's data.";
+        return (Err((StatusCode::FORBIDDEN, msg.into())), label, None);
+    }
     // The engine takes back a failed command itself.
     let (outcome, undo) = match data.db.execute_undoable(env) {
         Ok(r) => r,
         Err(e) => return (Err((StatusCode::BAD_REQUEST, e)), label, None),
     };
+    let settings_changed = data.db.settings != undo.before().settings;
     let next = data.rev + 1;
     let outcome_json = serde_json::to_string(&outcome).unwrap_or_default();
     let request = match (&user, request_id.is_empty()) {
         (Some(u), false) => Some(pg::Request { id: request_id, user: u.id, outcome: &outcome_json }),
         _ => None,
     };
-    match data.store.write(&data.db, next, request).await {
+    match data.store.write(&data.db, next, request, Some(undo.before())).await {
         Ok(Some(changed)) => {
             data.rev = next;
             data.changed_at.extend(changed.into_iter().map(|k| (k, next)));
-            if serde_json::to_string(&data.db.settings).unwrap_or_default() != settings_before {
+            if settings_changed {
                 data.changed_at.insert(settings_key(), next);
             }
         }
+        // Nothing to write (every command adds to the audit log, so this is rare).
         Ok(None) => drop(undo),
         Err(e) => {
             tracing::error!("saving failed: {e}");
@@ -517,12 +680,12 @@ async fn execute(
                 Ok(r) if r == next => match data.store.load().await {
                     Ok((db, revs)) => {
                         tracing::warn!("the change was saved although the commit reported an error");
-                        data.db = db;
-                        data.changed_at = revs;
-                        data.rev = next;
+                        data.reloaded(db, revs, next);
                     }
                     Err(_) => {
                         data.broken = Some(MAINTENANCE.into());
+                        data.sign_out_on_recover |= everyone_out;
+                        app.metrics.maintenance();
                         return (Err((StatusCode::SERVICE_UNAVAILABLE, MAINTENANCE.into())), label, None);
                     }
                 },
@@ -535,6 +698,8 @@ async fn execute(
                     // Unknown whether it was saved: show nothing until the database answers again.
                     data.db.undo(undo);
                     data.broken = Some(MAINTENANCE.into());
+                    data.sign_out_on_recover |= everyone_out;
+                    app.metrics.maintenance();
                     let msg = "The company database stopped answering while saving. JERP pauses until it is back; then check whether your change is there.";
                     return (Err((StatusCode::SERVICE_UNAVAILABLE, msg.into())), label, None);
                 }
@@ -555,6 +720,25 @@ async fn execute(
         me.filter(|_| own_password || app.session_user(&data.db, token, false).is_some())
     };
     (view(data, me.as_ref(), outcome), label, cookie)
+}
+
+/// What a screen showing revision `since` needs to be up to date: the
+/// changes only, or everything when they are not known (too old, signed out).
+fn changes(data: &Data, user: Option<&User>, since: &str, audit_after: &str) -> Delta {
+    let since = since.parse::<u64>().ok().filter(|s| *s >= data.floor && *s <= data.rev);
+    match (user, since) {
+        // Their own account changed (perhaps their role): what they may see changed too.
+        (Some(u), Some(since)) if data.changed_at.get(&("User".to_string(), u.id)).is_none_or(|r| *r <= since) => {
+            let keys: Vec<(EntityKind, Id)> = data
+                .changed_at
+                .iter()
+                .filter(|(_, rev)| **rev > since)
+                .filter_map(|((kind, id), _)| EntityKind::parse(kind).map(|k| (k, *id)))
+                .collect();
+            data.db.delta(&keys, audit_after.parse().unwrap_or(0), u)
+        }
+        _ => Delta::full(data.db.view_for(user)),
+    }
 }
 
 fn reply(result: Result<String, Failure>, rev: u64, cookie: Option<String>) -> Response {

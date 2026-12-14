@@ -75,7 +75,7 @@ pub fn Payroll() -> impl IntoView {
     view! {
         <div class="page">
             <PageHeader title="Payroll" icon="banknote" subtitle="Run monthly payroll, post it to the ledger and print payslips.">
-                <input type="month" class="month-input" prop:value=move || period.get() on:input=move |ev| period.set(event_target_value(&ev))/>
+                <input type="month" class="month-input" aria-label="Payroll period" prop:value=move || period.get() on:input=move |ev| period.set(event_target_value(&ev))/>
                 <button class="btn ghost" on:click=pay><Icon name="wallet"/><span class="hide-sm">"Pay salaries"</span></button>
                 <button class="btn primary" on:click=run><Icon name="play"/><span>"Run payroll"</span></button>
             </PageHeader>

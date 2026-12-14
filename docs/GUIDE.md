@@ -6,6 +6,8 @@
 
 Step-by-step help for everyday tasks. Try each step with the demo company before you use your own data.
 
+<table><tr><td align="center">&nbsp;<a href="../README.md">🏠 Overview</a>&nbsp;</td><td align="center">&nbsp;<b>📘 User guide</b>&nbsp;</td><td align="center">&nbsp;<a href="SERVER.md">🖥️ Server guide</a>&nbsp;</td></tr></table>
+
 </div>
 
 ## Contents
@@ -415,6 +417,15 @@ Open **Financial reports** and pick a tab:
 
 Use the period buttons (**This month**, **This quarter**, **This year**, **Last year**) or enter your own dates. **Export CSV** and **Print** work on every tab.
 
+### Period closing
+
+When the month-end work is done (bank reconciled, invoices and bills posted, depreciation and payroll run), close the books so nothing can be posted into finished months any more:
+
+1. At the bottom of **Financial reports**, under **Period closing**, choose the last day to close (by default the end of last month).
+2. Click **Close books up to this date**.
+
+You can close up to yesterday at the latest: today stays open, because goods still arrive and leave today. From then on, any posting dated on or before that day is refused: invoices, bills, payments, journal entries, depreciation, payroll, stock receipts and bank bookings. Cancelling a posted document still works: its reversal is dated today, in the open period. JERP will not close a period that still has draft invoices, bills or journal entries in it; post them or change their date first. Accountants and administrators can close periods; only an **administrator** can reopen one, by closing up to an earlier date. Every closing and reopening is recorded in the audit log.
+
 ---
 
 ## 9. People & payroll
@@ -600,7 +611,7 @@ Company name, address, tax number, currency, default VAT rate, payment terms, in
 - **Reset demo company** loads the demo data again.
 - **Start fresh** removes all business records and keeps your users and settings.
 
-**Working as a team (company server).** When your company runs the JERP server (see the README, *Company server*), everyone opens JERP in the browser and works on the same data. The bottom of the sidebar says **Company server**. Colleagues' changes appear on your screen within about 15 seconds, or as soon as you switch back to the JERP window. If you save a record that a colleague changed after you opened it, JERP does not overwrite their work: close the panel, open the record again to see their changes, and make yours.
+**Working as a team (company server).** When your company runs the JERP server (see the [company server administrator guide](SERVER.md)), everyone opens JERP in the browser and works on the same data. The bottom of the sidebar says **Company server**. Colleagues' changes appear on your screen within about 15 seconds, or as soon as you switch back to the JERP window. If you save a record that a colleague changed after you opened it, JERP does not overwrite their work: close the panel, open the record again to see their changes, and make yours.
 
 **Connect the desktop app to the company server.** On **Data & backup**, under **Company server**, enter the address your administrator gave you (for example `http://jerp.company.local:8080`) and click **Connect**. From then on the app opens the team's data, and you sign in with your company account. To go back, click **Use this device's data instead** on the sign-in screen or **This device's data** at the bottom of the sidebar. If the server cannot be reached when the app starts, JERP opens this device's data and tells you.
 
@@ -707,6 +718,8 @@ Every record's side panel ends with a **Comments** box. Write a note for your co
 | "This screen is out of date. Reload the page and try again." | Company server only: reload the page (<kbd>F5</kbd>) and repeat your change. |
 | "JERP is paused because the company database cannot be reached …" | Company server only: wait; JERP continues by itself when the database is back. Then check whether your last change is there. |
 | "… Your change was not saved; try again." | Saving failed and nothing was changed. Try again; if it keeps failing, tell your administrator. |
+| "The books are closed up to …" | That date is in a closed period. Use a later date, or ask an administrator to reopen the period (**Financial reports → Period closing**). |
+| "… draft document(s) are dated on or before …" when closing the books | Post the listed drafts or change their date, then close the books. |
 | "Hired candidates are kept with their employee record" | Hired candidates cannot be anonymized. Edit the employee instead. |
 | "No rejected candidates older than … months" | Nothing to clean up yet. |
 | "Set an hourly rate on the project first" | Enter the **Hourly rate** on the project, then click **Invoice time**. |

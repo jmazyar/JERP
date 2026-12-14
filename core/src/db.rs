@@ -23,6 +23,9 @@ use crate::money::SumExact;
 /// Older files are upgraded by [`Database::from_json`].
 pub const SCHEMA_VERSION: u32 = 4;
 
+/// The newest audit entries kept in memory (and on screen).
+pub const AUDIT_KEPT: usize = 5000;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Database {
@@ -165,6 +168,8 @@ pub enum Command {
         reference: String,
     },
     RunDepreciation { period: String },
+    /// Close the books up to a date (an earlier date reopens: administrators only).
+    CloseBooks { until: String },
     ImportBank { csv: String },
     AutoReconcile,
     MatchBank { id: Id, payment_id: Id },
@@ -224,7 +229,17 @@ pub enum Command {
     UpdateSettings { settings: Settings },
     ResetDemo,
     ClearAll,
-    Import { data: Box<Database> },
+    /// A backup of any version: older backups are upgraded on the way in.
+    Import {
+        #[serde(deserialize_with = "upgraded_backup")]
+        data: Box<Database>,
+    },
+}
+
+/// Read the backup in [`Command::Import`] through [`Database::from_value`], so
+/// a backup from an older version is upgraded whoever sends it.
+fn upgraded_backup<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Box<Database>, D::Error> {
+    Database::from_value(Value::deserialize(d)?).map(Box::new).map_err(serde::de::Error::custom)
 }
 
 /// How to take back a command, from [`Database::execute_undoable`].
@@ -232,6 +247,14 @@ pub struct Undo {
     before: Box<Database>,
     audit_len: usize,
     replaced_log: Option<Vec<AuditEntry>>,
+}
+
+impl Undo {
+    /// The data before the command, without its audit log (for
+    /// [`crate::store::Snapshot::diff_since`]).
+    pub fn before(&self) -> &Database {
+        &self.before
+    }
 }
 
 impl Command {
@@ -269,6 +292,7 @@ impl Command {
             C::DecideExpense { id, .. } => (K::ExpenseClaim, *id),
             C::SetPassword { user_id, .. } => (K::User, *user_id),
             C::RunDepreciation { .. }
+            | C::CloseBooks { .. }
             | C::ImportBank { .. }
             | C::AutoReconcile
             | C::BillContracts { .. }
@@ -309,6 +333,7 @@ impl Command {
             C::PostJournal { .. } => "Post journal entry".into(),
             C::RegisterPayment { .. } => "Register payment".into(),
             C::RunDepreciation { .. } => "Run depreciation".into(),
+            C::CloseBooks { .. } => "Close books".into(),
             C::ImportBank { .. } => "Import bank statement".into(),
             C::AutoReconcile => "Reconcile bank automatically".into(),
             C::MatchBank { .. } => "Match bank line".into(),
@@ -367,6 +392,7 @@ impl Command {
                 Module::Finance
             }
             C::RunDepreciation { .. } => Module::Assets,
+            C::CloseBooks { .. } => Module::Finance,
             C::ImportBank { .. }
             | C::AutoReconcile
             | C::MatchBank { .. }
@@ -900,8 +926,8 @@ Probation period: 6 months. Vacation: 30 days per year."
             details: out.message.clone(),
         });
         let len = self.audit_log.len();
-        if len > 5000 {
-            self.audit_log.drain(..len - 5000);
+        if len > AUDIT_KEPT {
+            self.audit_log.drain(..len - AUDIT_KEPT);
         }
     }
 
@@ -955,6 +981,7 @@ Probation period: 6 months. Vacation: 30 days per year."
                 self.register_payment(ctx, direction, doc_id, amount, method, date, reference)
             }
             C::RunDepreciation { period } => self.run_depreciation(&period),
+            C::CloseBooks { until } => self.close_books(ctx, &until),
             C::ImportBank { csv } => self.import_bank(ctx, &csv),
             C::AutoReconcile => self.auto_reconcile(),
             C::MatchBank { id, payment_id } => self.match_bank(id, payment_id),
@@ -1006,6 +1033,8 @@ Probation period: 6 months. Vacation: 30 days per year."
                 }
                 let mut s = settings;
                 s.currency = s.currency.trim().to_uppercase();
+                // Only "Close books" moves the closing date.
+                s.books_closed_until = self.settings.books_closed_until.clone();
                 self.settings = s;
                 Ok(Outcome::new("Settings saved", None, None))
             }
@@ -1027,17 +1056,14 @@ Probation period: 6 months. Vacation: 30 days per year."
                 Ok(Outcome::new("All business data cleared. Users and settings were kept.", None, None))
             }
             C::Import { data } => {
-                let mut data = *data;
+                let data = *data;
                 if data.users.is_empty() {
                     return Err("This backup contains no users and cannot be imported".into());
-                }
-                if data.schema_version > SCHEMA_VERSION {
-                    return Err("This backup was made by a newer version of JERP".into());
                 }
                 if data.users.iter().all(|u| u.password_hash.is_empty()) {
                     return Err("This backup contains no passwords, so nobody could sign in. Use a backup made with Export backup".into());
                 }
-                data.schema_version = SCHEMA_VERSION;
+                // Already upgraded on the way in (see `upgraded_backup`).
                 *self = data;
                 Ok(Outcome::new("Backup imported", None, None))
             }
@@ -1258,6 +1284,51 @@ mod tests {
         assert!(v.candidates.is_empty() && v.audit_log.is_empty());
         let admin = db.users.iter().find(|u| u.role == Role::Admin).unwrap();
         assert_eq!(db.view_for(Some(admin)).payslips.len(), db.payslips.len());
+    }
+
+    #[test]
+    fn closed_books_refuse_postings_and_only_admins_reopen() {
+        let mut db = Database::demo("2026-12-13");
+        let run = |db: &mut Database, user: &str, cmd| db.execute(Envelope { user: user.into(), now: "2026-12-20T10:00:00".into(), cmd });
+        // Drafts in the period block closing.
+        let draft = db.invoices.iter().find(|i| i.status == InvoiceStatus::Draft).map(|i| (i.id, i.date.clone()));
+        if let Some((id, date)) = draft {
+            let err = run(&mut db, "emma", Command::CloseBooks { until: date.clone() }).unwrap_err();
+            assert!(err.contains("draft"), "{err}");
+            db.get_mut::<Invoice>(id).unwrap().date = "2026-12-13".into();
+        }
+        for j in db.journal_entries.iter_mut().filter(|j| j.status == DocStatus::Draft) {
+            j.date = "2026-12-13".into();
+        }
+        for b in db.bills.iter_mut().filter(|b| b.status == InvoiceStatus::Draft) {
+            b.date = "2026-12-13".into();
+        }
+        run(&mut db, "emma", Command::CloseBooks { until: "2026-11-30".into() }).unwrap();
+        assert!(run(&mut db, "emma", Command::CloseBooks { until: "2026-12-31".into() }).is_err(), "not after today");
+
+        // A payment dated in the closed period is refused; one after it works.
+        let inv = db.invoices.iter().find(|i| i.open_amount() > 1.0).unwrap().id;
+        let pay = |date: &str| Command::RegisterPayment {
+            direction: PaymentDirection::Incoming,
+            doc_id: inv,
+            amount: 1.0,
+            method: "Bank transfer".into(),
+            date: date.into(),
+            reference: String::new(),
+        };
+        let err = run(&mut db, "emma", pay("2026-11-15")).unwrap_err();
+        assert!(err.contains("closed up to 2026-11-30"), "{err}");
+        run(&mut db, "emma", pay("2026-12-01")).unwrap();
+        // Settings changes keep the closing date.
+        let mut s = db.settings.clone();
+        s.books_closed_until.clear();
+        run(&mut db, "admin", Command::UpdateSettings { settings: s }).unwrap();
+        assert_eq!(db.settings.books_closed_until, "2026-11-30");
+        // Reopening needs an administrator.
+        let err = run(&mut db, "emma", Command::CloseBooks { until: "2026-10-31".into() }).unwrap_err();
+        assert!(err.contains("administrator"), "{err}");
+        run(&mut db, "admin", Command::CloseBooks { until: "2026-10-31".into() }).unwrap();
+        run(&mut db, "emma", pay("2026-11-15")).unwrap();
     }
 
     #[test]

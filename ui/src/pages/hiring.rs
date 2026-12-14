@@ -208,20 +208,20 @@ pub fn RecruitingReports() -> impl IntoView {
                 <button class="btn ghost" on:click=move |_| api::print()><Icon name="printer"/><span class="hide-sm">"Print"</span></button>
             </PageHeader>
             <div class="card filters">
-                <div class="field">
+                <label class="field">
                     <span class="label">"Applied in"</span>
                     <select on:change=move |ev| set_preset(event_target_value(&ev))>
                         {presets.into_iter().map(|(v, l)| view! { <option value=v selected={v == "12m"}>{l}</option> }).collect_view()}
                     </select>
-                </div>
-                <div class="field">
+                </label>
+                <label class="field">
                     <span class="label">"From"</span>
                     <input type="date" prop:value=move || from.get() on:input=move |ev| from.set(event_target_value(&ev))/>
-                </div>
-                <div class="field">
+                </label>
+                <label class="field">
                     <span class="label">"To"</span>
                     <input type="date" prop:value=move || to.get() on:input=move |ev| to.set(event_target_value(&ev))/>
-                </div>
+                </label>
             </div>
             <div class="kpi-grid">{kpis}</div>
             <div class="grid-2-1">

@@ -267,6 +267,8 @@ pub struct Toast {
     pub text: String,
 }
 
+// Modals are short-lived and rare, so the size gap between variants is harmless.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub enum Modal {
     Confirm {
@@ -318,6 +320,9 @@ pub struct AppState {
     pub ready: RwSignal<bool>,
     pub load_error: RwSignal<Option<String>>,
     pub user: RwSignal<Option<User>>,
+    /// Set while signing out: the app shell is removed first, and the user
+    /// is cleared on the next tick, so no page widget re-runs half torn down.
+    pub leaving: RwSignal<bool>,
     pub page: RwSignal<Page>,
     pub toasts: RwSignal<Vec<Toast>>,
     pub modal: RwSignal<Option<Modal>>,
@@ -361,6 +366,7 @@ impl AppState {
             ready: RwSignal::new(false),
             load_error: RwSignal::new(None),
             user: RwSignal::new(None),
+            leaving: RwSignal::new(false),
             page: RwSignal::new(start.filter(|p| *p != Page::Careers).unwrap_or(Page::Dashboard)),
             toasts: RwSignal::new(Vec::new()),
             modal: RwSignal::new(None),
@@ -442,10 +448,15 @@ impl AppState {
     }
 
     pub fn logout(&self) {
-        self.user.set(None);
         self.modal.set(None);
-        let db = self.db;
+        self.leaving.set(true);
+        let (db, user, leaving) = (self.db, self.user, self.leaving);
         leptos::task::spawn_local(async move {
+            api::sleep(0).await;
+            user.set(None);
+            leaving.set(false);
+            // Drop the company data from the screen straight away.
+            db.update(|d| *d = d.view_for(None));
             // Desktop: drop the data of the signed-out user from memory.
             if let Some(public) = api::logout().await {
                 db.set(public);
@@ -466,34 +477,32 @@ impl AppState {
         self.pending.update_untracked(|n| *n += 1);
         self.busy.set(true);
         leptos::task::spawn_local(async move {
-            let res = api::exec(user, cmd, base).await;
+            let audit_after = self.last_audit_id();
+            let res = api::exec(user, cmd, base, audit_after).await;
             self.pending.update_untracked(|n| *n = n.saturating_sub(1));
             if self.pending.get_untracked() == 0 {
                 self.busy.set(false);
             }
             match res {
-                Ok((r, newest)) => {
+                Ok((outcome, delta, newest)) => {
                     // A colleague's newer data may already be on screen: keep it.
                     if newest {
-                        // keep the signed-in user in sync (role or name changes)
-                        let me = self.user.get_untracked().map(|u| u.id);
-                        if let Some(id) = me {
-                            // Only write when something changed: the app shell depends on the user.
-                            let fresh = r.db.users.iter().find(|u| u.id == id && u.active).cloned();
-                            if self.user.with_untracked(|cur| *cur != fresh) {
-                                self.user.set(fresh);
-                            }
-                        }
-                        self.db.set(r.db);
+                        self.db.update_untracked(|d| d.merge(delta));
+                        self.sync_user();
+                        self.db.notify();
                     }
-                    self.toast(true, r.outcome.message.clone());
-                    on_ok(r.outcome);
+                    self.toast(true, outcome.message.clone());
+                    on_ok(outcome);
                 }
                 Err(e) => {
                     // Company server: the session ended (idle, new password, restored backup, restart).
                     if api::is_server() && e.contains("sign in again") {
                         self.session_ended("Your session has ended. Please sign in again.");
                     } else {
+                        // A colleague changed it, or the screen is out of date: fetch their changes now.
+                        if api::is_server() && (e.starts_with("Someone else changed") || e.contains("out of date")) {
+                            self.refresh_from_server();
+                        }
                         self.toast(false, e)
                     }
                 }
@@ -548,10 +557,27 @@ impl AppState {
                 return; // the screen is up to date
             }
             // Shown straight away: an older reply can no longer replace it (see api::exec).
-            if let Ok(Some(db)) = api::load_newer().await {
-                self.db.set(db);
+            if let Ok(Some(delta)) = api::load_newer(self.last_audit_id()).await {
+                self.db.update_untracked(|d| d.merge(delta));
+                self.sync_user();
+                self.db.notify();
             }
         });
+    }
+
+    /// Keep the signed-in user in step with the data (role or name changes).
+    fn sync_user(self) {
+        let Some(id) = self.user.with_untracked(|u| u.as_ref().map(|u| u.id)) else { return };
+        let fresh = self.db.with_untracked(|d| d.users.iter().find(|u| u.id == id && u.active).cloned());
+        // Only write when something changed: the app shell depends on the user.
+        if self.user.with_untracked(|cur| *cur != fresh) {
+            self.user.set(fresh);
+        }
+    }
+
+    /// The newest audit entry on screen (changes from the server bring the later ones).
+    fn last_audit_id(&self) -> jerp_core::Id {
+        self.db.with_untracked(|d| d.audit_log.last().map(|a| a.id).unwrap_or(0))
     }
 
     pub fn currency(&self) -> String {

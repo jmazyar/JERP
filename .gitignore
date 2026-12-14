@@ -9,3 +9,5 @@
 *.bak
 .env
 /backups
+/test.env
+__pycache__/

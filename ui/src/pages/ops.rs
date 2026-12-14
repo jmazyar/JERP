@@ -52,7 +52,7 @@ pub fn BankPage() -> impl IntoView {
                     <button class="btn ghost" on:click=move |_| show_import.update(|v| *v = !*v)>
                         <Icon name="upload"/><span>"Import statement"</span>
                     </button>
-                    <button class="btn primary" on:click=move |_| st.run(Command::AutoReconcile, |_| ())>
+                    <button class="btn primary" disabled=move || st.busy.get() on:click=move |_| st.run(Command::AutoReconcile, |_| ())>
                         <Icon name="sparkles"/><span>"Auto-match"</span>
                     </button>
                 })}
@@ -112,7 +112,7 @@ pub fn ContractsPage() -> impl IntoView {
         <div class="page">
             <PageHeader title="Contracts" icon="file-text" subtitle="Recurring service, subscription and support agreements. Billing creates the invoices for every period that has started.">
                 {can.then(|| view! {
-                    <button class="btn ghost" on:click=bill title="Create and post invoices for all periods due today">
+                    <button class="btn ghost" disabled=move || st.busy.get() on:click=bill title="Create and post invoices for all periods due today">
                         <Icon name="receipt"/><span>"Bill due periods"</span>
                     </button>
                     <button class="btn primary" on:click=move |_| st.open_new(EntityKind::Contract, json!({}))>
@@ -224,7 +224,7 @@ pub fn PlanningPage() -> impl IntoView {
         <div class="page">
             <PageHeader title="Material planning" icon="workflow" subtitle="MRP: compares stock, open orders and demand, and suggests what to buy or make.">
                 {can.then(|| view! {
-                    <button class="btn primary" on:click=move |_| st.run(Command::RunMrp, |_| ())>
+                    <button class="btn primary" disabled=move || st.busy.get() on:click=move |_| st.run(Command::RunMrp, |_| ())>
                         <Icon name="sparkles"/><span>"Create suggested orders"</span>
                     </button>
                 })}
@@ -285,7 +285,7 @@ pub fn MaintenancePage() -> impl IntoView {
         <div class="page">
             <PageHeader title="Maintenance orders" icon="tool" subtitle="Preventive services from each machine's interval, plus repairs. Completing an order updates the next service date.">
                 {can.then(|| view! {
-                    <button class="btn ghost" on:click=move |_| st.run(Command::PlanMaintenance { days: 14 }, |_| ())
+                    <button class="btn ghost" disabled=move || st.busy.get() on:click=move |_| st.run(Command::PlanMaintenance { days: 14 }, |_| ())
                         title="Create preventive orders for equipment due in the next 14 days">
                         <Icon name="calendar"/><span>"Plan next 14 days"</span>
                     </button>
@@ -402,6 +402,8 @@ pub fn ApprovalsPage() -> impl IntoView {
                         let no = decide(&p, false);
                         let (k, id) = (p.kind, p.id);
                         let icon = jerp_core::meta(p.kind).icon;
+                        // Declining an offer sends it back to its author as a draft.
+                        let no_label = if k == EntityKind::Offer { "Return to draft" } else { "Reject" };
                         view! {
                             <div class="card approval">
                                 <span class="approval-icon"><Icon name=icon/></span>
@@ -411,8 +413,8 @@ pub fn ApprovalsPage() -> impl IntoView {
                                 </button>
                                 {p.amount.map(|a| view! { <strong class="approval-amount">{fmt::money(a, &cur)}</strong> })}
                                 <div class="approval-actions">
-                                    <button class="btn ghost" on:click=move |_| st.run(no.clone(), |_| ())><Icon name="x"/><span>"Reject"</span></button>
-                                    <button class="btn primary" on:click=move |_| st.run(yes.clone(), |_| ())><Icon name="check"/><span>"Approve"</span></button>
+                                    <button class="btn ghost" disabled=move || st.busy.get() on:click=move |_| st.run(no.clone(), |_| ())><Icon name="x"/><span>{no_label}</span></button>
+                                    <button class="btn primary" disabled=move || st.busy.get() on:click=move |_| st.run(yes.clone(), |_| ())><Icon name="check"/><span>"Approve"</span></button>
                                 </div>
                             </div>
                         }
