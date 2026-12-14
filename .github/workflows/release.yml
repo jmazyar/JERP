@@ -1,0 +1,156 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  JERP · Release
+#
+#  Manual release. Start it from GitHub:
+#    Actions → "Release" → Run workflow → enter a version (e.g. 1.1.0) → Run
+#  or from a terminal:  gh workflow run release.yml -f version=1.1.0
+#
+#  It builds every platform (via build.yml), creates the git tag v<version>,
+#  publishes a GitHub Release with all installers attached and – optionally –
+#  deploys the web app to GitHub Pages.
+#
+#  The version is written into the build on the runners only; the repository
+#  is not changed. The tag points at the commit the release was started from.
+# ─────────────────────────────────────────────────────────────────────────────
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 1.1.0 (Windows installers need plain X.Y.Z)"
+        required: true
+        type: string
+      android:
+        description: "Include Android APK"
+        type: boolean
+        default: true
+      ios:
+        description: "Include iOS (requires Apple signing secrets)"
+        type: boolean
+        default: false
+      deploy_web:
+        description: "Deploy the web app to GitHub Pages"
+        type: boolean
+        default: true
+      prerelease:
+        description: "Mark as pre-release"
+        type: boolean
+        default: false
+      draft:
+        description: "Create as draft (publish manually later)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  validate:
+    name: Validate version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        shell: bash
+        run: |
+          V="${{ inputs.version }}"; V="${V#v}"
+          # Windows installers (MSI) accept only plain numbers, so releases use X.Y.Z.
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Use a plain version like 1.2.0 (no suffix). Tick 'Mark as pre-release' for test builds."
+            exit 1
+          fi
+          bash .github/scripts/set-version.sh "$V"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null 2>&1; then
+            echo "::error::Tag v$V already exists. Choose a new version."
+            exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: validate
+    uses: ./.github/workflows/build.yml
+    secrets: inherit
+    with:
+      version: ${{ needs.validate.outputs.version }}
+      desktop: true
+      web: true
+      android: ${{ inputs.android }}
+      ios: ${{ inputs.ios }}
+
+  release:
+    name: Publish GitHub Release
+    needs: [validate, build]
+    runs-on: ubuntu-latest
+    env:
+      V: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Prepare files
+        run: |
+          mkdir -p release
+          (cd artifacts/jerp-web && zip -qr "../../release/JERP-web-$V.zip" .)
+          for d in artifacts/*/; do
+            n=$(basename "$d")
+            [ "$n" = "jerp-web" ] && continue
+            for f in "$d"*; do
+              cp "$f" release/
+            done
+          done
+          (cd release && sha256sum * > SHA256SUMS.txt)
+          ls -la release
+      - name: Release notes
+        run: |
+          cat > notes.md <<NOTES
+          ## JERP v$V
+
+          | Platform | Download |
+          |---|---|
+          | 🪟 Windows | \`.msi\` installer or \`-setup.exe\` |
+          | 🍎 macOS | \`_aarch64.dmg\` (Apple Silicon) or \`_x64.dmg\` (Intel) |
+          | 🐧 Linux | \`.AppImage\` (any distro), \`.deb\` (Debian/Ubuntu), \`.rpm\` (Fedora/openSUSE) |
+          | 🤖 Android | \`JERP-android-universal.apk\` |
+          | 🌐 Web | \`JERP-web-$V.zip\` (static site) or the hosted GitHub Pages version |
+
+          First start: sign in with **admin / admin** (or load the demo company from the login screen) and change the password under **Settings → Users**.
+
+          Checksums are in \`SHA256SUMS.txt\`.
+          NOTES
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.V }}
+          name: JERP v${{ env.V }}
+          target_commitish: ${{ github.sha }}
+          body_path: notes.md
+          generate_release_notes: true
+          prerelease: ${{ inputs.prerelease }}
+          draft: ${{ inputs.draft }}
+          files: release/*
+
+  pages:
+    name: Deploy web app to GitHub Pages
+    needs: [build, release]   # only deploy what was actually released
+    if: ${{ inputs.deploy_web }}
+    runs-on: ubuntu-latest
+    continue-on-error: true   # Pages may not be enabled for the repository yet
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: jerp-web
+          path: site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

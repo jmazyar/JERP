@@ -1,0 +1,292 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  JERP · Build
+#
+#  Manual build of every platform. Start it from GitHub:
+#    Actions → "Build" → Run workflow → choose platforms → Run
+#  or from a terminal:  gh workflow run build.yml -f android=true
+#
+#  The same workflow is reused by release.yml (workflow_call), so a release
+#  always ships exactly what this workflow produces.
+# ─────────────────────────────────────────────────────────────────────────────
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      desktop:
+        description: "Desktop apps (Windows, macOS, Linux)"
+        type: boolean
+        default: true
+      web:
+        description: "Web app (static WebAssembly site)"
+        type: boolean
+        default: true
+      android:
+        description: "Android APK"
+        type: boolean
+        default: true
+      ios:
+        description: "iOS (requires Apple signing secrets)"
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        default: ""
+      desktop:
+        type: boolean
+        default: true
+      web:
+        type: boolean
+        default: true
+      android:
+        type: boolean
+        default: true
+      ios:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}-${{ inputs.version }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  # ── 1. Unit tests of the business engine ──────────────────────────────────
+  test:
+    name: Test core engine, check UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+      - name: Unit tests (business engine)
+        run: cargo test -p jerp-core
+      - name: Type-check the user interface (fast, before the long builds)
+        run: cargo check -p jerp-ui --target wasm32-unknown-unknown
+
+  # ── 2. Web (static site, runs fully in the browser) ───────────────────────
+  web:
+    name: Web
+    needs: test
+    if: ${{ inputs.web }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set version
+        if: ${{ env.VERSION != '' }}
+        shell: bash
+        run: bash .github/scripts/set-version.sh "$VERSION"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: web
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      - name: Build
+        run: trunk build --release --public-url ./
+      - name: Add SPA fallback
+        run: cp dist/index.html dist/404.html && touch dist/.nojekyll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jerp-web
+          path: dist
+          if-no-files-found: error
+
+  # ── 3. Desktop (Windows .msi/.exe, macOS .dmg, Linux .deb/.rpm/.AppImage) ─
+  desktop:
+    name: Desktop · ${{ matrix.name }}
+    needs: test
+    if: ${{ inputs.desktop }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            artifact: jerp-linux-x64
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: jerp-windows-x64
+          - name: macOS Apple Silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: jerp-macos-arm64
+          - name: macOS Intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+            artifact: jerp-macos-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set version
+        if: ${{ env.VERSION != '' }}
+        shell: bash
+        run: bash .github/scripts/set-version.sh "$VERSION"
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev \
+            librsvg2-dev patchelf libssl-dev libxdo-dev build-essential file
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }},wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Build app bundles
+        shell: bash
+        run: npx --yes @tauri-apps/cli@^2 build --target ${{ matrix.target }}
+      - name: Collect bundles
+        shell: bash
+        run: |
+          mkdir -p out
+          B="target/${{ matrix.target }}/release/bundle"
+          find "$B" -maxdepth 2 -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' \
+            -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec cp {} out/ \;
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/*
+          if-no-files-found: error
+
+  # ── 4. Android (universal APK, signed) ────────────────────────────────────
+  android:
+    name: Android
+    needs: test
+    if: ${{ inputs.android }}
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set version
+        if: ${{ env.VERSION != '' }}
+        shell: bash
+        run: bash .github/scripts/set-version.sh "$VERSION"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Install NDK
+        run: |
+          sdkmanager --install "ndk;${NDK_VERSION}" "build-tools;34.0.0" "platforms;android-34"
+          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Generate Android project
+        run: |
+          npx --yes @tauri-apps/cli@^2 android init --ci
+          npx --yes @tauri-apps/cli@^2 icon assets/app-icon.png
+      - name: Build APK
+        run: npx --yes @tauri-apps/cli@^2 android build --apk --ci
+      - name: Sign APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -e
+          APK=$(find src-tauri/gen/android -name '*-release-unsigned.apk' | head -n1)
+          echo "Unsigned APK: $APK"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.jks
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret – signing with a throw-away key (fine for testing, not for Play Store)."
+            KEYSTORE_PASSWORD=jerp-test KEY_PASSWORD=jerp-test KEY_ALIAS=jerp
+            keytool -genkeypair -v -keystore release.jks -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" -dname "CN=JERP Test"
+          fi
+          BT="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          mkdir -p out
+          "$BT/zipalign" -f -p 4 "$APK" aligned.apk
+          "$BT/apksigner" sign --ks release.jks --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" --key-pass "pass:${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
+            --out out/JERP-android-universal.apk aligned.apk
+          "$BT/apksigner" verify out/JERP-android-universal.apk
+          rm -f release.jks
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jerp-android
+          path: out/*.apk
+          if-no-files-found: error
+
+  # ── 5. iOS (optional; needs an Apple developer account) ───────────────────
+  ios:
+    name: iOS
+    needs: test
+    if: ${{ inputs.ios }}
+    runs-on: macos-latest
+    env:
+      APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check signing secrets
+        run: |
+          if [ -z "$APPLE_DEVELOPMENT_TEAM" ]; then
+            echo "::error::Set the APPLE_DEVELOPMENT_TEAM secret (and import a signing certificate) to build for iOS."
+            exit 1
+          fi
+      - name: Set version
+        if: ${{ env.VERSION != '' }}
+        shell: bash
+        run: bash .github/scripts/set-version.sh "$VERSION"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Build IPA
+        run: |
+          npx --yes @tauri-apps/cli@^2 ios init --ci
+          npx --yes @tauri-apps/cli@^2 icon assets/app-icon.png
+          npx --yes @tauri-apps/cli@^2 ios build --ci --export-method app-store-connect
+          mkdir -p out && find src-tauri/gen/apple -name '*.ipa' -exec cp {} out/ \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jerp-ios
+          path: out/*.ipa
+          if-no-files-found: error

@@ -1,0 +1,570 @@
+//! Application shell: loading, sign-in, sidebar, top bar and routing.
+
+use jerp_core::{EntityKind, Id};
+use leptos::prelude::*;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+
+use crate::api;
+use crate::components::{Avatar, Empty};
+use crate::entity::EntityPage;
+use crate::icons::{Icon, Logo};
+use crate::modals::ModalHost;
+use crate::pages::{
+    admin, board::Board, builder::ReportBuilder, calendar::CalendarPage, careers::Careers,
+    crm::{ActivitiesPage, ForecastPage}, dashboard::Dashboard,
+    hiring::RecruitingReports, ops::{ApprovalsPage, BankPage, ContractsPage, MaintenancePage, PlanningPage},
+    payroll::Payroll, reports::Reports,
+    stock::StockPage,
+};
+use crate::state::{hash_page, nav_groups, use_app, AppState, Modal, Page};
+
+#[component]
+pub fn App() -> impl IntoView {
+    let st = AppState::new();
+    provide_context(st);
+
+    // Load data, then restore the last session.
+    leptos::task::spawn_local(async move {
+        match api::load().await {
+            Ok(db) => {
+                if let Some(u) = api::session(&db).await {
+                    st.user.set(Some(u));
+                }
+                st.db.set(db);
+                st.ready.set(true);
+                if let Some(msg) = api::startup_notice().await {
+                    st.toast(false, msg);
+                }
+            }
+            Err(e) => st.load_error.set(Some(e)),
+        }
+    });
+
+    // Theme
+    Effect::new(move |_| {
+        let dark = st.dark.get();
+        api::store_set("jerp.theme", if dark { "dark" } else { "light" });
+        if let Some(el) = document().document_element() {
+            let _ = el.set_attribute("data-theme", if dark { "dark" } else { "light" });
+        }
+    });
+
+    // Back/forward buttons and deep links.
+    let on_hash = Closure::<dyn Fn()>::new(move || {
+        if let Some(p) = hash_page() {
+            if p == Page::Careers && st.user.get_untracked().is_none() {
+                st.show_careers.set(true);
+            } else if st.page.get_untracked() != p {
+                st.page.set(p);
+            }
+        }
+    });
+    window().set_onhashchange(Some(on_hash.as_ref().unchecked_ref()));
+    on_hash.forget();
+
+    // Keyboard shortcuts: Esc closes, Ctrl/Cmd+K or "/" focuses search.
+    let on_key = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
+        let key = e.key();
+        if key == "Escape" {
+            if st.modal.get_untracked().is_some() {
+                st.modal.set(None);
+            } else {
+                st.esc.update(|n| *n += 1);
+            }
+        } else if (key == "k" && (e.ctrl_key() || e.meta_key())) || (key == "/" && !typing()) {
+            e.prevent_default();
+            if let Some(el) = document().get_element_by_id("global-search") {
+                if let Ok(el) = el.dyn_into::<web_sys::HtmlElement>() {
+                    let _ = el.focus();
+                }
+            }
+        }
+    });
+    let _ = document().add_event_listener_with_callback("keydown", on_key.as_ref().unchecked_ref());
+    on_key.forget();
+
+    // Re-render the root only when signing in or out, not on every user update.
+    let signed_in = Memo::new(move |_| st.user.with(|u| u.is_some()));
+    view! {
+        {move || {
+            if let Some(e) = st.load_error.get() {
+                view! {
+                    <div class="splash">
+                        <Logo size=64/>
+                        <h2>"Could not open your company file"</h2>
+                        <p class="muted">{e}</p>
+                    </div>
+                }
+                .into_any()
+            } else if !st.ready.get() {
+                view! {
+                    <div class="splash">
+                        <Logo size=64/>
+                        <div class="spinner"></div>
+                        <p class="muted">"Loading JERP…"</p>
+                    </div>
+                }
+                .into_any()
+            } else if st.show_careers.get() && !signed_in.get() {
+                view! { <Careers public=true/> }.into_any()
+            } else if !signed_in.get() {
+                view! { <Login/> }.into_any()
+            } else {
+                view! { <Shell/> }.into_any()
+            }
+        }}
+        <ModalHost/>
+        <Toasts/>
+    }
+}
+
+fn typing() -> bool {
+    document()
+        .active_element()
+        .map(|el| matches!(el.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT"))
+        .unwrap_or(false)
+}
+
+// ───────────────────────────── sign in ─────────────────────────────
+
+#[component]
+fn Login() -> impl IntoView {
+    let st = use_app();
+    let username = RwSignal::new(String::from("admin"));
+    let password = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let (u, p) = (username.get_untracked(), password.get_untracked());
+        leptos::task::spawn_local(async move {
+            match api::login(&u, &p).await {
+                Ok((user, db)) => {
+                    error.set(None);
+                    st.db.set(db);
+                    st.login(user);
+                }
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    };
+    let demo = [
+        ("admin", "admin", "Administrator"),
+        ("emma", "demo", "Finance"),
+        ("lukas", "demo", "Sales"),
+        ("felix", "demo", "HR"),
+        ("amira", "demo", "Recruiting"),
+        ("lea", "demo", "Warehouse"),
+    ];
+    view! {
+        <div class="login">
+            <div class="login-art">
+                <div class="login-art-inner">
+                    <Logo size=72/>
+                    <h1>"JERP"</h1>
+                    <p>"Finance, sales, inventory, manufacturing, people and hiring — in one beautiful app."</p>
+                    <ul class="feature-list">
+                        <li><Icon name="receipt"/>"Invoices, bills, payments & live financial statements"</li>
+                        <li><Icon name="box"/>"Stock, purchasing and production"</li>
+                        <li><Icon name="users"/>"HR, time off, expenses and payroll"</li>
+                        <li><Icon name="kanban"/>"Recruiting pipeline with a public careers page"</li>
+                    </ul>
+                </div>
+            </div>
+            <div class="login-panel">
+                <form class="login-card" on:submit=submit>
+                    <h2>"Welcome back"</h2>
+                    <p class="muted">"Sign in to your workspace"</p>
+                    <div class="field">
+                        <span class="label">"Username"</span>
+                        <input type="text" autocomplete="username" prop:value=move || username.get() on:input=move |ev| username.set(event_target_value(&ev))/>
+                    </div>
+                    <div class="field">
+                        <span class="label">"Password"</span>
+                        <input type="password" autocomplete="current-password" prop:value=move || password.get() on:input=move |ev| password.set(event_target_value(&ev))/>
+                    </div>
+                    {move || error.get().map(|e| view! { <div class="form-error"><Icon name="alert"/>{e}</div> })}
+                    <button type="submit" class="btn primary block">"Sign in"</button>
+                    <div class="demo-users">
+                        <span class="muted small">"Demo accounts — click to fill in:"</span>
+                        <div class="chips">
+                            {demo.into_iter().map(|(u, p, role)| view! {
+                                <button type="button" class="chip" on:click=move |_| { username.set(u.into()); password.set(p.into()); }>
+                                    <strong>{u}</strong>" · "{role}
+                                </button>
+                            }).collect_view()}
+                        </div>
+                    </div>
+                    <button type="button" class="link-btn center" on:click=move |_| st.show_careers.set(true)>
+                        <Icon name="globe"/>" View our careers page"
+                    </button>
+                </form>
+                <p class="muted small center">{if api::is_tauri() { "Data is stored on this device." } else { "Web edition · data is stored in this browser." }}</p>
+            </div>
+        </div>
+    }
+}
+
+// ───────────────────────────── shell ─────────────────────────────
+
+#[component]
+fn Shell() -> impl IntoView {
+    let st = use_app();
+    view! {
+        <div class=move || if st.nav_open.get() { "shell nav-open" } else { "shell" }>
+            <Sidebar/>
+            <div class="scrim" on:click=move |_| st.nav_open.set(false)></div>
+            <div class="main">
+                <Topbar/>
+                <main class="content">{move || page_view(st.page.get())}</main>
+            </div>
+        </div>
+    }
+}
+
+fn page_view(page: Page) -> AnyView {
+    let st = use_app();
+    if !st.user.with_untracked(|u| u.as_ref().map(|u| u.role.can(page.info().module)).unwrap_or(false)) {
+        return view! {
+            <div class="page">
+                <Empty icon="lock" title="No access" text="Your role does not include this area. Ask an administrator if you need it."/>
+            </div>
+        }
+        .into_any();
+    }
+    use EntityKind as E;
+    match page {
+        Page::Dashboard => view! { <Dashboard/> }.into_any(),
+        Page::Leads => view! { <EntityPage kind=E::Lead/> }.into_any(),
+        Page::Opportunities => view! { <Board kind=E::Opportunity/> }.into_any(),
+        Page::Customers => view! { <EntityPage kind=E::Customer/> }.into_any(),
+        Page::Contacts => view! { <EntityPage kind=E::Contact/> }.into_any(),
+        Page::Activities => view! { <ActivitiesPage/> }.into_any(),
+        Page::Campaigns => view! { <EntityPage kind=E::Campaign/> }.into_any(),
+        Page::Forecast => view! { <ForecastPage/> }.into_any(),
+        Page::Cases => view! { <Board kind=E::Case/> }.into_any(),
+        Page::SalesOrders => view! { <EntityPage kind=E::SalesOrder/> }.into_any(),
+        Page::Vendors => view! { <EntityPage kind=E::Vendor/> }.into_any(),
+        Page::PurchaseOrders => view! { <EntityPage kind=E::PurchaseOrder/> }.into_any(),
+        Page::Products => view! { <EntityPage kind=E::Product/> }.into_any(),
+        Page::Stock => view! { <StockPage/> }.into_any(),
+        Page::StockMoves => view! { <EntityPage kind=E::StockMove/> }.into_any(),
+        Page::Warehouses => view! { <EntityPage kind=E::Warehouse/> }.into_any(),
+        Page::Boms => view! { <EntityPage kind=E::Bom/> }.into_any(),
+        Page::WorkOrders => view! { <EntityPage kind=E::WorkOrder/> }.into_any(),
+        Page::Invoices => view! { <EntityPage kind=E::Invoice/> }.into_any(),
+        Page::Bills => view! { <EntityPage kind=E::Bill/> }.into_any(),
+        Page::Payments => view! { <EntityPage kind=E::Payment/> }.into_any(),
+        Page::Journal => view! { <EntityPage kind=E::JournalEntry/> }.into_any(),
+        Page::Accounts => view! { <EntityPage kind=E::Account/> }.into_any(),
+        Page::CostCenters => view! { <EntityPage kind=E::CostCenter/> }.into_any(),
+        Page::Reports => view! { <Reports/> }.into_any(),
+        Page::Assets => view! { <admin::AssetsPage/> }.into_any(),
+        Page::Employees => view! { <EntityPage kind=E::Employee/> }.into_any(),
+        Page::Departments => view! { <EntityPage kind=E::Department/> }.into_any(),
+        Page::Leave => view! { <EntityPage kind=E::LeaveRequest/> }.into_any(),
+        Page::Expenses => view! { <EntityPage kind=E::ExpenseClaim/> }.into_any(),
+        Page::Payroll => view! { <Payroll/> }.into_any(),
+        Page::Pipeline => view! { <Board kind=E::Candidate/> }.into_any(),
+        Page::Jobs => view! { <EntityPage kind=E::Job/> }.into_any(),
+        Page::Candidates => view! { <EntityPage kind=E::Candidate/> }.into_any(),
+        Page::Interviews => view! { <EntityPage kind=E::Interview/> }.into_any(),
+        Page::Careers => view! { <Careers/> }.into_any(),
+        Page::Projects => view! { <EntityPage kind=E::Project/> }.into_any(),
+        Page::Board => view! { <Board kind=E::Task/> }.into_any(),
+        Page::Timesheets => view! { <EntityPage kind=E::TimeEntry/> }.into_any(),
+        Page::Users => view! { <EntityPage kind=E::User/> }.into_any(),
+        Page::Settings => view! { <admin::SettingsPage/> }.into_any(),
+        Page::Data => view! { <admin::DataPage/> }.into_any(),
+        Page::Audit => view! { <admin::AuditPage/> }.into_any(),
+        Page::Calendar => view! { <CalendarPage/> }.into_any(),
+        Page::Approvals => view! { <ApprovalsPage/> }.into_any(),
+        Page::ReportBuilder => view! { <ReportBuilder/> }.into_any(),
+        Page::Contracts => view! { <ContractsPage/> }.into_any(),
+        Page::PriceLists => view! { <EntityPage kind=E::PriceList/> }.into_any(),
+        Page::Returns => view! { <EntityPage kind=E::ReturnOrder/> }.into_any(),
+        Page::Quotas => view! { <EntityPage kind=E::Quota/> }.into_any(),
+        Page::Knowledge => view! { <EntityPage kind=E::Article/> }.into_any(),
+        Page::Requisitions => view! { <EntityPage kind=E::Requisition/> }.into_any(),
+        Page::Planning => view! { <PlanningPage/> }.into_any(),
+        Page::Inspections => view! { <EntityPage kind=E::Inspection/> }.into_any(),
+        Page::Equipment => view! { <EntityPage kind=E::Equipment/> }.into_any(),
+        Page::Maintenance => view! { <MaintenancePage/> }.into_any(),
+        Page::Bank => view! { <BankPage/> }.into_any(),
+        Page::Budgets => view! { <EntityPage kind=E::Budget/> }.into_any(),
+        Page::Reviews => view! { <EntityPage kind=E::Review/> }.into_any(),
+        Page::Offers => view! { <EntityPage kind=E::Offer/> }.into_any(),
+        Page::EmailTemplates => view! { <EntityPage kind=E::EmailTemplate/> }.into_any(),
+        Page::RecruitingReports => view! { <RecruitingReports/> }.into_any(),
+    }
+}
+
+/// Small counters next to navigation entries.
+fn nav_badge(d: &jerp_core::Database, page: Page, today: &str, me: Option<Id>) -> usize {
+    use jerp_core::{ActivityStatus, Approval, InvoiceStatus, LeadStatus, Stage};
+    match page {
+        Page::Activities => d
+            .activities
+            .iter()
+            .filter(|a| a.status == ActivityStatus::Open && a.owner_id == me && !a.date.is_empty() && a.date.as_str() <= today)
+            .count(),
+        Page::Leads => d.leads.iter().filter(|l| l.status == LeadStatus::New).count(),
+        Page::Cases => d.cases.iter().filter(|c| c.is_open() && !c.due_date.is_empty() && c.due_date.as_str() < today).count(),
+        Page::Leave => d.leave_requests.iter().filter(|l| l.status == Approval::Pending).count(),
+        Page::Expenses => d.expense_claims.iter().filter(|e| e.status == Approval::Pending).count(),
+        Page::Pipeline => d.candidates.iter().filter(|c| c.stage == Stage::Applied).count(),
+        Page::Invoices => d
+            .invoices
+            .iter()
+            .filter(|i| matches!(i.status, InvoiceStatus::Posted | InvoiceStatus::Partial) && i.due_date.as_str() < today)
+            .count(),
+        Page::Stock => d.stock_levels().iter().filter(|r| r.low()).count(),
+        Page::Approvals => d.pending_approvals(),
+        Page::Bank => d.bank_transactions.iter().filter(|b| b.status == jerp_core::BankStatus::Unmatched).count(),
+        Page::Maintenance => d
+            .maintenance_orders
+            .iter()
+            .filter(|m| m.status == jerp_core::WoStatus::Planned && !m.planned_date.is_empty() && m.planned_date.as_str() < today)
+            .count(),
+        Page::Contracts => d.contract_stats(today).to_bill,
+        Page::Requisitions => d.requisitions.iter().filter(|r| r.status == jerp_core::ReqStatus::Approved).count(),
+        Page::Offers => d
+            .offers
+            .iter()
+            .filter(|o| matches!(o.status, jerp_core::OfferStatus::Approved | jerp_core::OfferStatus::Sent))
+            .count(),
+        _ => 0,
+    }
+}
+
+#[component]
+fn Sidebar() -> impl IntoView {
+    let st = use_app();
+    let today = api::today();
+    let company = move || st.db.with(|d| d.settings.company_name.clone());
+    view! {
+        <aside class="sidebar">
+            <div class="brand">
+                <Logo size=34/>
+                <div class="brand-text">
+                    <strong>"JERP"</strong>
+                    <span>{company}</span>
+                </div>
+            </div>
+            <nav class="nav">
+                {move || {
+                    let t = today.clone();
+                    nav_groups()
+                        .into_iter()
+                        .filter_map(|(group, pages)| {
+                            let visible: Vec<Page> = pages.into_iter().filter(|p| st.can(p.info().module)).collect();
+                            if visible.is_empty() {
+                                return None;
+                            }
+                            let items = visible
+                                .into_iter()
+                                .map(|p| {
+                                    let info = p.info();
+                                    let t2 = t.clone();
+                                    let badge = move || st.db.with(|d| nav_badge(d, p, &t2, st.my_id()));
+                                    view! {
+                                        <a
+                                            href={format!("#{}", info.slug)}
+                                            class=move || if st.page.get() == p { "nav-item active" } else { "nav-item" }
+                                            on:click=move |ev| { ev.prevent_default(); st.go(p); }
+                                        >
+                                            <Icon name=info.icon/>
+                                            <span class="nav-label">{info.title}</span>
+                                            {move || { let n = badge(); (n > 0).then(|| view! { <span class="nav-badge">{n}</span> }) }}
+                                        </a>
+                                    }
+                                })
+                                .collect_view();
+                            Some(view! {
+                                <div class="nav-group">
+                                    <span class="nav-title">{group}</span>
+                                    {items}
+                                </div>
+                            })
+                        })
+                        .collect_view()
+                }}
+            </nav>
+            <div class="sidebar-foot">
+                <span class="muted small">{if api::is_tauri() { "Desktop edition" } else { "Web edition" }} " · v" {env!("CARGO_PKG_VERSION")}</span>
+            </div>
+        </aside>
+    }
+}
+
+#[component]
+fn Topbar() -> impl IntoView {
+    let st = use_app();
+    let menu = RwSignal::new(false);
+    let title = move || st.page.get().info().title;
+    let name = move || st.user.with(|u| u.as_ref().map(|u| u.title_name()).unwrap_or_default());
+    let role = move || st.user.with(|u| u.as_ref().map(|u| crate::fmt::humanize(u.role.as_str())).unwrap_or_default());
+    let change_pw = move |_| {
+        menu.set(false);
+        if let Some(u) = st.user.get_untracked() {
+            st.modal.set(Some(Modal::Password { user_id: u.id, name: u.username.clone() }));
+        }
+    };
+    view! {
+        <header class="topbar">
+            <button class="icon-btn only-sm" title="Menu" on:click=move |_| st.nav_open.update(|o| *o = !*o)><Icon name="menu"/></button>
+            <h2 class="topbar-title">{title}</h2>
+            <GlobalSearch/>
+            <div class="topbar-actions">
+                {move || st.busy.get().then(|| view! { <div class="spinner sm" title="Working…"></div> })}
+                <button class="icon-btn" title="Toggle dark mode" on:click=move |_| st.dark.update(|d| *d = !*d)>
+                    {move || if st.dark.get() { view! { <Icon name="sun"/> }.into_any() } else { view! { <Icon name="moon"/> }.into_any() }}
+                </button>
+                <div class="user-menu">
+                    <button class="user-chip" on:click=move |_| menu.update(|m| *m = !*m)>
+                        {move || view! { <Avatar name=name()/> }}
+                        <span class="user-text hide-sm"><strong>{name}</strong><small>{role}</small></span>
+                        <Icon name="chevron-down" class="hide-sm"/>
+                    </button>
+                    {move || menu.get().then(|| view! {
+                        <div class="menu-scrim" on:click=move |_| menu.set(false)></div>
+                        <div class="dropdown">
+                            <button on:click=change_pw><Icon name="key"/><span>"Change password"</span></button>
+                            <button on:click=move |_| { menu.set(false); st.go(Page::Careers); }><Icon name="globe"/><span>"Careers page"</span></button>
+                            <hr/>
+                            <button on:click=move |_| { menu.set(false); st.logout(); }><Icon name="logout"/><span>"Sign out"</span></button>
+                        </div>
+                    })}
+                </div>
+            </div>
+        </header>
+    }
+}
+
+trait TitleName {
+    fn title_name(&self) -> String;
+}
+
+impl TitleName for jerp_core::User {
+    fn title_name(&self) -> String {
+        if self.full_name.trim().is_empty() {
+            self.username.clone()
+        } else {
+            self.full_name.clone()
+        }
+    }
+}
+
+#[component]
+fn GlobalSearch() -> impl IntoView {
+    let st = use_app();
+    let q = RwSignal::new(String::new());
+    let results = Memo::new(move |_| {
+        let query = q.get().trim().to_lowercase();
+        if query.chars().count() < 2 {
+            return Vec::<(EntityKind, Id, String, String)>::new();
+        }
+        let kinds = [
+            EntityKind::Customer,
+            EntityKind::Contact,
+            EntityKind::Opportunity,
+            EntityKind::Case,
+            EntityKind::Campaign,
+            EntityKind::Vendor,
+            EntityKind::Product,
+            EntityKind::Employee,
+            EntityKind::Candidate,
+            EntityKind::Lead,
+            EntityKind::Job,
+            EntityKind::Project,
+            EntityKind::Invoice,
+            EntityKind::Bill,
+            EntityKind::SalesOrder,
+            EntityKind::PurchaseOrder,
+            EntityKind::Contract,
+            EntityKind::Article,
+            EntityKind::Equipment,
+            EntityKind::Requisition,
+            EntityKind::ReturnOrder,
+            EntityKind::Offer,
+        ];
+        let mut out = Vec::new();
+        st.db.with(|d| {
+            for k in kinds {
+                let allowed = st.user.with_untracked(|u| u.as_ref().map(|u| u.role.can(k.module())).unwrap_or(false));
+                if !allowed {
+                    continue;
+                }
+                for (id, title) in d.options(k) {
+                    if title.to_lowercase().contains(&query) {
+                        out.push((k, id, title, jerp_core::meta(k).singular.to_string()));
+                        if out.len() >= 12 {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        out
+    });
+    view! {
+        <div class="global-search">
+            <Icon name="search"/>
+            <input
+                id="global-search"
+                type="search"
+                placeholder="Search accounts, contacts, deals, people…  (Ctrl K)"
+                prop:value=move || q.get()
+                on:input=move |ev| q.set(event_target_value(&ev))
+            />
+            {move || {
+                let r = results.get();
+                (!q.get().trim().is_empty() && q.get().trim().chars().count() >= 2).then(|| {
+                    if r.is_empty() {
+                        view! { <div class="search-results"><p class="muted pad">"No matches"</p></div> }.into_any()
+                    } else {
+                        let items = r
+                            .into_iter()
+                            .map(|(k, id, title, label)| {
+                                let icon = jerp_core::meta(k).icon;
+                                view! {
+                                    <button class="search-item" on:click=move |_| { q.set(String::new()); st.open(k, id); }>
+                                        <Icon name=icon/>
+                                        <span>{title}</span>
+                                        <small class="muted">{label}</small>
+                                    </button>
+                                }
+                            })
+                            .collect_view();
+                        view! { <div class="search-results">{items}</div> }.into_any()
+                    }
+                })
+            }}
+        </div>
+    }
+}
+
+#[component]
+fn Toasts() -> impl IntoView {
+    let st = use_app();
+    view! {
+        <div class="toasts" aria-live="polite">
+            {move || {
+                st.toasts
+                    .get()
+                    .into_iter()
+                    .map(|t| {
+                        let id = t.id;
+                        view! {
+                            <div class={if t.ok { "toast ok" } else { "toast err" }} on:click=move |_| st.toasts.update(|v| v.retain(|x| x.id != id))>
+                                <Icon name={if t.ok { "check" } else { "alert" }}/>
+                                <span>{t.text}</span>
+                            </div>
+                        }
+                    })
+                    .collect_view()
+            }}
+        </div>
+    }
+}
+

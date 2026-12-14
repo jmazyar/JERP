@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["core", "ui", "src-tauri"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

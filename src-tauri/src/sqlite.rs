@@ -1,0 +1,124 @@
+//! The company database on desktop and mobile: one SQLite file.
+//!
+//! Each record is one row (`kind`, `id`, JSON data), plus the settings and an
+//! append-only audit log. After every command only the records that changed
+//! are written, inside one transaction: either the whole change is on disk or
+//! none of it is, even if the computer loses power.
+
+use std::path::Path;
+
+use jerp_core::store::{Changes, Snapshot};
+use jerp_core::{Database, Id};
+use rusqlite::{params, Connection, OptionalExtension};
+
+/// How many audit entries are loaded into memory (all of them stay on disk).
+const AUDIT_IN_MEMORY: i64 = 5000;
+
+fn err(e: rusqlite::Error) -> String {
+    format!("Database error: {e}")
+}
+
+pub struct Store {
+    conn: Connection,
+    /// What is on disk, to find the changed records.
+    snapshot: Snapshot,
+}
+
+impl Store {
+    /// Open (or create) the database file and its tables.
+    pub fn open(path: &Path) -> Result<Store, String> {
+        let conn = Connection::open(path).map_err(err)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = FULL;
+             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS records (
+                 kind TEXT NOT NULL,
+                 id   INTEGER NOT NULL,
+                 data TEXT NOT NULL,
+                 PRIMARY KEY (kind, id)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, data TEXT NOT NULL);",
+        )
+        .map_err(err)?;
+        Ok(Store { conn, snapshot: Snapshot::default() })
+    }
+
+    /// True for a new, empty database.
+    pub fn is_empty(&self) -> Result<bool, String> {
+        let meta: Option<String> =
+            self.conn.query_row("SELECT value FROM meta WHERE key = 'core'", [], |r| r.get(0)).optional().map_err(err)?;
+        Ok(meta.is_none())
+    }
+
+    /// Read everything (upgrading data written by older versions).
+    pub fn load(&mut self) -> Result<Database, String> {
+        let meta: String = self.conn.query_row("SELECT value FROM meta WHERE key = 'core'", [], |r| r.get(0)).map_err(err)?;
+        let rows: Vec<(String, Id, String)> = {
+            let mut stmt = self.conn.prepare("SELECT kind, id, data FROM records").map_err(err)?;
+            let it = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as Id, r.get::<_, String>(2)?)))
+                .map_err(err)?;
+            it.collect::<Result<_, _>>().map_err(err)?
+        };
+        let audit: Vec<(Id, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, data FROM (SELECT id, data FROM audit ORDER BY id DESC LIMIT ?1) ORDER BY id")
+                .map_err(err)?;
+            let it = stmt.query_map([AUDIT_IN_MEMORY], |r| Ok((r.get::<_, i64>(0)? as Id, r.get::<_, String>(1)?))).map_err(err)?;
+            it.collect::<Result<_, _>>().map_err(err)?
+        };
+        let db = Database::from_rows(
+            &meta,
+            rows.iter().map(|(k, _, d)| (k.clone(), d.clone())).collect(),
+            audit.iter().map(|(_, a)| a.clone()).collect(),
+        )?;
+        self.snapshot = Snapshot::from_stored(&meta, &rows, audit.last().map(|(id, a)| (*id, a.as_str())));
+        // Store whatever the upgrade changed (usually nothing).
+        self.write(&db)?;
+        Ok(db)
+    }
+
+    /// Write the changes since the last write, in one transaction.
+    pub fn write(&mut self, db: &Database) -> Result<(), String> {
+        let (changes, next) = self.snapshot.diff(db)?;
+        if changes.is_empty() {
+            return Ok(());
+        }
+        apply(&mut self.conn, &changes).map_err(|e| format!("Could not save data: {e}"))?;
+        self.snapshot = next;
+        Ok(())
+    }
+}
+
+fn apply(conn: &mut Connection, ch: &Changes) -> Result<(), rusqlite::Error> {
+    let tx = conn.transaction()?;
+    {
+        let mut up = tx.prepare_cached(
+            "INSERT INTO records (kind, id, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data",
+        )?;
+        for r in &ch.upserts {
+            up.execute(params![r.kind, r.id as i64, r.data])?;
+        }
+        let mut del = tx.prepare_cached("DELETE FROM records WHERE kind = ?1 AND id = ?2")?;
+        for (kind, id) in &ch.deletes {
+            del.execute(params![kind, *id as i64])?;
+        }
+        if ch.audit_reset {
+            tx.execute("DELETE FROM audit", [])?;
+        }
+        let mut au = tx.prepare_cached("INSERT OR REPLACE INTO audit (id, data) VALUES (?1, ?2)")?;
+        for (id, data) in &ch.audit {
+            au.execute(params![*id as i64, data])?;
+        }
+        if let Some(meta) = &ch.meta {
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES ('core', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![meta],
+            )?;
+        }
+    }
+    tx.commit()
+}

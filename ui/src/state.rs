@@ -1,0 +1,490 @@
+//! Global application state, navigation and the command runner.
+
+use jerp_core::{Command, Database, EntityKind, Id, Module, Outcome, PaymentDirection, User};
+use leptos::prelude::*;
+use serde_json::Value;
+
+use crate::api;
+
+// ───────────────────────────── pages ─────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Dashboard,
+    Leads,
+    Opportunities,
+    Customers,
+    Contacts,
+    Activities,
+    Campaigns,
+    Forecast,
+    Cases,
+    SalesOrders,
+    Vendors,
+    PurchaseOrders,
+    Products,
+    Stock,
+    StockMoves,
+    Warehouses,
+    Boms,
+    WorkOrders,
+    Invoices,
+    Bills,
+    Payments,
+    Journal,
+    Accounts,
+    CostCenters,
+    Reports,
+    Assets,
+    Employees,
+    Departments,
+    Leave,
+    Expenses,
+    Payroll,
+    Pipeline,
+    Jobs,
+    Candidates,
+    Interviews,
+    Careers,
+    Projects,
+    Board,
+    Timesheets,
+    Users,
+    Settings,
+    Data,
+    Audit,
+    // added with the SAP / Salesforce feature set
+    Calendar,
+    Approvals,
+    ReportBuilder,
+    Contracts,
+    PriceLists,
+    Returns,
+    Quotas,
+    Knowledge,
+    Requisitions,
+    Planning,
+    Inspections,
+    Equipment,
+    Maintenance,
+    Bank,
+    Budgets,
+    Reviews,
+    Offers,
+    EmailTemplates,
+    RecruitingReports,
+}
+
+pub struct PageInfo {
+    pub slug: &'static str,
+    pub title: &'static str,
+    pub icon: &'static str,
+    pub module: Module,
+}
+
+impl Page {
+    pub const ALL: [Page; 62] = [
+        Page::Dashboard, Page::Leads, Page::Opportunities, Page::Customers, Page::Contacts,
+        Page::Activities, Page::Campaigns, Page::Forecast, Page::Cases, Page::SalesOrders, Page::Vendors,
+        Page::PurchaseOrders, Page::Products, Page::Stock, Page::StockMoves, Page::Warehouses,
+        Page::Boms, Page::WorkOrders, Page::Invoices, Page::Bills, Page::Payments, Page::Journal,
+        Page::Accounts, Page::CostCenters, Page::Reports, Page::Assets, Page::Employees,
+        Page::Departments, Page::Leave, Page::Expenses, Page::Payroll, Page::Pipeline, Page::Jobs,
+        Page::Candidates, Page::Interviews, Page::Careers, Page::Projects, Page::Board,
+        Page::Timesheets, Page::Users, Page::Settings, Page::Data, Page::Audit,
+        Page::Calendar, Page::Approvals, Page::ReportBuilder, Page::Contracts, Page::PriceLists,
+        Page::Returns, Page::Quotas, Page::Knowledge, Page::Requisitions, Page::Planning,
+        Page::Inspections, Page::Equipment, Page::Maintenance, Page::Bank, Page::Budgets, Page::Reviews,
+        Page::Offers, Page::EmailTemplates, Page::RecruitingReports,
+    ];
+
+    pub fn info(self) -> PageInfo {
+        use Module as M;
+        let i = |slug, title, icon, module| PageInfo { slug, title, icon, module };
+        match self {
+            Page::Dashboard => i("dashboard", "Dashboard", "grid", M::Dashboard),
+            Page::Leads => i("leads", "Leads", "target", M::Sales),
+            Page::Opportunities => i("opportunities", "Opportunities", "trending-up", M::Sales),
+            Page::Customers => i("customers", "Accounts", "building", M::Sales),
+            Page::Contacts => i("contacts", "Contacts", "user", M::Sales),
+            Page::Activities => i("activities", "Activities", "activity", M::Dashboard),
+            Page::Campaigns => i("campaigns", "Campaigns", "megaphone", M::Sales),
+            Page::Forecast => i("forecast", "Sales forecast", "chart", M::Sales),
+            Page::Cases => i("cases", "Cases", "headset", M::Service),
+            Page::SalesOrders => i("sales-orders", "Quotes & orders", "cart", M::Sales),
+            Page::Vendors => i("vendors", "Vendors", "truck", M::Purchasing),
+            Page::PurchaseOrders => i("purchase-orders", "Purchase orders", "clipboard", M::Purchasing),
+            Page::Products => i("products", "Products", "box", M::Inventory),
+            Page::Stock => i("stock", "Stock levels", "bars", M::Inventory),
+            Page::StockMoves => i("stock-moves", "Stock moves", "arrows", M::Inventory),
+            Page::Warehouses => i("warehouses", "Warehouses", "warehouse", M::Inventory),
+            Page::Boms => i("boms", "Bills of materials", "layers", M::Manufacturing),
+            Page::WorkOrders => i("work-orders", "Work orders", "factory", M::Manufacturing),
+            Page::Invoices => i("invoices", "Customer invoices", "receipt", M::Finance),
+            Page::Bills => i("bills", "Vendor bills", "file", M::Finance),
+            Page::Payments => i("payments", "Payments", "wallet", M::Finance),
+            Page::Journal => i("journal", "Journal entries", "journal", M::Finance),
+            Page::Accounts => i("accounts", "Chart of accounts", "book", M::Finance),
+            Page::CostCenters => i("cost-centers", "Cost centers", "pie", M::Finance),
+            Page::Reports => i("reports", "Financial reports", "chart", M::Finance),
+            Page::Assets => i("assets", "Fixed assets", "monitor", M::Assets),
+            Page::Employees => i("employees", "Employees", "users", M::Hr),
+            Page::Departments => i("departments", "Departments", "sitemap", M::Hr),
+            Page::Leave => i("leave", "Time off", "calendar", M::Hr),
+            Page::Expenses => i("expenses", "Expenses", "coins", M::Hr),
+            Page::Payroll => i("payroll", "Payroll", "banknote", M::Payroll),
+            Page::Pipeline => i("pipeline", "Hiring pipeline", "kanban", M::Recruiting),
+            Page::Jobs => i("jobs", "Jobs", "briefcase", M::Recruiting),
+            Page::Candidates => i("candidates", "Candidates", "user-plus", M::Recruiting),
+            Page::Interviews => i("interviews", "Interviews", "video", M::Recruiting),
+            Page::Careers => i("careers", "Careers page", "globe", M::Recruiting),
+            Page::Projects => i("projects", "Projects", "folder", M::Projects),
+            Page::Board => i("tasks", "Task board", "check-square", M::Projects),
+            Page::Timesheets => i("timesheets", "Timesheets", "clock", M::Projects),
+            Page::Users => i("users", "Users & roles", "shield", M::Admin),
+            Page::Settings => i("settings", "Company settings", "settings", M::Admin),
+            Page::Data => i("data", "Data & backup", "database", M::Admin),
+            Page::Audit => i("audit", "Audit log", "history", M::Admin),
+            Page::Calendar => i("calendar", "Calendar", "calendar", M::Dashboard),
+            Page::Approvals => i("approvals", "Approvals", "check-circle", M::Dashboard),
+            Page::ReportBuilder => i("report-builder", "Report builder", "sliders", M::Dashboard),
+            Page::Contracts => i("contracts", "Contracts", "file-text", M::Sales),
+            Page::PriceLists => i("price-lists", "Price lists", "tag", M::Sales),
+            Page::Returns => i("returns", "Returns", "rotate", M::Sales),
+            Page::Quotas => i("quotas", "Sales quotas", "flag", M::Sales),
+            Page::Knowledge => i("knowledge", "Knowledge base", "book-open", M::Service),
+            Page::Requisitions => i("requisitions", "Purchase requests", "inbox", M::Dashboard),
+            Page::Planning => i("planning", "Material planning", "workflow", M::Manufacturing),
+            Page::Inspections => i("inspections", "Quality inspections", "badge-check", M::Manufacturing),
+            Page::Equipment => i("equipment", "Equipment", "wrench", M::Manufacturing),
+            Page::Maintenance => i("maintenance", "Maintenance orders", "tool", M::Manufacturing),
+            Page::Bank => i("bank", "Bank reconciliation", "landmark", M::Finance),
+            Page::Budgets => i("budgets", "Budgets", "target", M::Finance),
+            Page::Reviews => i("reviews", "Performance reviews", "award", M::Hr),
+            Page::Offers => i("offers", "Offers", "send", M::Recruiting),
+            Page::EmailTemplates => i("email-templates", "E-mail templates", "mail", M::Recruiting),
+            Page::RecruitingReports => i("recruiting-reports", "Recruiting reports", "chart", M::Recruiting),
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<Page> {
+        Page::ALL.iter().copied().find(|p| p.info().slug == slug)
+    }
+
+    /// The list page of an entity kind.
+    pub fn for_kind(kind: EntityKind) -> Page {
+        use EntityKind as E;
+        match kind {
+            E::Customer => Page::Customers,
+            E::Lead => Page::Leads,
+            E::Contact => Page::Contacts,
+            E::Opportunity => Page::Opportunities,
+            E::Activity => Page::Activities,
+            E::Case => Page::Cases,
+            E::Campaign => Page::Campaigns,
+            E::SalesOrder => Page::SalesOrders,
+            E::Vendor => Page::Vendors,
+            E::PurchaseOrder => Page::PurchaseOrders,
+            E::Product => Page::Products,
+            E::Warehouse => Page::Warehouses,
+            E::StockMove => Page::StockMoves,
+            E::Bom => Page::Boms,
+            E::WorkOrder => Page::WorkOrders,
+            E::Account => Page::Accounts,
+            E::CostCenter => Page::CostCenters,
+            E::JournalEntry => Page::Journal,
+            E::Invoice => Page::Invoices,
+            E::Bill => Page::Bills,
+            E::Payment => Page::Payments,
+            E::Asset => Page::Assets,
+            E::Department => Page::Departments,
+            E::Employee => Page::Employees,
+            E::LeaveRequest => Page::Leave,
+            E::ExpenseClaim => Page::Expenses,
+            E::Payslip => Page::Payroll,
+            E::Job => Page::Jobs,
+            E::Candidate => Page::Candidates,
+            E::Interview => Page::Interviews,
+            E::Offer => Page::Offers,
+            E::EmailTemplate => Page::EmailTemplates,
+            E::Project => Page::Projects,
+            E::Task => Page::Board,
+            E::TimeEntry => Page::Timesheets,
+            E::User => Page::Users,
+            E::Contract => Page::Contracts,
+            E::PriceList => Page::PriceLists,
+            E::ReturnOrder => Page::Returns,
+            E::Quota => Page::Quotas,
+            E::Article => Page::Knowledge,
+            E::Requisition => Page::Requisitions,
+            E::Inspection => Page::Inspections,
+            E::Equipment => Page::Equipment,
+            E::MaintenanceOrder => Page::Maintenance,
+            E::BankTransaction => Page::Bank,
+            E::Budget => Page::Budgets,
+            E::Review => Page::Reviews,
+            E::Comment => Page::Dashboard,
+        }
+    }
+}
+
+/// Sidebar groups.
+pub fn nav_groups() -> Vec<(&'static str, Vec<Page>)> {
+    use Page::*;
+    vec![
+        ("Overview", vec![Dashboard, Calendar, Approvals, ReportBuilder]),
+        (
+            "Sales & CRM",
+            vec![
+                Activities, Leads, Opportunities, Customers, Contacts, SalesOrders, Contracts, PriceLists, Returns,
+                Campaigns, Quotas, Forecast,
+            ],
+        ),
+        ("Service", vec![Cases, Knowledge]),
+        ("Purchasing", vec![Requisitions, Vendors, PurchaseOrders]),
+        ("Inventory", vec![Products, Stock, StockMoves, Warehouses]),
+        ("Manufacturing", vec![Planning, Boms, WorkOrders, Inspections]),
+        ("Maintenance", vec![Equipment, Maintenance]),
+        ("Finance", vec![Invoices, Bills, Payments, Bank, Journal, Accounts, CostCenters, Budgets, Reports, Assets]),
+        ("People", vec![Employees, Departments, Leave, Expenses, Reviews, Payroll]),
+        ("Recruiting", vec![Pipeline, Jobs, Candidates, Interviews, Offers, EmailTemplates, RecruitingReports, Careers]),
+        ("Projects", vec![Projects, Board, Timesheets]),
+        ("Administration", vec![Users, Settings, Data, Audit]),
+    ]
+}
+
+pub fn hash_page() -> Option<Page> {
+    let hash = window().location().hash().ok()?;
+    Page::from_slug(hash.trim_start_matches('#'))
+}
+
+// ───────────────────────────── toasts & modals ─────────────────────────────
+
+#[derive(Clone, PartialEq)]
+pub struct Toast {
+    pub id: u64,
+    pub ok: bool,
+    pub text: String,
+}
+
+#[derive(Clone)]
+pub enum Modal {
+    Confirm {
+        title: String,
+        message: String,
+        confirm: String,
+        cmd: Command,
+        danger: bool,
+        close: Option<RwSignal<Option<Value>>>,
+        /// After success, show this record again in `close` instead of closing it.
+        reopen: Option<(EntityKind, Id)>,
+    },
+    Password {
+        user_id: Id,
+        name: String,
+    },
+    Payment {
+        direction: PaymentDirection,
+        doc_id: Id,
+        number: String,
+        open: f64,
+        refresh: Option<RwSignal<Option<Value>>>,
+    },
+    PrintDoc {
+        kind: EntityKind,
+        id: Id,
+    },
+    Payslip {
+        id: Id,
+    },
+    /// Compose an e-mail to a candidate from a template.
+    Email {
+        candidate_id: Id,
+        refresh: Option<RwSignal<Option<Value>>>,
+    },
+    /// Disqualify a candidate with a reason.
+    Reject {
+        candidate_id: Id,
+        name: String,
+        refresh: Option<RwSignal<Option<Value>>>,
+    },
+}
+
+// ───────────────────────────── state ─────────────────────────────
+
+#[derive(Clone, Copy)]
+pub struct AppState {
+    pub db: RwSignal<Database>,
+    pub ready: RwSignal<bool>,
+    pub load_error: RwSignal<Option<String>>,
+    pub user: RwSignal<Option<User>>,
+    pub page: RwSignal<Page>,
+    pub toasts: RwSignal<Vec<Toast>>,
+    pub modal: RwSignal<Option<Modal>>,
+    pub dark: RwSignal<bool>,
+    pub nav_open: RwSignal<bool>,
+    pub focus: RwSignal<Option<(EntityKind, Id)>>,
+    /// Field values to pre-fill when the next "new record" form opens.
+    pub prefill: RwSignal<Option<Value>>,
+    pub busy: RwSignal<bool>,
+    /// Commands still running (busy stays on until all are done).
+    pending: RwSignal<u32>,
+    pub esc: RwSignal<u32>,
+    pub show_careers: RwSignal<bool>,
+}
+
+pub fn use_app() -> AppState {
+    expect_context::<AppState>()
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let dark = api::store_get("jerp.theme").map(|t| t == "dark").unwrap_or_else(|| {
+            window()
+                .match_media("(prefers-color-scheme: dark)")
+                .ok()
+                .flatten()
+                .map(|m| m.matches())
+                .unwrap_or(false)
+        });
+        let start = hash_page();
+        AppState {
+            db: RwSignal::new(Database::default()),
+            ready: RwSignal::new(false),
+            load_error: RwSignal::new(None),
+            user: RwSignal::new(None),
+            page: RwSignal::new(start.filter(|p| *p != Page::Careers).unwrap_or(Page::Dashboard)),
+            toasts: RwSignal::new(Vec::new()),
+            modal: RwSignal::new(None),
+            dark: RwSignal::new(dark),
+            nav_open: RwSignal::new(false),
+            focus: RwSignal::new(None),
+            prefill: RwSignal::new(None),
+            busy: RwSignal::new(false),
+            pending: RwSignal::new(0),
+            esc: RwSignal::new(0),
+            show_careers: RwSignal::new(start == Some(Page::Careers)),
+        }
+    }
+
+    pub fn username(&self) -> String {
+        self.user.with_untracked(|u| u.as_ref().map(|u| u.username.clone())).unwrap_or_else(|| "guest".into())
+    }
+
+    /// Reactive permission check.
+    pub fn can(&self, module: Module) -> bool {
+        self.user.with(|u| u.as_ref().map(|u| u.role.can(module)).unwrap_or(false))
+    }
+
+    /// May the signed-in user approve requests of `kind`? (same rule as the engine)
+    pub fn can_approve(&self, kind: EntityKind) -> bool {
+        self.user.with(|u| u.as_ref().map(|u| u.role.can_approve(kind)).unwrap_or(false))
+    }
+
+    pub fn go(&self, page: Page) {
+        self.page.set(page);
+        self.nav_open.set(false);
+        let slug = format!("#{}", page.info().slug);
+        if window().location().hash().ok().as_deref() != Some(slug.as_str()) {
+            let _ = window().location().set_hash(&slug);
+        }
+    }
+
+    /// Id of the signed-in user.
+    pub fn my_id(&self) -> Option<Id> {
+        self.user.with_untracked(|u| u.as_ref().map(|u| u.id))
+    }
+
+    /// A blank record for a "New" form, owned by the signed-in user.
+    pub fn blank(&self, kind: EntityKind) -> Value {
+        let mut v = self.db.with_untracked(|d| d.new_record(kind, &api::today()));
+        if v.get("owner_id").map(|o| o.is_null()).unwrap_or(false) {
+            if let Some(me) = self.my_id() {
+                v["owner_id"] = me.into();
+            }
+        }
+        v
+    }
+
+    /// Open a new record form with some fields pre-filled.
+    pub fn open_new(&self, kind: EntityKind, prefill: Value) {
+        self.prefill.set(Some(prefill));
+        self.open(kind, 0);
+    }
+
+    /// Navigate to a record (or to a new record when `id` is 0).
+    pub fn open(&self, kind: EntityKind, id: Id) {
+        self.focus.set(Some((kind, id)));
+        self.go(Page::for_kind(kind));
+    }
+
+    pub fn toast(&self, ok: bool, text: impl Into<String>) {
+        let id = js_sys::Date::now() as u64 + self.toasts.with_untracked(|t| t.len() as u64);
+        self.toasts.update(|t| t.push(Toast { id, ok, text: text.into() }));
+        let toasts = self.toasts;
+        api::after(if ok { 3500 } else { 6500 }, move || toasts.update(|t| t.retain(|x| x.id != id)));
+    }
+
+    pub fn login(&self, user: User) {
+        self.user.set(Some(user));
+        self.show_careers.set(false);
+    }
+
+    pub fn logout(&self) {
+        self.user.set(None);
+        self.modal.set(None);
+        let db = self.db;
+        leptos::task::spawn_local(async move {
+            // Desktop: drop the data of the signed-out user from memory.
+            if let Some(public) = api::logout().await {
+                db.set(public);
+            }
+        });
+    }
+
+    /// Send a command to the backend; on success update state, toast and
+    /// call `on_ok`.
+    pub fn run(self, cmd: Command, on_ok: impl FnOnce(Outcome) + 'static) {
+        let user = self.username();
+        self.pending.update_untracked(|n| *n += 1);
+        self.busy.set(true);
+        leptos::task::spawn_local(async move {
+            let res = api::exec(user, cmd).await;
+            self.pending.update_untracked(|n| *n = n.saturating_sub(1));
+            if self.pending.get_untracked() == 0 {
+                self.busy.set(false);
+            }
+            match res {
+                Ok(r) => {
+                    // keep the signed-in user in sync (role or name changes)
+                    let me = self.user.get_untracked().map(|u| u.id);
+                    if let Some(id) = me {
+                        // Only write when something changed: the app shell depends on the user.
+                        let fresh = r.db.users.iter().find(|u| u.id == id && u.active).cloned();
+                        if self.user.with_untracked(|cur| *cur != fresh) {
+                            self.user.set(fresh);
+                        }
+                    }
+                    self.db.set(r.db);
+                    self.toast(true, r.outcome.message.clone());
+                    on_ok(r.outcome);
+                }
+                Err(e) => self.toast(false, e),
+            }
+        });
+    }
+
+    pub fn currency(&self) -> String {
+        self.db.with(|d| d.settings.currency.clone())
+    }
+
+    pub fn money(&self, x: f64) -> String {
+        crate::fmt::money(x, &self.currency())
+    }
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
+}

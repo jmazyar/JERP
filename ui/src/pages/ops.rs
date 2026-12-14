@@ -1,0 +1,425 @@
+//! Operations pages: bank reconciliation, contracts, material planning,
+//! maintenance and the approvals inbox.
+
+use jerp_core::{Approval, Command, EntityKind, Id, OfferStatus, ReqStatus, WoStatus};
+use leptos::prelude::*;
+use serde_json::json;
+
+use crate::api;
+use crate::components::{Empty, Kpi, PageHeader};
+use crate::entity::EntityPage;
+use crate::fmt;
+use crate::icons::Icon;
+use crate::state::use_app;
+
+// ───────────────────────────── bank ─────────────────────────────
+
+#[component]
+pub fn BankPage() -> impl IntoView {
+    let st = use_app();
+    let csv = RwSignal::new(String::new());
+    let show_import = RwSignal::new(false);
+    let summary = Memo::new(move |_| st.db.with(|d| d.bank_summary()));
+    let can = st.can(jerp_core::Module::Finance);
+
+    let import = move |_| {
+        let text = csv.get_untracked();
+        if text.trim().is_empty() {
+            st.toast(false, "Paste the statement lines or choose a file first");
+            return;
+        }
+        st.run(Command::ImportBank { csv: text }, move |_| {
+            csv.set(String::new());
+            show_import.set(false);
+        });
+    };
+    let pick = move |ev: leptos::ev::Event| {
+        let input: web_sys::HtmlInputElement = event_target(&ev);
+        let Some(file) = input.files().and_then(|f| f.get(0)) else { return };
+        input.set_value("");
+        leptos::task::spawn_local(async move {
+            match api::read_file(file).await {
+                Ok(text) => csv.set(text),
+                Err(e) => st.toast(false, e),
+            }
+        });
+    };
+
+    view! {
+        <div class="page">
+            <PageHeader title="Bank reconciliation" icon="landmark" subtitle="Import your bank statement, match each line to a payment, and book fees or interest.">
+                {can.then(|| view! {
+                    <button class="btn ghost" on:click=move |_| show_import.update(|v| *v = !*v)>
+                        <Icon name="upload"/><span>"Import statement"</span>
+                    </button>
+                    <button class="btn primary" on:click=move |_| st.run(Command::AutoReconcile, |_| ())>
+                        <Icon name="sparkles"/><span>"Auto-match"</span>
+                    </button>
+                })}
+            </PageHeader>
+            <div class="kpi-grid">
+                {move || {
+                    let s = summary.get();
+                    let cur = st.currency();
+                    view! {
+                        <Kpi label="Bank balance (books)" value=fmt::money(s.book_balance, &cur) icon="landmark" tone="blue"/>
+                        <Kpi label="Open statement lines" value=s.unmatched.to_string() icon="alert" tone={if s.unmatched > 0 { "amber" } else { "green" }}
+                            sub=format!("{} in · {} out", fmt::money(s.unmatched_in, &cur), fmt::money(s.unmatched_out, &cur))/>
+                        <Kpi label="Statement lines" value=s.lines.to_string() icon="list" tone="violet"/>
+                        <Kpi label="Payments not on a statement yet" value=s.open_payments.to_string() icon="wallet" tone="rose"/>
+                    }
+                }}
+            </div>
+            {move || show_import.get().then(|| view! {
+                <div class="card import-box">
+                    <div class="card-head"><h3>"Import a bank statement"</h3></div>
+                    <p class="muted small">
+                        "Choose your bank's CSV export or paste the lines below. One line per transaction: "
+                        <strong>"date, description, amount, reference"</strong>
+                        ". Commas, semicolons or tabs all work; money out is negative. Lines imported before are skipped."
+                    </p>
+                    <label class="btn ghost file-btn">
+                        <Icon name="file"/><span>"Choose CSV file"</span>
+                        <input type="file" accept=".csv,.txt,text/csv" on:change=pick/>
+                    </label>
+                    <textarea class="mono" rows="7"
+                        placeholder="2026-12-01;Transfer from Northwind Offices AG;2380.00;INV-00012\n2026-12-02;Account fee;-18.40;FEE"
+                        prop:value=move || csv.get()
+                        on:input=move |ev| csv.set(event_target_value(&ev))></textarea>
+                    <div class="row-end">
+                        <button class="btn ghost" on:click=move |_| show_import.set(false)>"Cancel"</button>
+                        <button class="btn primary" on:click=import disabled=move || st.busy.get()><Icon name="upload"/><span>"Import and match"</span></button>
+                    </div>
+                </div>
+            })}
+            <p class="muted small">"Open a line to match it to a payment or book it to an account (bank charges, interest, card payments)."</p>
+            <EntityPage kind=EntityKind::BankTransaction hide_header=true/>
+        </div>
+    }
+}
+
+// ───────────────────────────── contracts ─────────────────────────────
+
+#[component]
+pub fn ContractsPage() -> impl IntoView {
+    let st = use_app();
+    let today = api::today();
+    let t = today.clone();
+    let stats = Memo::new(move |_| st.db.with(|d| d.contract_stats(&t)));
+    let can = st.can(jerp_core::Module::Sales);
+    let bill = move |_| st.run(Command::BillContracts { date: api::today() }, |_| ());
+    view! {
+        <div class="page">
+            <PageHeader title="Contracts" icon="file-text" subtitle="Recurring service, subscription and support agreements. Billing creates the invoices for every period that has started.">
+                {can.then(|| view! {
+                    <button class="btn ghost" on:click=bill title="Create and post invoices for all periods due today">
+                        <Icon name="receipt"/><span>"Bill due periods"</span>
+                    </button>
+                    <button class="btn primary" on:click=move |_| st.open_new(EntityKind::Contract, json!({}))>
+                        <Icon name="plus"/><span>"New contract"</span>
+                    </button>
+                })}
+            </PageHeader>
+            <div class="kpi-grid">
+                {move || {
+                    let s = stats.get();
+                    let cur = st.currency();
+                    view! {
+                        <Kpi label="Active contracts" value=s.active.to_string() icon="file-text" tone="violet"/>
+                        <Kpi label="Monthly recurring revenue" value=fmt::money(s.mrr, &cur) icon="trending-up" tone="green" sub=format!("{} per year", fmt::money(s.arr, &cur))/>
+                        <Kpi label="Periods to bill" value=s.to_bill.to_string() icon="receipt" tone={if s.to_bill > 0 { "amber" } else { "blue" }}/>
+                        <Kpi label="Ending in 30 days" value=s.expiring_30.to_string() icon="clock" tone={if s.expiring_30 > 0 { "rose" } else { "blue" }} sub="without automatic renewal"/>
+                    }
+                }}
+            </div>
+            <EntityPage kind=EntityKind::Contract hide_header=true/>
+        </div>
+    }
+}
+
+// ───────────────────────────── planning (MRP) ─────────────────────────────
+
+#[component]
+pub fn PlanningPage() -> impl IntoView {
+    let st = use_app();
+    let today = api::today();
+    let only_needed = RwSignal::new(true);
+    let t = today.clone();
+    let rows = Memo::new(move |_| st.db.with(|d| d.mrp(&t)));
+    let can = st.can(jerp_core::Module::Manufacturing);
+
+    let table = move || {
+        let only = only_needed.get();
+        let list: Vec<jerp_core::MrpRow> = rows.get().into_iter().filter(|r| !only || r.suggested > 0.0).collect();
+        if list.is_empty() {
+            return view! {
+                <Empty icon="check-circle" title="Nothing to plan" text="Stock and open orders cover all demand and reorder levels."/>
+            }
+            .into_any();
+        }
+        let body = st.db.with_untracked(|d| {
+            list.into_iter()
+                .map(|r| {
+                    let vendor = r.vendor_id.map(|v| d.title_of(EntityKind::Vendor, v)).unwrap_or_default();
+                    let pid = r.product_id;
+                    let action_cls = match r.action.as_str() {
+                        "Buy" => "badge blue",
+                        "Make" => "badge violet",
+                        _ => "badge gray",
+                    };
+                    let short = r.projected < 0.0;
+                    let unit = r.unit.clone();
+                    view! {
+                        <tr class="clickable" on:click=move |_| st.open(EntityKind::Product, pid)>
+                            <td><strong>{r.sku.clone()}</strong><div class="muted small">{r.name.clone()}</div></td>
+                            <td class="num">{fmt::num(r.on_hand)}</td>
+                            <td class="num">{fmt::num(r.demand)}</td>
+                            <td class="num">{fmt::num(r.supply)}</td>
+                            <td class={if short { "num neg" } else { "num" }}>{fmt::num(r.projected)}</td>
+                            <td class="num">{fmt::num(r.reorder_level)}</td>
+                            <td class="num strong">{if r.suggested > 0.0 { format!("{} {unit}", fmt::num(r.suggested)) } else { "—".into() }}</td>
+                            <td>{(!r.action.is_empty()).then(|| view! { <span class=action_cls>{r.action.clone()}</span> })}</td>
+                            <td>{if r.action == "Buy" && vendor.is_empty() { "No vendor — set one on the product".to_string() } else { vendor }}</td>
+                            <td>{if r.suggested > 0.0 { fmt::date(&r.due) } else { String::new() }}</td>
+                        </tr>
+                    }
+                })
+                .collect_view()
+        });
+        view! {
+            <div class="table-wrap">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th>"Product"</th>
+                            <th class="num">"On hand"</th>
+                            <th class="num" title="Confirmed sales orders and components for planned production">"Demand"</th>
+                            <th class="num" title="Open purchase orders and planned production">"Supply"</th>
+                            <th class="num">"Projected"</th>
+                            <th class="num">"Reorder level"</th>
+                            <th class="num">"Suggested"</th>
+                            <th>"Action"</th>
+                            <th>"Vendor"</th>
+                            <th>"Needed by"</th>
+                        </tr>
+                    </thead>
+                    <tbody>{body}</tbody>
+                </table>
+            </div>
+        }
+        .into_any()
+    };
+
+    let counts = move || {
+        rows.with(|r| {
+            (
+                r.iter().filter(|x| x.action == "Buy").count(),
+                r.iter().filter(|x| x.action == "Make").count(),
+                r.iter().filter(|x| x.projected < 0.0).count(),
+            )
+        })
+    };
+
+    view! {
+        <div class="page">
+            <PageHeader title="Material planning" icon="workflow" subtitle="MRP: compares stock, open orders and demand, and suggests what to buy or make.">
+                {can.then(|| view! {
+                    <button class="btn primary" on:click=move |_| st.run(Command::RunMrp, |_| ())>
+                        <Icon name="sparkles"/><span>"Create suggested orders"</span>
+                    </button>
+                })}
+            </PageHeader>
+            <div class="kpi-grid">
+                {move || {
+                    let (buy, make, short) = counts();
+                    view! {
+                        <Kpi label="To buy" value=buy.to_string() icon="cart" tone="blue" sub="draft purchase orders, grouped by vendor"/>
+                        <Kpi label="To make" value=make.to_string() icon="factory" tone="violet" sub="planned work orders"/>
+                        <Kpi label="Short of demand" value=short.to_string() icon="alert" tone={if short > 0 { "rose" } else { "green" }} sub="projected stock below zero"/>
+                    }
+                }}
+            </div>
+            <div class="card table-card">
+                <div class="card-head">
+                    <h3>"Requirements"</h3>
+                    <div class="segmented">
+                        <button class=move || if only_needed.get() { "active" } else { "" } on:click=move |_| only_needed.set(true)>"Needs action"</button>
+                        <button class=move || if only_needed.get() { "" } else { "active" } on:click=move |_| only_needed.set(false)>"All products"</button>
+                    </div>
+                </div>
+                {table}
+            </div>
+            <p class="muted small">
+                "Projected = on hand + supply − demand. When it falls below the reorder level, planning suggests enough to reach twice the reorder level. "
+                "Finished goods with a bill of materials are made; everything else is bought from the preferred or last vendor. "
+                "Purchase orders are created as drafts so you can check them before sending."
+            </p>
+        </div>
+    }
+}
+
+// ───────────────────────────── maintenance ─────────────────────────────
+
+#[component]
+pub fn MaintenancePage() -> impl IntoView {
+    let st = use_app();
+    let today = api::today();
+    let can = st.can(jerp_core::Module::Manufacturing);
+    let t = today.clone();
+    let stats = Memo::new(move |_| {
+        st.db.with(|d| {
+            let open: Vec<&jerp_core::MaintenanceOrder> =
+                d.maintenance_orders.iter().filter(|m| matches!(m.status, WoStatus::Planned | WoStatus::InProgress)).collect();
+            let overdue = open.iter().filter(|m| m.planned_date.as_str() < t.as_str()).count();
+            let soon = jerp_core::util::add_days(&t, 14);
+            let due = d
+                .equipment
+                .iter()
+                .filter(|e| e.interval_days > 0 && !e.next_service.is_empty() && e.next_service.as_str() <= soon.as_str())
+                .count();
+            let down = d.equipment.iter().filter(|e| e.status == jerp_core::EquipmentStatus::Down).count();
+            (open.len(), overdue, due, down)
+        })
+    });
+    view! {
+        <div class="page">
+            <PageHeader title="Maintenance orders" icon="tool" subtitle="Preventive services from each machine's interval, plus repairs. Completing an order updates the next service date.">
+                {can.then(|| view! {
+                    <button class="btn ghost" on:click=move |_| st.run(Command::PlanMaintenance { days: 14 }, |_| ())
+                        title="Create preventive orders for equipment due in the next 14 days">
+                        <Icon name="calendar"/><span>"Plan next 14 days"</span>
+                    </button>
+                    <button class="btn primary" on:click=move |_| st.open_new(EntityKind::MaintenanceOrder, json!({"kind": "Corrective"}))>
+                        <Icon name="plus"/><span>"Report a fault"</span>
+                    </button>
+                })}
+            </PageHeader>
+            <div class="kpi-grid">
+                {move || {
+                    let (open, overdue, due, down) = stats.get();
+                    view! {
+                        <Kpi label="Open orders" value=open.to_string() icon="tool" tone="violet"/>
+                        <Kpi label="Overdue" value=overdue.to_string() icon="alert" tone={if overdue > 0 { "rose" } else { "green" }}/>
+                        <Kpi label="Services due (14 days)" value=due.to_string() icon="calendar" tone="amber"/>
+                        <Kpi label="Equipment down" value=down.to_string() icon="wrench" tone={if down > 0 { "rose" } else { "green" }}/>
+                    }
+                }}
+            </div>
+            <EntityPage kind=EntityKind::MaintenanceOrder hide_header=true/>
+        </div>
+    }
+}
+
+// ───────────────────────────── approvals ─────────────────────────────
+
+#[derive(Clone, PartialEq)]
+struct Pending {
+    kind: EntityKind,
+    id: Id,
+    what: String,
+    who: String,
+    detail: String,
+    amount: Option<f64>,
+}
+
+#[component]
+pub fn ApprovalsPage() -> impl IntoView {
+    let st = use_app();
+    // Show only what this role may decide (the engine applies the same rule).
+    let hr = st.can_approve(EntityKind::LeaveRequest);
+    let offers = st.can_approve(EntityKind::Offer);
+    let purchasing = st.can_approve(EntityKind::Requisition);
+    let items = Memo::new(move |_| {
+        st.db.with(|d| {
+            let emp = |e: Option<Id>| e.map(|e| d.title_of(EntityKind::Employee, e)).unwrap_or_default();
+            let mut v: Vec<Pending> = Vec::new();
+            for l in d.leave_requests.iter().filter(|l| hr && l.status == Approval::Pending) {
+                v.push(Pending {
+                    kind: EntityKind::LeaveRequest,
+                    id: l.id,
+                    what: format!("{} · {} days", jerp_core::humanize(l.kind.as_str()), fmt::num(l.days)),
+                    who: emp(l.employee_id),
+                    detail: format!("{} – {}", fmt::date(&l.start_date), fmt::date(&l.end_date)),
+                    amount: None,
+                });
+            }
+            for e in d.expense_claims.iter().filter(|e| hr && e.status == Approval::Pending) {
+                v.push(Pending {
+                    kind: EntityKind::ExpenseClaim,
+                    id: e.id,
+                    what: format!("Expense {} · {}", e.number, e.category),
+                    who: emp(e.employee_id),
+                    detail: e.description.clone(),
+                    amount: Some(e.amount),
+                });
+            }
+            for r in d.requisitions.iter().filter(|r| purchasing && r.status == ReqStatus::Submitted) {
+                v.push(Pending {
+                    kind: EntityKind::Requisition,
+                    id: r.id,
+                    what: format!("Purchase request {}", r.number),
+                    who: r.requested_by.map(|u| d.title_of(EntityKind::User, u)).unwrap_or_default(),
+                    detail: r.reason.clone(),
+                    amount: Some(jerp_core::totals(&r.lines).2),
+                });
+            }
+            for o in d.offers.iter().filter(|o| offers && o.status == OfferStatus::PendingApproval) {
+                let job = o.job_id.map(|j| d.title_of(EntityKind::Job, j)).unwrap_or_default();
+                v.push(Pending {
+                    kind: EntityKind::Offer,
+                    id: o.id,
+                    what: format!("Job offer {} · {job}", o.number),
+                    who: o.candidate_id.map(|c| d.title_of(EntityKind::Candidate, c)).unwrap_or_default(),
+                    detail: format!("Start {} · {}", fmt::date(&o.start_date), jerp_core::humanize(o.employment_type.as_str())),
+                    amount: Some(o.salary),
+                });
+            }
+            v
+        })
+    });
+
+    let decide = move |p: &Pending, approve: bool| -> Command {
+        match p.kind {
+            EntityKind::LeaveRequest => Command::DecideLeave { id: p.id, approve },
+            EntityKind::ExpenseClaim => Command::DecideExpense { id: p.id, approve },
+            EntityKind::Offer => Command::DecideOffer { id: p.id, approve },
+            _ => Command::DecideRequisition { id: p.id, approve },
+        }
+    };
+
+    view! {
+        <div class="page">
+            <PageHeader title="Approvals" icon="check-circle" subtitle="Everything waiting for a decision: time off, expenses, purchase requests and job offers."/>
+            {move || {
+                let list = items.get();
+                if list.is_empty() {
+                    return view! { <div class="card"><Empty icon="check-circle" title="All caught up" text="Nothing is waiting for approval."/></div> }.into_any();
+                }
+                let cur = st.currency();
+                list.into_iter()
+                    .map(|p| {
+                        let yes = decide(&p, true);
+                        let no = decide(&p, false);
+                        let (k, id) = (p.kind, p.id);
+                        let icon = jerp_core::meta(p.kind).icon;
+                        view! {
+                            <div class="card approval">
+                                <span class="approval-icon"><Icon name=icon/></span>
+                                <button class="approval-body" on:click=move |_| st.open(k, id)>
+                                    <strong>{p.what.clone()}</strong>
+                                    <span class="muted small">{p.who.clone()} {(!p.detail.is_empty()).then(|| format!(" · {}", p.detail))}</span>
+                                </button>
+                                {p.amount.map(|a| view! { <strong class="approval-amount">{fmt::money(a, &cur)}</strong> })}
+                                <div class="approval-actions">
+                                    <button class="btn ghost" on:click=move |_| st.run(no.clone(), |_| ())><Icon name="x"/><span>"Reject"</span></button>
+                                    <button class="btn primary" on:click=move |_| st.run(yes.clone(), |_| ())><Icon name="check"/><span>"Approve"</span></button>
+                                </div>
+                            </div>
+                        }
+                    })
+                    .collect_view()
+                    .into_any()
+            }}
+        </div>
+    }
+}

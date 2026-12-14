@@ -1,0 +1,541 @@
+//! Context actions offered in the record drawer (Confirm, Deliver, Post …).
+
+use jerp_core::{Command, Database, EntityKind, Id, PaymentDirection, Role};
+use serde_json::{json, Value};
+
+use crate::entity::{vid, vnum, vstr};
+
+#[derive(Clone)]
+pub enum ActKind {
+    Run(Command),
+    Confirm { cmd: Command, title: String, message: String, confirm: String },
+    Payment { direction: PaymentDirection, doc_id: Id, number: String, amount: f64 },
+    Password { user_id: Id, name: String },
+    Print { kind: EntityKind, id: Id },
+    Payslip(Id),
+    Open { kind: EntityKind, id: Id },
+    New { kind: EntityKind, prefill: Value },
+    /// Compose a templated e-mail to a candidate.
+    Email { candidate: Id },
+    /// Disqualify a candidate with a reason.
+    Reject { candidate: Id, name: String },
+}
+
+#[derive(Clone)]
+pub struct Act {
+    pub label: &'static str,
+    pub icon: &'static str,
+    pub primary: bool,
+    pub kind: ActKind,
+}
+
+fn act(label: &'static str, icon: &'static str, primary: bool, kind: ActKind) -> Act {
+    Act { label, icon, primary, kind }
+}
+
+fn run(label: &'static str, icon: &'static str, primary: bool, cmd: Command) -> Act {
+    act(label, icon, primary, ActKind::Run(cmd))
+}
+
+fn confirm(label: &'static str, icon: &'static str, cmd: Command, message: &str) -> Act {
+    act(
+        label,
+        icon,
+        false,
+        ActKind::Confirm { cmd, title: format!("{label}?"), message: message.to_string(), confirm: label.to_string() },
+    )
+}
+
+/// Actions available for a record in its current state.
+pub fn for_record(kind: EntityKind, v: &Value, d: &Database, role: Role) -> Vec<Act> {
+    use EntityKind as E;
+    let approver = role.can_approve(kind);
+    let id = vid(v, "id").unwrap_or(0);
+    let status = vstr(v, "status");
+    let number = vstr(v, "number");
+    let print = || act("Print", "printer", false, ActKind::Print { kind, id });
+    let cancel = |what: &str| confirm("Cancel", "ban", Command::Cancel { kind, id }, &format!("The {what} will be cancelled. Posted amounts are reversed automatically."));
+    let mut a = Vec::new();
+    match kind {
+        E::SalesOrder => match status.as_str() {
+            "Quotation" => {
+                a.push(run("Confirm order", "check", true, Command::ConfirmSalesOrder { id }));
+                a.push(print());
+                a.push(cancel("quotation"));
+            }
+            "Confirmed" => {
+                a.push(run("Deliver", "truck", true, Command::DeliverSalesOrder { id }));
+                a.push(run("Invoice", "receipt", false, Command::InvoiceSalesOrder { id }));
+                a.push(print());
+                a.push(cancel("order"));
+            }
+            "Delivered" => {
+                a.push(run("Create invoice", "receipt", true, Command::InvoiceSalesOrder { id }));
+                a.push(print());
+            }
+            "Invoiced" => {
+                if let Some(inv) = vid(v, "invoice_id") {
+                    a.push(act("Open invoice", "arrow-right", true, ActKind::Open { kind: E::Invoice, id: inv }));
+                }
+                a.push(print());
+            }
+            _ => {}
+        },
+        E::PurchaseOrder => match status.as_str() {
+            "Draft" => {
+                a.push(run("Send to vendor", "send", true, Command::OrderPurchase { id }));
+                a.push(print());
+                a.push(cancel("purchase order"));
+            }
+            "Ordered" => {
+                a.push(run("Receive goods", "box", true, Command::ReceivePurchase { id }));
+                a.push(print());
+                a.push(cancel("purchase order"));
+            }
+            "Received" => {
+                a.push(run("Create bill", "file", true, Command::BillPurchase { id }));
+                a.push(act("New inspection", "badge-check", false, ActKind::New {
+                    kind: E::Inspection,
+                    prefill: json!({"purchase_order_id": id, "kind": "Incoming"}),
+                }));
+                a.push(print());
+            }
+            "Billed" => {
+                if let Some(b) = vid(v, "bill_id") {
+                    a.push(act("Open bill", "arrow-right", true, ActKind::Open { kind: E::Bill, id: b }));
+                }
+                a.push(print());
+            }
+            _ => {}
+        },
+        E::Invoice | E::Bill => {
+            let incoming = kind == E::Invoice;
+            let open = if incoming {
+                d.get::<jerp_core::Invoice>(id).map(|i| i.open_amount()).unwrap_or(0.0)
+            } else {
+                d.get::<jerp_core::Bill>(id).map(|b| b.open_amount()).unwrap_or(0.0)
+            };
+            match status.as_str() {
+                "Draft" => {
+                    let cmd = if incoming { Command::PostInvoice { id } } else { Command::PostBill { id } };
+                    a.push(run("Post", "check", true, cmd));
+                    a.push(cancel(if incoming { "invoice" } else { "bill" }));
+                }
+                "Posted" | "Partial" => {
+                    a.push(act(
+                        if incoming { "Register payment" } else { "Pay bill" },
+                        "wallet",
+                        true,
+                        ActKind::Payment {
+                            direction: if incoming { PaymentDirection::Incoming } else { PaymentDirection::Outgoing },
+                            doc_id: id,
+                            number: number.clone(),
+                            amount: open,
+                        },
+                    ));
+                    let today = crate::api::today();
+                    let due = vstr(v, "due_date");
+                    if incoming && !due.is_empty() && due < today && vstr(v, "last_reminder") != today {
+                        let level = vnum(v, "reminder_level") as u32;
+                        let label = match level {
+                            0 => "Send reminder",
+                            1 => "Send 2nd reminder",
+                            2 => "Send final notice",
+                            _ => "",
+                        };
+                        if !label.is_empty() {
+                            a.push(confirm(
+                                label,
+                                "mail",
+                                Command::RemindInvoice { id },
+                                "The dunning level goes up by one and an email activity is logged on the customer. Print the invoice afterwards to get the reminder letter.",
+                            ));
+                        }
+                    }
+                    if status == "Posted" {
+                        a.push(cancel(if incoming { "invoice (credit note)" } else { "bill" }));
+                    }
+                }
+                _ => {}
+            }
+            a.push(print());
+            if incoming && matches!(status.as_str(), "Posted" | "Partial" | "Paid") {
+                a.push(act(
+                    "New return",
+                    "rotate",
+                    false,
+                    ActKind::New { kind: E::ReturnOrder, prefill: json!({"customer_id": vid(v, "customer_id"), "invoice_id": id}) },
+                ));
+            }
+        }
+        E::JournalEntry => match status.as_str() {
+            "Draft" => {
+                a.push(run("Post", "check", true, Command::PostJournal { id }));
+            }
+            "Posted" if vstr(v, "source") == "Manual" => {
+                a.push(confirm("Reverse", "refresh", Command::Cancel { kind, id }, "A mirror entry will be posted today and this entry marked cancelled."));
+            }
+            _ => {}
+        },
+        E::WorkOrder if status == "Done" => {
+            a.push(act("New inspection", "badge-check", false, ActKind::New {
+                kind: E::Inspection,
+                prefill: json!({"work_order_id": id, "kind": "Final"}),
+            }));
+        }
+        E::WorkOrder => match status.as_str() {
+            "Planned" => {
+                a.push(run("Start", "play", false, Command::StartWorkOrder { id }));
+                a.push(run("Complete", "check", true, Command::CompleteWorkOrder { id }));
+                a.push(cancel("work order"));
+            }
+            "InProgress" => {
+                a.push(run("Complete", "check", true, Command::CompleteWorkOrder { id }));
+                a.push(cancel("work order"));
+            }
+            _ => {}
+        },
+        E::LeaveRequest if status == "Pending" && approver => {
+            a.push(run("Approve", "check", true, Command::DecideLeave { id, approve: true }));
+            a.push(run("Reject", "x", false, Command::DecideLeave { id, approve: false }));
+        }
+        E::ExpenseClaim if status == "Pending" && approver => {
+            a.push(run("Approve", "check", true, Command::DecideExpense { id, approve: true }));
+            a.push(run("Reject", "x", false, Command::DecideExpense { id, approve: false }));
+        }
+        E::Lead => match status.as_str() {
+            "Converted" => {
+                if let Some(o) = vid(v, "opportunity_id") {
+                    a.push(act("Open opportunity", "arrow-right", true, ActKind::Open { kind: E::Opportunity, id: o }));
+                }
+                if let Some(c) = vid(v, "customer_id") {
+                    a.push(act("Open account", "building", false, ActKind::Open { kind: E::Customer, id: c }));
+                }
+            }
+            "Unqualified" => {
+                a.push(run("Reopen", "refresh", false, Command::SetStage { kind, id, stage: "Working".into() }));
+            }
+            _ => {
+                a.push(run("Convert", "sparkles", true, Command::ConvertLead { id }));
+                if status == "New" {
+                    a.push(run("Start working", "play", false, Command::SetStage { kind, id, stage: "Working".into() }));
+                }
+                a.push(run("Disqualify", "ban", false, Command::SetStage { kind, id, stage: "Unqualified".into() }));
+            }
+        },
+        E::Opportunity => {
+            let stage = vstr(v, "stage");
+            let closed = matches!(stage.as_str(), "ClosedWon" | "ClosedLost");
+            let quote = vid(v, "quote_id").filter(|q| {
+                d.get::<jerp_core::SalesOrder>(*q).map(|o| o.status != jerp_core::OrderStatus::Cancelled).unwrap_or(false)
+            });
+            match quote {
+                Some(q) => a.push(act("Open quote", "cart", !closed, ActKind::Open { kind: E::SalesOrder, id: q })),
+                None if !closed => a.push(run("Create quote", "cart", true, Command::QuoteOpportunity { id })),
+                None => {}
+            }
+            if closed {
+                a.push(run("Reopen", "refresh", false, Command::SetStage { kind, id, stage: "Negotiation".into() }));
+            } else {
+                a.push(run("Won", "check", false, Command::SetStage { kind, id, stage: "ClosedWon".into() }));
+                a.push(run("Lost", "x", false, Command::SetStage { kind, id, stage: "ClosedLost".into() }));
+            }
+            if let Some(c) = vid(v, "customer_id") {
+                a.push(act("Open account", "building", false, ActKind::Open { kind: E::Customer, id: c }));
+            }
+        }
+        E::Contact => {
+            let c = vid(v, "customer_id");
+            a.push(act("New opportunity", "trending-up", true, ActKind::New { kind: E::Opportunity, prefill: json!({"customer_id": c, "contact_id": id}) }));
+            a.push(act("New case", "headset", false, ActKind::New { kind: E::Case, prefill: json!({"customer_id": c, "contact_id": id}) }));
+            if let Some(c) = c {
+                a.push(act("Open account", "building", false, ActKind::Open { kind: E::Customer, id: c }));
+            }
+        }
+        E::Case => match status.as_str() {
+            "Resolved" => {
+                a.push(run("Close", "lock", true, Command::SetStage { kind, id, stage: "Closed".into() }));
+                a.push(run("Reopen", "refresh", false, Command::SetStage { kind, id, stage: "Working".into() }));
+            }
+            "Closed" => a.push(run("Reopen", "refresh", false, Command::SetStage { kind, id, stage: "Working".into() })),
+            _ => {
+                a.push(run("Resolve", "check", true, Command::SetStage { kind, id, stage: "Resolved".into() }));
+                if status == "New" {
+                    a.push(run("Start working", "play", false, Command::SetStage { kind, id, stage: "Working".into() }));
+                }
+                if status != "Waiting" {
+                    a.push(run("Waiting on customer", "clock", false, Command::SetStage { kind, id, stage: "Waiting".into() }));
+                }
+            }
+        },
+        E::Activity => {
+            if status == "Open" {
+                a.push(run("Mark done", "check", true, Command::SetStage { kind, id, stage: "Done".into() }));
+            } else {
+                a.push(run("Reopen", "refresh", false, Command::SetStage { kind, id, stage: "Open".into() }));
+            }
+            for (key, k, label) in [
+                ("opportunity_id", E::Opportunity, "Open opportunity"),
+                ("case_id", E::Case, "Open case"),
+                ("lead_id", E::Lead, "Open lead"),
+                ("customer_id", E::Customer, "Open account"),
+            ] {
+                if let Some(rid) = vid(v, key) {
+                    a.push(act(label, "arrow-right", false, ActKind::Open { kind: k, id: rid }));
+                    break;
+                }
+            }
+        }
+        E::Campaign => {
+            a.push(act("New lead", "target", true, ActKind::New { kind: E::Lead, prefill: json!({"campaign_id": id, "source": "Campaign"}) }));
+        }
+        E::Candidate => {
+            let anonymized = v.get("anonymized").and_then(|x| x.as_bool()).unwrap_or(false);
+            if anonymized {
+                // nothing to do with an anonymized applicant
+            } else if vid(v, "employee_id").is_none() {
+                let name = format!("{} {}", vstr(v, "first_name"), vstr(v, "last_name")).trim().to_string();
+                let stage = vstr(v, "stage");
+                let offer = d.offers.iter().filter(|o| o.candidate_id == Some(id)).last();
+                if stage != "Rejected" {
+                    let ratings = serde_json::to_value(d.scorecard_template(id)).unwrap_or(json!([]));
+                    a.push(act(
+                        "Schedule interview",
+                        "video",
+                        stage == "Screening" || stage == "Applied",
+                        ActKind::New { kind: E::Interview, prefill: json!({"candidate_id": id, "ratings": ratings}) },
+                    ));
+                    let open_offer = offer.filter(|o| !matches!(o.status.as_str(), "Declined" | "Withdrawn"));
+                    match open_offer {
+                        Some(o) => a.push(act("Open offer", "send", stage == "Offer", ActKind::Open { kind: E::Offer, id: o.id })),
+                        None => a.push(act(
+                            "Make offer",
+                            "send",
+                            stage == "Interview" || stage == "Offer",
+                            ActKind::New {
+                                kind: E::Offer,
+                                prefill: json!({"candidate_id": id, "job_id": vid(v, "job_id"), "salary": vnum(v, "expected_salary")}),
+                            },
+                        )),
+                    }
+                }
+                a.push(act("E-mail", "mail", false, ActKind::Email { candidate: id }));
+                if stage == "Rejected" {
+                    a.push(run("Reopen", "undo", false, Command::SetStage { kind, id, stage: "Screening".into() }));
+                } else {
+                    if stage == "Offer" || d.accepted_offer(id).is_some() {
+                        a.push(confirm(
+                            "Hire",
+                            "sparkles",
+                            Command::HireCandidate { id },
+                            &format!("{name} will be marked as hired, an employee record will be created (using the accepted offer, if any) and the onboarding checklist is added as tasks."),
+                        ));
+                    }
+                    a.push(act("Disqualify", "x", false, ActKind::Reject { candidate: id, name: name.clone() }));
+                }
+                a.push(act(
+                    "Anonymize",
+                    "shield",
+                    false,
+                    ActKind::Confirm {
+                        cmd: Command::AnonymizeCandidate { id },
+                        title: "Anonymize candidate?".into(),
+                        message: format!("Personal data of {name} (name, contact details, résumé, cover letter, answers, notes and e-mails) is removed for good. Pipeline statistics are kept."),
+                        confirm: "Anonymize".into(),
+                    },
+                ));
+            } else if let Some(e) = vid(v, "employee_id") {
+                a.push(act("Open employee", "arrow-right", true, ActKind::Open { kind: E::Employee, id: e }));
+                a.push(act("E-mail", "mail", false, ActKind::Email { candidate: id }));
+            }
+        }
+        E::Offer => {
+            let cand = vid(v, "candidate_id");
+            match status.as_str() {
+                "Draft" => {
+                    a.push(run("Submit for approval", "send", true, Command::SubmitOffer { id }));
+                    a.push(print());
+                    a.push(confirm("Withdraw", "ban", Command::Cancel { kind, id }, "The offer will be withdrawn."));
+                }
+                "PendingApproval" => {
+                    if approver {
+                        a.push(run("Approve", "check", true, Command::DecideOffer { id, approve: true }));
+                        a.push(run("Return to draft", "undo", false, Command::DecideOffer { id, approve: false }));
+                    }
+                    a.push(print());
+                }
+                "Approved" => {
+                    a.push(act("Print offer letter", "printer", false, ActKind::Print { kind, id }));
+                    a.push(run("Mark as sent", "send", true, Command::SendOffer { id }));
+                    a.push(confirm("Withdraw", "ban", Command::Cancel { kind, id }, "The offer will be withdrawn."));
+                }
+                "Sent" => {
+                    a.push(run("Accepted", "check", true, Command::RespondOffer { id, accept: true }));
+                    a.push(confirm(
+                        "Declined",
+                        "x",
+                        Command::RespondOffer { id, accept: false },
+                        "The candidate declined. They are moved to Rejected with the reason “Offer declined”.",
+                    ));
+                    a.push(act("Print offer letter", "printer", false, ActKind::Print { kind, id }));
+                    a.push(confirm("Withdraw", "ban", Command::Cancel { kind, id }, "The offer will be withdrawn."));
+                }
+                "Accepted" => {
+                    if let Some(c) = cand {
+                        let hired = d.get::<jerp_core::Candidate>(c).map(|c| c.employee_id.is_some()).unwrap_or(false);
+                        if !hired {
+                            a.push(confirm(
+                                "Hire",
+                                "sparkles",
+                                Command::HireCandidate { id: c },
+                                "Creates the employee with this salary and start date and adds the onboarding checklist as tasks.",
+                            ));
+                        }
+                    }
+                    a.push(act("Print offer letter", "printer", false, ActKind::Print { kind, id }));
+                }
+                _ => a.push(print()),
+            }
+            if let Some(c) = cand {
+                a.push(act("Open candidate", "arrow-right", false, ActKind::Open { kind: E::Candidate, id: c }));
+            }
+        }
+        E::Job => {
+            let mut rec = v.clone();
+            match status.as_str() {
+                "Draft" | "Closed" => {
+                    rec["status"] = json!("Published");
+                    a.push(run("Publish", "globe", true, Command::Save { kind, record: rec }));
+                }
+                _ => {
+                    rec["status"] = json!("Closed");
+                    a.push(run("Close job", "lock", false, Command::Save { kind, record: rec }));
+                }
+            }
+            a.push(act("Add candidate", "user-plus", false, ActKind::New { kind: E::Candidate, prefill: json!({"job_id": id}) }));
+        }
+        E::ReturnOrder => match status.as_str() {
+            "Draft" => {
+                a.push(run("Receive goods", "box", true, Command::ReceiveReturn { id }));
+                a.push(confirm("Issue credit note", "receipt", Command::CreditReturn { id }, "Posts a credit note for the returned lines (services only — goods must be received first). Against an invoice the open amount goes down; otherwise the customer is refunded."));
+                a.push(cancel("return"));
+            }
+            "Received" => {
+                a.push(confirm("Issue credit note", "receipt", Command::CreditReturn { id }, "Posts a credit note for the returned lines. Against an invoice the open amount goes down; otherwise the customer is refunded."));
+            }
+            "Credited" => a.push(act("Print credit note", "printer", true, ActKind::Print { kind, id })),
+            _ => {}
+        },
+        E::Contract => {
+            match status.as_str() {
+                "Draft" => {
+                    a.push(run("Activate", "play", true, Command::SetStage { kind, id, stage: "Active".into() }));
+                    a.push(cancel("contract"));
+                }
+                "Active" => {
+                    a.push(confirm(
+                        "Bill all due contracts",
+                        "receipt",
+                        Command::BillContracts { date: String::new() },
+                        "Creates invoices for every active contract with a period that has started, not only this one, and renews or ends contracts that reach their end date.",
+                    ));
+                    a.push(confirm("Renew", "refresh", Command::RenewContract { id }, "The end date moves forward by one term."));
+                    a.push(cancel("contract"));
+                }
+                "Expired" => a.push(confirm("Renew", "refresh", Command::RenewContract { id }, "The contract becomes active again for one more term.")),
+                _ => {}
+            }
+            if let Some(c) = vid(v, "customer_id") {
+                a.push(act("Open account", "building", false, ActKind::Open { kind: E::Customer, id: c }));
+            }
+        }
+        E::Requisition => match status.as_str() {
+            "Draft" | "Rejected" => a.push(run("Submit for approval", "send", true, Command::SubmitRequisition { id })),
+            "Submitted" if approver => {
+                a.push(run("Approve", "check", true, Command::DecideRequisition { id, approve: true }));
+                a.push(run("Reject", "x", false, Command::DecideRequisition { id, approve: false }));
+            }
+            "Approved" => {
+                a.push(run("Create purchase order", "clipboard", true, Command::OrderRequisition { id }));
+                a.push(cancel("request"));
+            }
+            "Ordered" => {
+                if let Some(po) = vid(v, "purchase_order_id") {
+                    a.push(act("Open purchase order", "arrow-right", true, ActKind::Open { kind: E::PurchaseOrder, id: po }));
+                }
+            }
+            _ => {}
+        },
+        E::Inspection if status == "Planned" => {
+            a.push(run("Passed", "check", true, Command::SetStage { kind, id, stage: "Passed".into() }));
+            a.push(run("Failed", "x", false, Command::SetStage { kind, id, stage: "Failed".into() }));
+        }
+        E::MaintenanceOrder => match status.as_str() {
+            "Planned" => {
+                a.push(run("Start", "play", false, Command::SetStage { kind, id, stage: "InProgress".into() }));
+                a.push(confirm("Complete", "check", Command::CompleteMaintenance { id }, "The order is closed, any cost is posted and the equipment's next service date is updated."));
+                a.push(cancel("maintenance order"));
+            }
+            "InProgress" => {
+                a.push(confirm("Complete", "check", Command::CompleteMaintenance { id }, "The order is closed, any cost is posted and the equipment's next service date is updated."));
+                a.push(cancel("maintenance order"));
+            }
+            _ => {}
+        },
+        E::Equipment => {
+            a.push(act("Report a fault", "wrench", true, ActKind::New { kind: E::MaintenanceOrder, prefill: json!({"equipment_id": id, "kind": "Corrective", "priority": "High"}) }));
+            a.push(act("Plan service", "calendar", false, ActKind::New { kind: E::MaintenanceOrder, prefill: json!({"equipment_id": id, "kind": "Preventive", "planned_date": vstr(v, "next_service")}) }));
+        }
+        E::Review => {
+            if let Some(e) = vid(v, "employee_id") {
+                a.push(act("Open employee", "arrow-right", false, ActKind::Open { kind: E::Employee, id: e }));
+            }
+        }
+        E::Customer => {
+            a.push(act("New opportunity", "trending-up", true, ActKind::New { kind: E::Opportunity, prefill: json!({"customer_id": id}) }));
+            a.push(act("New contract", "file-text", false, ActKind::New { kind: E::Contract, prefill: json!({"customer_id": id}) }));
+            a.push(act("New return", "rotate", false, ActKind::New { kind: E::ReturnOrder, prefill: json!({"customer_id": id}) }));
+            a.push(act("New contact", "user", false, ActKind::New { kind: E::Contact, prefill: json!({"customer_id": id}) }));
+            a.push(act("New case", "headset", false, ActKind::New { kind: E::Case, prefill: json!({"customer_id": id}) }));
+            a.push(act("New quote", "cart", false, ActKind::New { kind: E::SalesOrder, prefill: json!({"customer_id": id}) }));
+            a.push(act("New invoice", "receipt", false, ActKind::New { kind: E::Invoice, prefill: json!({"customer_id": id}) }));
+        }
+        E::Vendor => {
+            a.push(act("New purchase order", "clipboard", true, ActKind::New { kind: E::PurchaseOrder, prefill: json!({"vendor_id": id}) }));
+        }
+        E::Product if vstr(v, "kind") != "Service" => {
+            a.push(act(
+                "Adjust stock",
+                "arrows",
+                false,
+                ActKind::New { kind: E::StockMove, prefill: json!({"product_id": id, "unit_cost": vnum(v, "cost_price")}) },
+            ));
+        }
+        E::Bom => {
+            a.push(act("New work order", "factory", true, ActKind::New { kind: E::WorkOrder, prefill: json!({"bom_id": id}) }));
+        }
+        E::Project => {
+            a.push(act("New task", "check-square", true, ActKind::New { kind: E::Task, prefill: json!({"project_id": id}) }));
+            a.push(act("Log time", "clock", false, ActKind::New { kind: E::TimeEntry, prefill: json!({"project_id": id}) }));
+            if vid(v, "customer_id").is_some() && d.unbilled_hours(id) > 0.0 {
+                a.push(confirm("Invoice time", "receipt", Command::InvoiceProject { id }, "Creates a draft invoice with one line per task for all billable hours not invoiced yet."));
+            }
+        }
+        E::Employee => {
+            a.push(act("Request time off", "calendar", false, ActKind::New { kind: E::LeaveRequest, prefill: json!({"employee_id": id}) }));
+            a.push(act("New review", "award", false, ActKind::New { kind: E::Review, prefill: json!({"employee_id": id, "reviewer_id": vid(v, "manager_id")}) }));
+        }
+        E::Payslip => a.push(act("Print payslip", "printer", true, ActKind::Payslip(id))),
+        E::User => {
+            let name = vstr(v, "username");
+            a.push(act("Set password", "key", false, ActKind::Password { user_id: id, name }));
+        }
+        _ => {}
+    }
+    if kind == E::SalesOrder {
+        if let Some(o) = vid(v, "opportunity_id") {
+            a.push(act("Open opportunity", "trending-up", false, ActKind::Open { kind: E::Opportunity, id: o }));
+        }
+    }
+    a
+}
