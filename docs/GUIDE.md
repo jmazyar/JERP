@@ -104,7 +104,7 @@ Click any row to open it in the side panel on the right.
 
 <img src="icons/crm.svg" width="40" align="right"/>
 
-JERP's CRM follows the Salesforce model. A **lead** is someone who might buy but is not yet qualified. When they are qualified, you **convert** the lead into an **account** (the company), a **contact** (the person) and an **opportunity** (the deal). You work the deal through its stages, send a quote, and the deal is won when the customer confirms.
+JERP's CRM follows the classic sales model. A **lead** is someone who might buy but is not yet qualified. When they are qualified, you **convert** the lead into an **account** (the company), a **contact** (the person) and an **opportunity** (the deal). You work the deal through its stages, send a quote, and the deal is won when the customer confirms.
 
 ```text
 Lead ──Convert──▶ Account + Contact + Opportunity ──Create quote──▶ Quote ──Confirm order──▶ Deal won
@@ -468,7 +468,7 @@ Payroll can run only once per month, which prevents double payments.
 
 <img src="screenshots/pipeline.svg" alt="Hiring pipeline" width="100%"/>
 
-JERP includes the main features of an applicant-tracking system such as Workable: job posts with screening questions, a careers page, a drag-and-drop pipeline, interview scorecards, offers with approval, e-mail templates, disqualification reasons, privacy tools, onboarding and recruiting reports. Everything is under **Recruiting** in the sidebar.
+JERP includes the main features of an applicant-tracking system: job posts with screening questions, a careers page, a drag-and-drop pipeline, interview scorecards, offers with approval, e-mail templates, disqualification reasons, privacy tools, onboarding and recruiting reports. Everything is under **Recruiting** in the sidebar.
 
 ### Publish a job
 
@@ -600,6 +600,10 @@ Company name, address, tax number, currency, default VAT rate, payment terms, in
 - **Reset demo company** loads the demo data again.
 - **Start fresh** removes all business records and keeps your users and settings.
 
+**Working as a team (company server).** When your company runs the JERP server (see the README, *Company server*), everyone opens JERP in the browser and works on the same data. The bottom of the sidebar says **Company server**. Colleagues' changes appear on your screen within about 15 seconds, or as soon as you switch back to the JERP window. If you save a record that a colleague changed after you opened it, JERP does not overwrite their work: close the panel, open the record again to see their changes, and make yours.
+
+**Connect the desktop app to the company server.** On **Data & backup**, under **Company server**, enter the address your administrator gave you (for example `http://jerp.company.local:8080`) and click **Connect**. From then on the app opens the team's data, and you sign in with your company account. To go back, click **Use this device's data instead** on the sign-in screen or **This device's data** at the bottom of the sidebar. If the server cannot be reached when the app starts, JERP opens this device's data and tells you.
+
 ### Audit log
 
 Every change, with time, user and description. Use it to answer "who changed this, and when?"
@@ -695,6 +699,10 @@ Every record's side panel ends with a **Comments** box. Write a note for your co
 | "JERP cannot read your company file …" or "… its database … Nothing was changed." | JERP stopped to protect your data. Close it, copy the named file somewhere safe, then remove it or replace it with a backup and start JERP again. |
 | "This backup contains no passwords, so nobody could sign in" | The file was not made with **Export backup** (for example a copy saved by hand). Export a new backup as an administrator. |
 | "Save your changes first" | You edited the form and then clicked a workflow button. Click **Save** (or close the panel to discard), then the button again. |
+| "Someone else changed this record after you opened it" | Company server only: a colleague saved this record while you had it open. Close the panel, open the record again and repeat your change. |
+| "JERP cannot reach http://…" when connecting | Check the address (including the port, for example `:8080`) and that the server is running and reachable from this computer. |
+| "The company server cannot be reached" | Check your network connection, or ask your administrator whether the JERP server is running. |
+| "Your session has ended. Please sign in again." | Company server only: you were inactive for 12 hours, or the server was restarted. Sign in again. |
 | "Hired candidates are kept with their employee record" | Hired candidates cannot be anonymized. Edit the employee instead. |
 | "No rejected candidates older than … months" | Nothing to clean up yet. |
 | "Set an hourly rate on the project first" | Enter the **Hourly rate** on the project, then click **Invoice time**. |

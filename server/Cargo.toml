@@ -1,0 +1,17 @@
+[package]
+name = "jerp-server"
+description = "JERP company server: the web app for a whole team, data in PostgreSQL"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+jerp-core = { path = "../core" }
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "signal", "net", "time"] }
+tokio-postgres = "0.7"
+tower-http = { version = "0.6", features = ["fs"] }
+serde = "1"
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+uuid = { version = "1", features = ["v4"] }

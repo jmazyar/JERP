@@ -1,5 +1,5 @@
 //! Recruiting beyond the basic pipeline (the features of an applicant
-//! tracking system such as Workable):
+//! tracking system):
 //!
 //! * **Screening questions** with automatic knockout on the careers page.
 //! * **Stage history** for every candidate (time in stage, time to hire).

@@ -8,12 +8,16 @@
 //!
 //! Sign-in happens here: the backend checks the password, keeps the session
 //! and sends the interface only the data the user's role may see.
+//!
+//! The app can also work as a client of a JERP company server: then the
+//! window shows the server's web app, which has no access to these commands.
 
 mod sqlite;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use jerp_core::{Database, Envelope, ExecResult, Id, LoginResult, Module, User};
 use tauri::Manager;
@@ -33,6 +37,8 @@ struct Inner {
 struct AppData {
     inner: Mutex<Inner>,
     path: PathBuf,
+    /// The app data folder.
+    dir: PathBuf,
     /// Set when the company data could not be opened safely: nothing runs.
     blocked: Option<String>,
     /// A message for the user about what happened at start-up.
@@ -159,6 +165,86 @@ fn save_file(app: tauri::AppHandle, name: String, content: String) -> Result<Str
     Ok(path.display().to_string())
 }
 
+// ───────────────────────── company server ─────────────────────────
+
+/// Where the address of the company server is kept (absent: use local data).
+fn server_file(dir: &Path) -> PathBuf {
+    dir.join("server.txt")
+}
+
+/// A server address as typed by the user, e.g. `jerp.company.local:8080`.
+fn parse_server(text: &str) -> Result<tauri::Url, String> {
+    let t = text.trim();
+    let bad = || "Enter the server address, for example http://jerp.company.local:8080".to_string();
+    if t.is_empty() {
+        return Err(bad());
+    }
+    let full = if t.contains("://") { t.to_string() } else { format!("http://{t}") };
+    let mut url = tauri::Url::parse(&full).map_err(|_| bad())?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err(bad());
+    }
+    if !url.path().ends_with('/') {
+        let path = format!("{}/", url.path());
+        url.set_path(&path);
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url)
+}
+
+/// True when something answers at the server's address (a quick network check).
+fn reachable(url: &tauri::Url) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else { return false };
+    (host, port)
+        .to_socket_addrs()
+        .map(|addrs| addrs.into_iter().any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok()))
+        .unwrap_or(false)
+}
+
+/// Show the server's web app in this window. It is told where the app's own
+/// pages are, so it can offer a way back to this device's data.
+fn open_server(win: &tauri::WebviewWindow, server: &tauri::Url) -> Result<(), String> {
+    let mut target = server.clone();
+    if let Ok(own) = win.url() {
+        target.query_pairs_mut().append_pair("app", &own.origin().ascii_serialization());
+    }
+    win.navigate(target).map_err(|e| e.to_string())
+}
+
+/// The saved company server address, or an empty text.
+#[tauri::command(async)]
+fn server_address(state: tauri::State<'_, AppData>) -> String {
+    fs::read_to_string(server_file(&state.dir)).map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+/// Use a company server from now on (administrators only) and open it.
+#[tauri::command(async)]
+fn connect_server(window: tauri::WebviewWindow, state: tauri::State<'_, AppData>, address: String) -> Result<(), String> {
+    {
+        let g = state.lock()?;
+        if !user_of(&g.db, g.session).is_some_and(|u| u.role.can(Module::Admin)) {
+            return Err("Only administrators can connect this app to a company server".into());
+        }
+    }
+    let url = parse_server(&address)?;
+    if !reachable(&url) {
+        return Err(format!("JERP cannot reach {url}. Check the address and that the server is running."));
+    }
+    fs::write(server_file(&state.dir), url.as_str()).map_err(|e| format!("Could not save the address: {e}"))?;
+    open_server(&window, &url)
+}
+
+/// Go back to this device's own data.
+#[tauri::command(async)]
+fn disconnect_server(state: tauri::State<'_, AppData>) -> Result<(), String> {
+    match fs::remove_file(server_file(&state.dir)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Could not forget the server: {e}")),
+        _ => Ok(()),
+    }
+}
+
 #[tauri::command]
 fn data_location(state: tauri::State<'_, AppData>) -> String {
     format!("Company database: {}", state.path.display())
@@ -234,12 +320,23 @@ pub fn run() {
             fs::create_dir_all(&dir)?;
             let path = dir.join("jerp.sqlite");
             let legacy = dir.join("jerp-data.json");
-            let (inner, notice, blocked) = match open_store(&path, &legacy) {
+            let (inner, mut notice, blocked) = match open_store(&path, &legacy) {
                 Ok((db, store, notice)) => (Inner { db, store: Some(store), session: None }, notice, None),
                 // Start without data; every command reports the problem.
                 Err(e) => (Inner { db: Database::default(), store: None, session: None }, None, Some(e)),
             };
-            app.manage(AppData { inner: Mutex::new(inner), path, blocked, notice });
+            // A company server is set: open it, or say why this device's data is shown.
+            let saved = fs::read_to_string(server_file(&dir)).ok().filter(|s| !s.trim().is_empty());
+            if let Some(url) = saved.and_then(|s| parse_server(&s).ok()) {
+                let opened = reachable(&url)
+                    && app.get_webview_window("main").is_some_and(|w| open_server(&w, &url).is_ok());
+                if !opened {
+                    notice = Some(format!(
+                        "The company server {url} cannot be reached, so JERP opened this device's own data. It tries the server again next time."
+                    ));
+                }
+            }
+            app.manage(AppData { inner: Mutex::new(inner), path, dir, blocked, notice });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -251,8 +348,66 @@ pub fn run() {
             export_backup,
             startup_notice,
             save_file,
-            data_location
+            data_location,
+            server_address,
+            connect_server,
+            disconnect_server
         ])
         .run(tauri::generate_context!())
         .expect("error while running JERP");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("jerp-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn old_json_file_moves_into_the_database() {
+        let d = temp_dir("migrate");
+        let (db_path, legacy) = (d.join("jerp.sqlite"), d.join("jerp-data.json"));
+        let mut old = Database::demo("2026-12-13");
+        old.settings.company_name = "Moved Ltd".into();
+        fs::write(&legacy, serde_json::to_string(&old).unwrap()).unwrap();
+
+        let (db, store, notice) = open_store(&db_path, &legacy).unwrap();
+        drop(store);
+        assert_eq!(db.settings.company_name, "Moved Ltd");
+        assert!(notice.unwrap().contains("migrated"));
+        assert!(!legacy.exists() && d.join("jerp-data.json.migrated").exists());
+
+        // The next start reads the database.
+        let (db, _, notice) = open_store(&db_path, &legacy).unwrap();
+        assert_eq!(db.settings.company_name, "Moved Ltd");
+        assert!(notice.is_none());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn server_addresses_are_normalized() {
+        assert_eq!(parse_server("jerp.local:8080").unwrap().as_str(), "http://jerp.local:8080/");
+        assert_eq!(parse_server(" https://erp.example.com/jerp?x=1 ").unwrap().as_str(), "https://erp.example.com/jerp/");
+        assert!(parse_server("").is_err());
+        assert!(parse_server("ftp://files.example.com").is_err());
+    }
+
+    #[test]
+    fn damaged_json_file_is_kept_aside() {
+        let d = temp_dir("damaged");
+        let (db_path, legacy) = (d.join("jerp.sqlite"), d.join("jerp-data.json"));
+        fs::write(&legacy, "{ not json").unwrap();
+        let (db, _, notice) = open_store(&db_path, &legacy).unwrap();
+        assert!(!db.customers.is_empty(), "starts with the demo company");
+        assert!(notice.unwrap().contains("could not be read"));
+        assert!(!legacy.exists());
+        let kept = fs::read_dir(&d).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().contains("damaged"));
+        assert!(kept, "the damaged file is still there");
+        let _ = fs::remove_dir_all(&d);
+    }
 }

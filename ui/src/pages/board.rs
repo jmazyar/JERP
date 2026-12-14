@@ -1,5 +1,6 @@
 //! Drag-and-drop boards for opportunities, cases, candidates and tasks.
 
+use jerp_core::money::SumExact;
 use jerp_core::{meta, CaseStatus, Command, EntityKind, Id, OppStage, Stage, TaskStatus};
 use leptos::prelude::*;
 use serde_json::{json, Value};
@@ -166,11 +167,11 @@ pub fn Board(kind: EntityKind) -> impl IntoView {
         cols.iter()
             .enumerate()
             .map(|(ci, stage)| {
-                let stage: &'static str = *stage;
+                let stage: &'static str = stage;
                 let in_col = move || cards.with(|cs| cs.iter().filter(|c| vstr(&c.value, field) == stage).cloned().collect::<Vec<_>>());
                 let count = move || in_col().len();
                 let sum = move || {
-                    let total: f64 = in_col().iter().map(|c| c.amount).sum();
+                    let total: f64 = in_col().iter().map(|c| c.amount).sum_exact();
                     if total > 0.0 { fmt::compact(total, &st.currency()) } else { String::new() }
                 };
                 let prev = if ci > 0 { Some(cols[ci - 1]) } else { None };
@@ -279,7 +280,7 @@ pub fn Board(kind: EntityKind) -> impl IntoView {
             {move || if list_view.get() {
                 view! { <EntityPage kind=kind hide_header=true/> }.into_any()
             } else {
-                view! { <div class="board">{columns.clone()}</div> }.into_any()
+                view! { <div class="board">{columns}</div> }.into_any()
             }}
             <RecordDrawer kind=kind open=open/>
         </div>

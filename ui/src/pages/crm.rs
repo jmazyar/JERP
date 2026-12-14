@@ -1,5 +1,6 @@
 //! CRM pages: the personal activity agenda and the sales forecast.
 
+use jerp_core::money::SumExact;
 use jerp_core::{util::add_days, Activity, ActivityStatus, Command, Database, EntityKind, ForecastRow, Id};
 use leptos::prelude::*;
 use serde_json::json;
@@ -85,7 +86,7 @@ pub fn ActivitiesPage() -> impl IntoView {
                 </div>
                 <div class="list">
                     {move || {
-                        let items = agenda.with(|g| pick(g));
+                        let items = agenda.with(&pick);
                         if items.is_empty() {
                             return view! { <p class="muted small">{empty}</p> }.into_any();
                         }
@@ -279,7 +280,7 @@ pub fn ForecastPage() -> impl IntoView {
     let table = move || {
         let rs = rows.get();
         let c = cur();
-        let sum = |f: fn(&ForecastRow) -> f64| rs.iter().map(f).sum::<f64>();
+        let sum = |f: fn(&ForecastRow) -> f64| rs.iter().map(f).sum_exact();
         let total = (sum(|r| r.closed), sum(|r| r.commit), sum(|r| r.best_case), sum(|r| r.pipeline), sum(|r| r.weighted));
         let body = rs
             .iter()

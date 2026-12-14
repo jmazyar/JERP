@@ -1130,7 +1130,7 @@ impl Seeder {
         self.hiring_extras(emps, &job_ids, &cand_ids);
     }
 
-    /// Workable-style data: screening questions, scorecards, stage history,
+    /// Recruiting data: screening questions, scorecards, stage history,
     /// referrals, reasons, offers, e-mail templates and one completed hire.
     fn hiring_extras(&mut self, emps: &[Id], job_ids: &[Id], cand_ids: &[Id]) {
         use QuestionKind as Q;

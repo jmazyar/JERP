@@ -2,7 +2,7 @@
 
 use crate::db::{Ctx, Database, Outcome};
 use crate::model::*;
-use crate::util::*;
+use crate::money;
 
 impl Database {
     // ───────────────────────── purchasing ─────────────────────────
@@ -50,9 +50,9 @@ impl Database {
                         reference: po.number.clone(),
                         ..Default::default()
                     });
-                    stock_value += sub;
+                    stock_value = money::add(stock_value, sub);
                 }
-                _ => other += sub,
+                _ => other = money::add(other, sub),
             }
         }
         let lines = vec![

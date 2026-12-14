@@ -7,7 +7,8 @@
 #
 #  It builds every platform (via build.yml), creates the git tag v<version>,
 #  publishes a GitHub Release with all installers attached and – optionally –
-#  deploys the web app to GitHub Pages.
+#  deploys the web app to GitHub Pages and publishes the company server image
+#  (ghcr.io/<owner>/jerp-server).
 #
 #  The version is written into the build on the runners only; the repository
 #  is not changed. The tag points at the commit the release was started from.
@@ -33,6 +34,10 @@ on:
         description: "Deploy the web app to GitHub Pages"
         type: boolean
         default: true
+      server_image:
+        description: "Publish the company server Docker image (ghcr.io)"
+        type: boolean
+        default: true
       prerelease:
         description: "Mark as pre-release"
         type: boolean
@@ -46,6 +51,7 @@ permissions:
   contents: write
   pages: write
   id-token: write
+  packages: write
 
 jobs:
   validate:
@@ -119,8 +125,9 @@ jobs:
           | 🐧 Linux | \`.AppImage\` (any distro), \`.deb\` (Debian/Ubuntu), \`.rpm\` (Fedora/openSUSE) |
           | 🤖 Android | \`JERP-android-universal.apk\` |
           | 🌐 Web | \`JERP-web-$V.zip\` (static site) or the hosted GitHub Pages version |
+          | 🏢 Company server | \`docker compose\` with the image \`ghcr.io/${{ github.repository_owner }}/jerp-server:$V\` (see the README) |
 
-          First start: sign in with **admin / admin** (or load the demo company from the login screen) and change the password under **Settings → Users**.
+          First start: sign in with **admin / admin** and change the password under **Users & roles → Set password**.
 
           Checksums are in \`SHA256SUMS.txt\`.
           NOTES
@@ -134,6 +141,41 @@ jobs:
           prerelease: ${{ inputs.prerelease }}
           draft: ${{ inputs.draft }}
           files: release/*
+
+  server:
+    name: Publish company server image
+    needs: [validate, release]
+    if: ${{ inputs.server_image }}
+    runs-on: ubuntu-latest
+    env:
+      V: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set version
+        run: bash .github/scripts/set-version.sh "$V"
+      - name: Image name
+        id: img
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/jerp-server" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/server.Dockerfile
+          push: true
+          # "latest" only for real releases, not pre-releases or drafts.
+          tags: |
+            ${{ steps.img.outputs.name }}:${{ env.V }}
+            ${{ (!inputs.prerelease && !inputs.draft) && format('{0}:latest', steps.img.outputs.name) || '' }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.V }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   pages:
     name: Deploy web app to GitHub Pages

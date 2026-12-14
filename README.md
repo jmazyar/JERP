@@ -4,11 +4,17 @@
 
 # JERP
 
-**All-in-one business software: the main features of SAP and Salesforce, plus HR, payroll and recruiting, in one app.**
+**All-in-one business software: ERP, CRM and HR (with payroll and recruiting) in one app.**
 
 Finance · Sales & CRM · Contracts · Customer service · Purchasing · Inventory · Planning · Manufacturing · Quality · Maintenance · HR · Payroll · Recruiting · Projects
 
 Built with **Rust** and **Tauri 2**. Runs on **Windows, macOS, Linux, the web, Android and iOS**.
+
+[![Latest release](https://img.shields.io/github/v/release/jmazyar/JERP?label=latest%20release&logo=github&sort=semver)](https://github.com/jmazyar/JERP/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/jmazyar/JERP/total?logo=github)](https://github.com/jmazyar/JERP/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+**[⬇️ Download the latest version](https://github.com/jmazyar/JERP/releases/latest)**
 
 <img src="docs/screenshots/dashboard.svg" alt="JERP dashboard" width="100%" />
 
@@ -36,7 +42,7 @@ Built with **Rust** and **Tauri 2**. Runs on **Windows, macOS, Linux, the web, A
 
 ## 💡 What is JERP?
 
-JERP covers the everyday work of a small or mid-sized company in one fast, private app. It does the jobs you would otherwise buy several products for: an ERP suite such as SAP Business One for finance, supply chain and production, a CRM such as Salesforce for leads, deals, forecasts and customer service, an HR suite for people and payroll, and an applicant-tracking system such as Workable for hiring.
+JERP covers the everyday work of a small or mid-sized company in one fast, private app. It does the jobs you would otherwise buy several products for: an ERP for finance, supply chain and production, a CRM for leads, deals, forecasts and customer service, and an HR suite for people, payroll and hiring.
 
 - **Simple.** One consistent screen layout everywhere: a list, a search box, filters, and a side panel to edit records.
 - **Complete.** Besides the everyday modules it covers the work that usually needs extra products: bank reconciliation, budgets, VAT returns, dunning, price lists, returns and credit notes, subscriptions and service contracts, sales quotas, a knowledge base, purchase requests with approval, material planning (MRP), quality inspections, plant maintenance, performance reviews, a shared calendar, a report builder and comments on every record.
@@ -49,41 +55,41 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 
 ## ✨ Features
 
-| | Module | What you can do | Familiar from |
+| | Module | What you can do | Area |
 |---|---|---|---|
-| <img src="docs/icons/finance.svg" width="32"/> | **Finance** | Chart of accounts, journal entries, customer invoices, vendor bills, payments (partial too), VAT, cost centers, fixed assets with monthly depreciation, **payment reminders in three levels (dunning)** | SAP FI/CO |
-| <img src="docs/icons/bank.svg" width="32"/> | **Bank reconciliation** | Import a bank statement (CSV file or pasted lines), automatic matching to payments by amount and reference, manual match, book fees and interest to any account, undo | SAP bank accounting |
-| <img src="docs/icons/reports.svg" width="32"/> | **Reports** | Live P&L, balance sheet, trial balance, receivables/payables aging, sales by customer, **VAT return**, **budget vs actual**, monthly charts, CSV export, print to PDF | SAP reporting |
-| <img src="docs/icons/builder.svg" width="32"/> | **Report builder** | Group any list (deals, invoices, cases, employees …) by any field or month, count or sum any amount, bar chart, table and CSV export | Salesforce reports |
-| <img src="docs/icons/finance.svg" width="32"/> | **Budgets** | Yearly budgets per account and cost center, actual vs budget with percentage used | SAP CO |
-| <img src="docs/icons/crm.svg" width="32"/> | **CRM** | Leads with automatic scoring, duplicate check and one-click conversion; accounts with a 360° view; contacts; opportunity board with stages, probabilities and weighted amounts; sales forecast by month and owner; record ownership with a *Mine* filter | Salesforce Sales Cloud |
-| <img src="docs/icons/activities.svg" width="32"/> | **Activities** | Calls, e-mails, meetings, to-dos and notes on any lead, contact, account, deal or case; an activity timeline on every record; *My activities* agenda (overdue, today, next 7 days) | Salesforce activities |
-| <img src="docs/icons/campaigns.svg" width="32"/> | **Campaigns** | Marketing campaigns with budget and cost, linked leads and deals, won revenue and ROI, lead-source report | Salesforce campaigns |
-| <img src="docs/icons/sales.svg" width="32"/> | **Sales orders** | Quotes (also created from an opportunity) → orders → delivery → invoice, credit terms, customer balances, **customer price lists** with special prices, volume breaks and discounts | SAP SD |
-| <img src="docs/icons/returns.svg" width="32"/> | **Returns & credit notes** | Return orders (RMA) against an invoice, goods back into stock at cost, credit note that reduces the open invoice or refunds the customer | SAP SD returns |
-| <img src="docs/icons/contracts.svg" width="32"/> | **Contracts & subscriptions** | Service, subscription, maintenance and support contracts; monthly, quarterly or yearly billing in advance; automatic renewal; MRR/ARR; contracts ending soon | Salesforce CPQ & Billing, SAP contract billing |
-| <img src="docs/icons/crm.svg" width="32"/> | **Sales quotas** | Quarterly or yearly targets per salesperson and live attainment from won deals | Salesforce forecasting |
-| <img src="docs/icons/service.svg" width="32"/> | **Customer service** | Support cases with priority, origin and status board, service-level due dates, overdue alerts, resolution notes, case history per account, **suggested knowledge articles** | Salesforce Service Cloud |
-| <img src="docs/icons/knowledge.svg" width="32"/> | **Knowledge base** | Help articles with categories, keywords, product link and draft/published/archived status | Salesforce Knowledge |
-| <img src="docs/icons/purchasing.svg" width="32"/> | **Purchasing** | **Purchase requests with approval**, vendors, purchase orders, goods receipt, three-way matching via GR/IR, vendor bills | SAP MM / Ariba |
-| <img src="docs/icons/inventory.svg" width="32"/> | **Inventory** | Products and services, multiple warehouses, stock moves and transfers, reorder levels, preferred vendor and lead time, low-stock alerts, valuation | SAP MM/WM |
-| <img src="docs/icons/planning.svg" width="32"/> | **Material planning (MRP)** | Compares stock, open orders and demand; suggests what to buy (grouped by vendor) and what to make; creates draft purchase orders and work orders in one click | SAP MRP |
-| <img src="docs/icons/manufacturing.svg" width="32"/> | **Manufacturing** | Bills of materials, work orders that consume components and produce finished goods at cost | SAP PP |
-| <img src="docs/icons/quality.svg" width="32"/> | **Quality** | Incoming, in-process and final inspections linked to purchase or work orders, sample size, defects and defect rate, pass/fail | SAP QM |
-| <img src="docs/icons/maintenance.svg" width="32"/> | **Plant maintenance** | Equipment register with service intervals, preventive orders planned automatically, fault reports, maintenance cost posted to the books, history per machine | SAP PM |
-| <img src="docs/icons/hr.svg" width="32"/> | **HR** | Employees, departments, org data, time-off requests and balances, expense claims with approval, **performance reviews** with goals and ratings | SAP HCM / SuccessFactors |
-| <img src="docs/icons/payroll.svg" width="32"/> | **Payroll** | Monthly payroll run, income tax and social contributions, payslips (printable), salary payment and booking | SAP Payroll |
-| <img src="docs/icons/recruiting.svg" width="32"/> | **Recruiting** | Jobs, drag-and-drop hiring pipeline with stage history, **public careers page** with screening (knockout) questions, cover letter and privacy consent, referrals, candidate ratings, one-click hire | Workable |
-| <img src="docs/icons/scorecards.svg" width="32"/> | **Interview scorecards** | Interviews with per-criterion ratings from the job's scorecard and a recommendation (strong yes … strong no), summed up on the candidate | Workable scorecards |
-| <img src="docs/icons/offers.svg" width="32"/> | **Offers** | Offer → approval → sent → accepted / declined, printable offer letter; hiring uses the accepted salary and start date | Workable offers |
-| <img src="docs/icons/email.svg" width="32"/> | **Candidate e-mails** | E-mail templates with placeholders, open in your mail app, logged on the candidate; disqualify with reasons | Workable templates |
-| <img src="docs/icons/privacy.svg" width="32"/> | **Candidate privacy & onboarding** | Consent date, anonymize a candidate, automatic clean-up after a retention period; onboarding checklist created as tasks on hire | Workable GDPR & onboarding |
-| <img src="docs/icons/reports.svg" width="32"/> | **Recruiting reports** | Funnel with time in stage, sources and hire rate, time to hire, offer acceptance, jobs, disqualification reasons | Workable reports |
-| <img src="docs/icons/projects.svg" width="32"/> | **Projects** | Projects with budgets, task board (kanban), timesheets, progress tracking, **billable hours invoiced at the project rate** (each hour only once) | SAP PS |
-| <img src="docs/icons/calendar.svg" width="32"/> | **Calendar** | One month view of meetings, interviews, absences, task and case due dates, maintenance and contract ends, with filters and *Only mine* | Salesforce calendar |
-| <img src="docs/icons/approvals.svg" width="32"/> | **Approvals** | One inbox for time off, expense claims, purchase requests and job offers, approve or reject in one click | SAP Fiori My Inbox |
-| <img src="docs/icons/comments.svg" width="32"/> | **Comments** | A comment feed on every record so colleagues can discuss a deal, invoice or machine where it lives | Salesforce Chatter |
-| <img src="docs/icons/admin.svg" width="32"/> | **Administration** | Users and 10 roles with permissions, company settings (currency, VAT, payment terms), backup/restore, audit log | SAP Basis |
+| <img src="docs/icons/finance.svg" width="32"/> | **Finance** | Chart of accounts, journal entries, customer invoices, vendor bills, payments (partial too), VAT, cost centers, fixed assets with monthly depreciation, **payment reminders in three levels (dunning)** | ERP |
+| <img src="docs/icons/bank.svg" width="32"/> | **Bank reconciliation** | Import a bank statement (CSV file or pasted lines), automatic matching to payments by amount and reference, manual match, book fees and interest to any account, undo | ERP |
+| <img src="docs/icons/reports.svg" width="32"/> | **Reports** | Live P&L, balance sheet, trial balance, receivables/payables aging, sales by customer, **VAT return**, **budget vs actual**, monthly charts, CSV export, print to PDF | ERP |
+| <img src="docs/icons/builder.svg" width="32"/> | **Report builder** | Group any list (deals, invoices, cases, employees …) by any field or month, count or sum any amount, bar chart, table and CSV export | ERP · CRM · HR |
+| <img src="docs/icons/finance.svg" width="32"/> | **Budgets** | Yearly budgets per account and cost center, actual vs budget with percentage used | ERP |
+| <img src="docs/icons/crm.svg" width="32"/> | **CRM** | Leads with automatic scoring, duplicate check and one-click conversion; accounts with a 360° view; contacts; opportunity board with stages, probabilities and weighted amounts; sales forecast by month and owner; record ownership with a *Mine* filter | CRM |
+| <img src="docs/icons/activities.svg" width="32"/> | **Activities** | Calls, e-mails, meetings, to-dos and notes on any lead, contact, account, deal or case; an activity timeline on every record; *My activities* agenda (overdue, today, next 7 days) | CRM |
+| <img src="docs/icons/campaigns.svg" width="32"/> | **Campaigns** | Marketing campaigns with budget and cost, linked leads and deals, won revenue and ROI, lead-source report | CRM |
+| <img src="docs/icons/sales.svg" width="32"/> | **Sales orders** | Quotes (also created from an opportunity) → orders → delivery → invoice, credit terms, customer balances, **customer price lists** with special prices, volume breaks and discounts | ERP |
+| <img src="docs/icons/returns.svg" width="32"/> | **Returns & credit notes** | Return orders (RMA) against an invoice, goods back into stock at cost, credit note that reduces the open invoice or refunds the customer | ERP |
+| <img src="docs/icons/contracts.svg" width="32"/> | **Contracts & subscriptions** | Service, subscription, maintenance and support contracts; monthly, quarterly or yearly billing in advance; automatic renewal; MRR/ARR; contracts ending soon | CRM · ERP |
+| <img src="docs/icons/crm.svg" width="32"/> | **Sales quotas** | Quarterly or yearly targets per salesperson and live attainment from won deals | CRM |
+| <img src="docs/icons/service.svg" width="32"/> | **Customer service** | Support cases with priority, origin and status board, service-level due dates, overdue alerts, resolution notes, case history per account, **suggested knowledge articles** | CRM |
+| <img src="docs/icons/knowledge.svg" width="32"/> | **Knowledge base** | Help articles with categories, keywords, product link and draft/published/archived status | CRM |
+| <img src="docs/icons/purchasing.svg" width="32"/> | **Purchasing** | **Purchase requests with approval**, vendors, purchase orders, goods receipt, three-way matching via GR/IR, vendor bills | ERP |
+| <img src="docs/icons/inventory.svg" width="32"/> | **Inventory** | Products and services, multiple warehouses, stock moves and transfers, reorder levels, preferred vendor and lead time, low-stock alerts, valuation | ERP |
+| <img src="docs/icons/planning.svg" width="32"/> | **Material planning (MRP)** | Compares stock, open orders and demand; suggests what to buy (grouped by vendor) and what to make; creates draft purchase orders and work orders in one click | ERP |
+| <img src="docs/icons/manufacturing.svg" width="32"/> | **Manufacturing** | Bills of materials, work orders that consume components and produce finished goods at cost | ERP |
+| <img src="docs/icons/quality.svg" width="32"/> | **Quality** | Incoming, in-process and final inspections linked to purchase or work orders, sample size, defects and defect rate, pass/fail | ERP |
+| <img src="docs/icons/maintenance.svg" width="32"/> | **Plant maintenance** | Equipment register with service intervals, preventive orders planned automatically, fault reports, maintenance cost posted to the books, history per machine | ERP |
+| <img src="docs/icons/hr.svg" width="32"/> | **HR** | Employees, departments, org data, time-off requests and balances, expense claims with approval, **performance reviews** with goals and ratings | HR |
+| <img src="docs/icons/payroll.svg" width="32"/> | **Payroll** | Monthly payroll run, income tax and social contributions, payslips (printable), salary payment and booking | HR |
+| <img src="docs/icons/recruiting.svg" width="32"/> | **Recruiting** | Jobs, drag-and-drop hiring pipeline with stage history, **public careers page** with screening (knockout) questions, cover letter and privacy consent, referrals, candidate ratings, one-click hire | HR |
+| <img src="docs/icons/scorecards.svg" width="32"/> | **Interview scorecards** | Interviews with per-criterion ratings from the job's scorecard and a recommendation (strong yes … strong no), summed up on the candidate | HR |
+| <img src="docs/icons/offers.svg" width="32"/> | **Offers** | Offer → approval → sent → accepted / declined, printable offer letter; hiring uses the accepted salary and start date | HR |
+| <img src="docs/icons/email.svg" width="32"/> | **Candidate e-mails** | E-mail templates with placeholders, open in your mail app, logged on the candidate; disqualify with reasons | HR |
+| <img src="docs/icons/privacy.svg" width="32"/> | **Candidate privacy & onboarding** | Consent date, anonymize a candidate, automatic clean-up after a retention period; onboarding checklist created as tasks on hire | HR |
+| <img src="docs/icons/reports.svg" width="32"/> | **Recruiting reports** | Funnel with time in stage, sources and hire rate, time to hire, offer acceptance, jobs, disqualification reasons | HR |
+| <img src="docs/icons/projects.svg" width="32"/> | **Projects** | Projects with budgets, task board (kanban), timesheets, progress tracking, **billable hours invoiced at the project rate** (each hour only once) | ERP |
+| <img src="docs/icons/calendar.svg" width="32"/> | **Calendar** | One month view of meetings, interviews, absences, task and case due dates, maintenance and contract ends, with filters and *Only mine* | All |
+| <img src="docs/icons/approvals.svg" width="32"/> | **Approvals** | One inbox for time off, expense claims, purchase requests and job offers, approve or reject in one click | All |
+| <img src="docs/icons/comments.svg" width="32"/> | **Comments** | A comment feed on every record so colleagues can discuss a deal, invoice or machine where it lives | All |
+| <img src="docs/icons/admin.svg" width="32"/> | **Administration** | Users and 10 roles with permissions, company settings (currency, VAT, payment terms), backup/restore, audit log | All |
 
 **Everywhere:** global search (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd> or <kbd>/</kbd>), light and dark theme, sortable and filterable lists, CSV export, printable documents, a mobile-friendly layout, and keyboard-friendly forms (<kbd>Esc</kbd> closes panels).
 
@@ -152,7 +158,36 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 > **macOS:** the builds are not notarized. The first time, right-click the app and choose **Open**.
 > **Android:** allow "Install unknown apps" for your browser or file manager.
 
-### Option B: Run from source
+### Option B: Company server for your team (Docker)
+
+One shared company database for everyone: people sign in from any browser on your network and see each other's changes.
+
+```sh
+cp .env.example .env          # set your own passwords in .env
+docker compose up -d --build  # PostgreSQL + the JERP server
+```
+
+Open **http://localhost:8080** (or `http://<server-name>:8080` from other computers) and sign in as **admin** with the `JERP_ADMIN_PASSWORD` from `.env`.
+
+**Without building:** each release also publishes a ready-made image. Set `JERP_IMAGE=ghcr.io/jmazyar/jerp-server:latest` in `.env`, then run `docker compose pull app && docker compose up -d`.
+
+**From the desktop app:** an administrator opens **Data & backup → Company server**, enters the address and clicks **Connect**. The app then shows the team's data every time it starts. **Use this device's data instead** (on the login screen and at the bottom of the sidebar) switches back. The device's own data is kept.
+
+| Setting in `.env` | Meaning |
+|---|---|
+| `POSTGRES_PASSWORD` | Password of the database (only used between the two containers) |
+| `JERP_ADMIN_PASSWORD` | Password of `admin` on the first start |
+| `JERP_START` | `empty` (only the administrator) or `demo` (the sample company) on the first start |
+| `JERP_PORT` | Port on the server computer (default `8080`) |
+| `JERP_SECURE_COOKIE` | `1` when people reach JERP over HTTPS (behind a reverse proxy) |
+| `JERP_IMAGE` | A released image to use instead of building, e.g. `ghcr.io/jmazyar/jerp-server:1.2.0` |
+
+- **Stop:** `docker compose down` keeps the data. **Update:** `docker compose up -d --build` after pulling the new version.
+- **Back up:** use **Export backup** in the app, or `docker compose exec db pg_dump -U jerp jerp > jerp-backup.sql`.
+- **Remove everything,** including the data: `docker compose down -v --rmi all`.
+- For use over the internet, put the server behind an HTTPS reverse proxy (for example Caddy or nginx) and set `JERP_SECURE_COOKIE=1`.
+
+### Option C: Run from source
 
 See [Build from source](#-build-from-source).
 
@@ -213,6 +248,16 @@ The step-by-step guide with pictures is in **[docs/GUIDE.md](docs/GUIDE.md)**:
 | Android Studio, SDK, NDK, JDK 17 | see Tauri prerequisites | Android |
 | Xcode | macOS only | iOS |
 
+### Build and test without installing anything
+
+Only Docker is needed. The toolbox image has Rust, the WebAssembly target and the Linux libraries for Tauri:
+
+```sh
+docker build -t jerp-dev -f docker/dev.Dockerfile docker
+docker run --rm -v "$PWD":/w -v jerp-cargo:/usr/local/cargo/registry jerp-dev cargo test --workspace --exclude jerp-ui
+docker run --rm -v "$PWD":/w -v jerp-cargo:/usr/local/cargo/registry jerp-dev cargo check -p jerp-ui --target wasm32-unknown-unknown
+```
+
 ### Commands
 
 ```bash
@@ -260,14 +305,15 @@ What it does: runs the core tests, then builds the web app, Windows (`.msi`, `.e
 
 1. Open **Actions → Release → Run workflow**.
 2. Enter a version such as `1.1.0`. Windows installers need plain `X.Y.Z` numbers.
-3. Choose the options: Android, iOS, deploy web, pre-release, draft.
+3. Choose the options: Android, iOS, deploy web, server image, pre-release, draft.
 
 The workflow then:
 
 - writes the version into `Cargo.toml` and `tauri.conf.json` for this build,
 - builds every platform,
 - creates the git tag `v1.1.0` and a **GitHub Release** with all installers and `SHA256SUMS.txt`,
-- deploys the web edition to **GitHub Pages** (optional).
+- deploys the web edition to **GitHub Pages** (optional),
+- publishes the company server image `ghcr.io/<owner>/jerp-server:<version>` (and `latest` for final releases) to the GitHub container registry (optional). A new package starts private: make it public under **Packages → jerp-server → Package settings** if others should pull it without signing in.
 
 From a terminal: `gh workflow run release.yml -f version=1.1.0`
 
@@ -303,12 +349,16 @@ flowchart LR
     end
     S -- "Command" --> T{Running in}
     T -- "Desktop / mobile" --> TA["src-tauri/ · Tauri 2<br/>SQLite database in app data folder"]
+    T -- "Company server" --> SV["server/ · jerp-server (HTTP)<br/>PostgreSQL, shared by the team"]
     T -- "Browser" --> W["Same core compiled to WASM<br/>browser localStorage"]
     TA --> C
+    SV --> C
     W --> C
 ```
 
-- **One engine, every platform.** All business rules live in `core/`, a plain Rust library with no UI and no I/O. The desktop and mobile apps run it natively behind Tauri commands. The web edition compiles the same code to WebAssembly.
+- **One engine, every platform.** All business rules live in `core/`, a plain Rust library with no UI and no I/O. The desktop and mobile apps run it natively behind Tauri commands, the company server behind an HTTP API with the same commands. The web edition compiles the same code to WebAssembly.
+- **Desktop as a server client.** With a company server set, the desktop app shows the server's web app in its window. That page has no access to the app's local commands or files, so it behaves exactly like the browser version.
+- **Company server.** `server/` serves the web app and runs one command at a time against PostgreSQL, using the same record-level storage as SQLite. Sign-in uses an HttpOnly cookie. Every saved change gets a revision number: a form sends the revision it was opened at, and the server refuses to save a record that a colleague changed in the meantime instead of overwriting their work. Open screens pick up colleagues' changes within about 15 seconds. The web app finds the server by itself (`POST api/health`); the same files still run stand-alone on a static host.
 - **Command bus.** The UI never edits data directly. It sends a `Command` (for example `PostInvoice` or `HireCandidate`). The engine checks permissions, validates, applies the change atomically, writes the audit log, and returns the new state.
 - **Connected CRM.** Leads, accounts, contacts, opportunities, activities, cases and campaigns live in the same database as orders and invoices (`core/src/crm.rs`). The sales flow is one chain of linked records:
 
@@ -372,6 +422,12 @@ JERP/
 │   ├── src/sqlite.rs      # the SQLite company database
 │   ├── tauri.conf.json
 │   └── icons/
+├── server/                # jerp-server: company server (web app + HTTP API)
+│   ├── src/main.rs        # sign-in cookies, commands, edit-conflict check
+│   └── src/pg.rs          # the PostgreSQL company database
+├── docker/                # server.Dockerfile (company server), dev.Dockerfile (build toolbox)
+├── docker-compose.yml     # PostgreSQL + JERP server
+├── .env.example           # settings for docker compose
 ├── assets/                # favicon and source app icon
 ├── docs/                  # user guide, screenshots, icons
 ├── .github/workflows/     # build.yml and release.yml (manual triggers)
@@ -391,6 +447,7 @@ JERP/
 | Linux | `~/.local/share/com.jerp.erp/jerp.sqlite` |
 | Android / iOS | the app's private storage |
 | Web | the browser's local storage for the site (cleared if you clear site data) |
+| Company server | the PostgreSQL database in the Docker volume `jerp-db` |
 
 **Data & backup** shows the exact location and has **Export backup** (a JSON file) and **Import backup**. Back up regularly, especially in the web edition.
 
@@ -400,7 +457,9 @@ JERP/
 - Permissions are enforced inside the engine, not only hidden in the UI.
 - **Desktop and mobile:** the backend checks the password, keeps the session and sends the screen only what the role may see. Password hashes never reach the interface; payroll, recruiting, accounting and the audit log are left out for roles without access. You sign in again each time the app starts.
 
-> ⚠️ JERP is a single-user, local application. There is no server, so several people cannot work on the same data at the same time. Roles separate what people see on a shared device, but anyone with access to the computer's user account can open the company database itself; in the **web edition** all data sits in the browser. For confidential payroll data on shared machines, use separate operating-system accounts. Check the tax and payroll rules against your local law before using the numbers for real filings.
+- **Company server:** the same checks happen on the server. Sessions end after 12 hours without use, wrong passwords are slowed down, and requests must be JSON from the same site.
+
+> ⚠️ The desktop, mobile and stand-alone web editions are single-user: for a team working on the same data, use the [company server](#option-b-company-server-for-your-team-docker). In the local editions, anyone with access to the computer's user account can open the company database itself; in the stand-alone **web edition** all data sits in the browser. For confidential payroll data on shared machines, use separate operating-system accounts. Check the tax and payroll rules against your local law before using the numbers for real filings.
 
 ---
 
@@ -418,8 +477,8 @@ Use **Data & backup → Export backup** on the old device and **Import backup** 
 **Can candidates apply online?**
 Yes. Jobs with status *Published* appear on the **Careers page**. Applicants answer the job's screening questions, add a cover letter and agree to the privacy notice. Applications arrive in the hiring pipeline as new candidates; those who fail a knockout question go straight to *Rejected* with the reason *Not qualified*. In the web edition you can host the careers page publicly.
 
-**Does it do what Workable does?**
-The everyday applicant-tracking work, yes: job posts with screening questions, careers page, pipeline with stage history, interview scorecards, offers with approval and a printable letter, e-mail templates, disqualification reasons, referrals, candidate privacy (consent, anonymize, retention clean-up), onboarding tasks and recruiting reports. Not included: posting to external job boards, sending e-mail from the app, interview self-scheduling, video interviews and AI sourcing.
+**What does recruiting cover?**
+The everyday applicant-tracking work: job posts with screening questions, careers page, pipeline with stage history, interview scorecards, offers with approval and a printable letter, e-mail templates, disqualification reasons, referrals, candidate privacy (consent, anonymize, retention clean-up), onboarding tasks and recruiting reports. Not included: posting to external job boards, sending e-mail from the app, interview self-scheduling, video interviews and AI sourcing.
 
 **How do I turn a lead into a customer?**
 Open the lead and click **Convert**. JERP creates (or reuses) the account, adds the person as a contact and opens an opportunity with the lead's estimated value. The lead's activities move along with it.

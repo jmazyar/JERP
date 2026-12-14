@@ -139,7 +139,7 @@ fn collect(d: &Database, from: &str, to: &str, layers: &[Layer], me: Option<Id>,
             let start = if l.start_date.as_str() < from { from.to_string() } else { l.start_date.clone() };
             let end = if l.end_date.as_str() > to { to.to_string() } else { l.end_date.clone() };
             let n = days_between(&start, &end);
-            if start.is_empty() || n < 0 || n > 62 {
+            if start.is_empty() || !(0..=62).contains(&n) {
                 continue;
             }
             for k in 0..=n {

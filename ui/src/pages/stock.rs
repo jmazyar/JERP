@@ -1,5 +1,6 @@
 //! Stock levels by warehouse, reorder alerts and valuation.
 
+use jerp_core::money::SumExact;
 use jerp_core::EntityKind;
 use leptos::prelude::*;
 use serde_json::{json, Value};
@@ -67,7 +68,7 @@ pub fn StockPage() -> impl IntoView {
                 {move || {
                     let l = levels.get();
                     let c = st.currency();
-                    let value: f64 = l.iter().map(|r| r.value).sum();
+                    let value: f64 = l.iter().map(|r| r.value).sum_exact();
                     let low = l.iter().filter(|r| r.low()).count();
                     let out = l.iter().filter(|r| r.total <= 0.0).count();
                     view! {

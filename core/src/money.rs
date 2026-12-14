@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn sums_do_not_drift() {
-        let tenth = vec![0.1; 10];
+        let tenth = [0.1; 10];
         assert_eq!(sum(tenth.iter().copied()), 1.0);
         assert_eq!(vec![0.1, 0.2].into_iter().sum_exact(), 0.3);
         assert!(same(0.1 + 0.2, 0.3));

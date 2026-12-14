@@ -1,5 +1,6 @@
 //! Financial statements and analyses.
 
+use jerp_core::money::SumExact;
 use jerp_core::util::{add_days, add_months, month_start, year_start};
 use jerp_core::Statement;
 use leptos::prelude::*;
@@ -129,7 +130,7 @@ pub fn Reports() -> impl IntoView {
             Tab::Bs => statement_view(st.db.with(|d| d.balance_sheet(&t)), cur).into_any(),
             Tab::Tb => {
                 let rows = st.db.with(|d| d.trial_balance(Some(&f), Some(&t)));
-                let (dr, cr) = (rows.iter().map(|r| r.debit).sum::<f64>(), rows.iter().map(|r| r.credit).sum::<f64>());
+                let (dr, cr) = (rows.iter().map(|r| r.debit).sum_exact(), rows.iter().map(|r| r.credit).sum_exact());
                 let body = rows
                     .into_iter()
                     .map(|r| {
@@ -162,7 +163,7 @@ pub fn Reports() -> impl IntoView {
             Tab::Ar | Tab::Ap => {
                 let receivable = tab.get() == Tab::Ar;
                 let rows = st.db.with(|d| d.aging(receivable, &today2));
-                let tot = |f: fn(&jerp_core::AgingRow) -> f64| rows.iter().map(f).sum::<f64>();
+                let tot = |f: fn(&jerp_core::AgingRow) -> f64| rows.iter().map(f).sum_exact();
                 let totals = [tot(|r| r.current), tot(|r| r.d30), tot(|r| r.d60), tot(|r| r.d90), tot(|r| r.older), tot(|r| r.total)];
                 let body = rows
                     .iter()
@@ -201,7 +202,7 @@ pub fn Reports() -> impl IntoView {
             Tab::Sales => {
                 let rows = st.db.with(|d| d.sales_by_customer(&f, &t));
                 let max = rows.iter().map(|r| r.1).fold(1.0_f64, f64::max);
-                let total: f64 = rows.iter().map(|r| r.1).sum();
+                let total: f64 = rows.iter().map(|r| r.1).sum_exact();
                 let body = rows
                     .into_iter()
                     .map(|(name, v)| {

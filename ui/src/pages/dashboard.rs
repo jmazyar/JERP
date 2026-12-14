@@ -1,3 +1,4 @@
+use jerp_core::money::SumExact;
 use jerp_core::{EntityKind, InterviewStatus, Module};
 use leptos::prelude::*;
 use serde_json::json;
@@ -237,7 +238,7 @@ fn AttentionCard() -> impl IntoView {
             let unmatched: Vec<&jerp_core::BankTransaction> =
                 d.bank_transactions.iter().filter(|b| b.status == jerp_core::BankStatus::Unmatched).collect();
             if let Some(first) = unmatched.first() {
-                let total: f64 = unmatched.iter().map(|b| b.amount).sum();
+                let total: f64 = unmatched.iter().map(|b| b.amount).sum_exact();
                 v.push(("landmark".into(), format!("{} bank line(s) to reconcile", unmatched.len()), fmt::money(total, c), EntityKind::BankTransaction, first.id));
             }
             let soon = jerp_core::util::add_days(&today, 30);

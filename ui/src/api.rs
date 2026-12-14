@@ -2,37 +2,148 @@
 //!
 //! * Inside Tauri (desktop / mobile) every call goes to the Rust backend via
 //!   `invoke`, which keeps the company file on disk.
+//! * Served by the JERP company server, the same calls go over HTTP to the
+//!   server, which keeps the team's data in PostgreSQL.
 //! * In a plain browser (web build) the very same `jerp-core` engine runs
 //!   inside WebAssembly and persists to `localStorage`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use jerp_core::{Command, Database, Envelope, ExecResult, LoginResult, User};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 #[wasm_bindgen(inline_js = r#"
+// Opened by the desktop app as a company-server client (?app=<the app's own
+// pages>), or sent back from there to this device's data (?disconnect=1).
+(function () {
+  try {
+    const p = new URLSearchParams(location.search);
+    const app = p.get('app');
+    if (app) sessionStorage.setItem('jerp.desktop', app);
+    if (p.get('disconnect') === '1') window.__jerp_disconnect = true;
+    if (app || p.has('disconnect')) {
+      p.delete('app');
+      p.delete('disconnect');
+      const q = p.toString();
+      history.replaceState(null, '', location.pathname + (q ? '?' + q : '') + location.hash);
+    }
+  } catch (e) {}
+})();
 export function jerp_is_tauri() {
-  return typeof window !== 'undefined' && !!(window.__TAURI__ && window.__TAURI__.core);
+  if (typeof window === 'undefined' || !(window.__TAURI__ && window.__TAURI__.core)) return false;
+  // A server page shown inside the desktop app has no access to the app's commands.
+  try { return !sessionStorage.getItem('jerp.desktop'); } catch (e) { return true; }
+}
+export function jerp_desktop_home() {
+  try { return sessionStorage.getItem('jerp.desktop') || ''; } catch (e) { return ''; }
+}
+export function jerp_take_disconnect() {
+  const d = !!window.__jerp_disconnect;
+  window.__jerp_disconnect = false;
+  return d;
+}
+export function jerp_go(url) {
+  window.location.href = url;
 }
 export async function jerp_invoke(cmd, args) {
   return await window.__TAURI__.core.invoke(cmd, args);
 }
+export async function jerp_fetch(cmd, body) {
+  let r;
+  try {
+    r = await fetch('api/' + cmd, { method: 'POST', headers: { 'content-type': 'application/json' }, body, credentials: 'same-origin' });
+  } catch (e) {
+    throw 'The company server cannot be reached. Check your connection and try again.';
+  }
+  const rev = r.headers.get('x-jerp-rev');
+  if (rev) window.__jerp_rev = rev;
+  const text = await r.text();
+  if (!r.ok) throw text || ('Server error ' + r.status);
+  return text;
+}
+export function jerp_rev() {
+  return window.__jerp_rev || '';
+}
+export async function jerp_probe() {
+  if (typeof location === 'undefined' || !location.protocol.startsWith('http')) return false;
+  try {
+    const r = await fetch('api/health', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    return r.ok && (await r.text()) === 'jerp';
+  } catch (e) {
+    return false;
+  }
+}
 "#)]
 extern "C" {
     fn jerp_is_tauri() -> bool;
+    fn jerp_desktop_home() -> String;
+    fn jerp_take_disconnect() -> bool;
+    fn jerp_go(url: &str);
     #[wasm_bindgen(catch)]
     async fn jerp_invoke(cmd: &str, args: JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn jerp_fetch(cmd: &str, body: &str) -> Result<JsValue, JsValue>;
+    fn jerp_rev() -> String;
+    async fn jerp_probe() -> JsValue;
 }
 
 const DB_KEY: &str = "jerp.db.v1";
 
 thread_local! {
     static LOCAL: RefCell<Option<Database>> = const { RefCell::new(None) };
+    /// Talking to the company server (found when the data is first loaded).
+    static SERVER: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn is_tauri() -> bool {
     jerp_is_tauri()
+}
+
+/// Served by the JERP company server (known after [`load`]).
+pub fn is_server() -> bool {
+    SERVER.with(|s| s.get())
+}
+
+/// Shown inside the desktop app as a company-server client: the address of
+/// the app's own pages, to go back to this device's data.
+pub fn desktop_home() -> Option<String> {
+    Some(jerp_desktop_home()).filter(|s| !s.is_empty())
+}
+
+/// Leave the company server and show this device's own data again.
+pub fn use_device_data() {
+    if let Some(home) = desktop_home() {
+        jerp_go(&format!("{}/?disconnect=1", home.trim_end_matches('/')));
+    }
+}
+
+/// Desktop: the saved company server address ("" for none).
+pub async fn server_address() -> String {
+    if !is_tauri() {
+        return String::new();
+    }
+    invoke("server_address", &[]).await.unwrap_or_default()
+}
+
+/// Desktop: use a company server from now on; the window then shows it.
+pub async fn connect_server(address: &str) -> Result<(), String> {
+    invoke("connect_server", &[("address", address.to_string())]).await.map(|_| ())
+}
+
+/// The data lives in a backend (desktop app or company server), not in this browser.
+fn remote() -> bool {
+    is_tauri() || is_server()
+}
+
+/// The server's revision of the data this screen shows (0 without a server).
+pub fn rev() -> u64 {
+    jerp_rev().parse().unwrap_or(0)
+}
+
+/// Ask the server for its current revision (to notice colleagues' changes).
+pub async fn server_rev() -> Option<u64> {
+    call("rev", &[]).await.ok()?.parse().ok()
 }
 
 /// Local time as `YYYY-MM-DDTHH:MM:SS`.
@@ -63,6 +174,17 @@ async fn invoke(cmd: &str, pairs: &[(&str, String)]) -> Result<String, String> {
         js_sys::Reflect::set(&args, &JsValue::from_str(k), &JsValue::from_str(v)).map_err(js_err)?;
     }
     let out = jerp_invoke(cmd, args.into()).await.map_err(js_err)?;
+    Ok(out.as_string().unwrap_or_default())
+}
+
+/// A backend command: Tauri `invoke` on desktop, `POST api/<cmd>` on the server.
+async fn call(cmd: &str, pairs: &[(&str, String)]) -> Result<String, String> {
+    if is_tauri() {
+        return invoke(cmd, pairs).await;
+    }
+    let body: serde_json::Map<String, serde_json::Value> =
+        pairs.iter().map(|(k, v)| (k.to_string(), serde_json::Value::String(v.clone()))).collect();
+    let out = jerp_fetch(cmd, &serde_json::Value::Object(body).to_string()).await.map_err(js_err)?;
     Ok(out.as_string().unwrap_or_default())
 }
 
@@ -99,8 +221,15 @@ fn persist_local(db: &Database) -> Result<(), String> {
 
 /// Load the company file (creating the demo company on first start).
 pub async fn load() -> Result<Database, String> {
-    if is_tauri() {
-        let json = invoke("load", &[]).await?;
+    if is_tauri() && jerp_take_disconnect() {
+        // Came back from the company server: stay on this device's data.
+        invoke("disconnect_server", &[]).await?;
+    }
+    if !is_tauri() && !is_server() && jerp_probe().await.is_truthy() {
+        SERVER.with(|s| s.set(true));
+    }
+    if remote() {
+        let json = call("load", &[]).await?;
         return serde_json::from_str(&json).map_err(|e| format!("Corrupt data: {e}"));
     }
     let stored = store_get(DB_KEY);
@@ -128,8 +257,8 @@ const SESSION_KEY: &str = "jerp.session";
 /// Sign in. Desktop: the backend checks the password and returns only the data
 /// this user may see. Browser: checked against the local data.
 pub async fn login(username: &str, password: &str) -> Result<(User, Database), String> {
-    if is_tauri() {
-        let json = invoke("login", &[("username", username.to_string()), ("password", password.to_string())]).await?;
+    if remote() {
+        let json = call("login", &[("username", username.to_string()), ("password", password.to_string())]).await?;
         let r: LoginResult = serde_json::from_str(&json).map_err(|e| format!("Bad response: {e}"))?;
         return Ok((r.user, r.db));
     }
@@ -144,8 +273,8 @@ pub async fn login(username: &str, password: &str) -> Result<(User, Database), S
 
 /// Sign out. Desktop: returns the signed-out data (careers page only).
 pub async fn logout() -> Option<Database> {
-    if is_tauri() {
-        let json = invoke("logout", &[]).await.ok()?;
+    if remote() {
+        let json = call("logout", &[]).await.ok()?;
         return serde_json::from_str(&json).ok();
     }
     store_remove(SESSION_KEY);
@@ -154,8 +283,8 @@ pub async fn logout() -> Option<Database> {
 
 /// The user of the current session, if any.
 pub async fn session(db: &Database) -> Option<User> {
-    if is_tauri() {
-        let json = invoke("session", &[]).await.ok()?;
+    if remote() {
+        let json = call("session", &[]).await.ok()?;
         return serde_json::from_str::<Option<User>>(&json).ok().flatten();
     }
     let name = store_get(SESSION_KEY)?;
@@ -165,27 +294,34 @@ pub async fn session(db: &Database) -> Option<User> {
 /// The complete data as backup JSON. Desktop: from the backend (the screen
 /// only holds what the role may see, without passwords). Browser: local data.
 pub async fn export_backup(db: &Database) -> Result<String, String> {
-    if is_tauri() {
-        return invoke("export_backup", &[]).await;
+    if remote() {
+        return call("export_backup", &[]).await;
     }
     serde_json::to_string_pretty(db).map_err(|e| e.to_string())
 }
 
 /// A message from start-up (desktop), e.g. that a damaged file was set aside.
 pub async fn startup_notice() -> Option<String> {
-    if !is_tauri() {
+    if !remote() {
         return None;
     }
-    invoke("startup_notice", &[]).await.ok().filter(|s| !s.is_empty())
+    call("startup_notice", &[]).await.ok().filter(|s| !s.is_empty())
 }
 
 /// Run a command as `user`; returns the outcome and the new state.
-/// (Desktop: the backend uses its own session and ignores `user`.)
-pub async fn exec(user: String, cmd: Command) -> Result<ExecResult, String> {
+/// (Desktop and server: the backend uses its own session and ignores `user`.)
+///
+/// `base` is the revision the screen was opened at: the server refuses to
+/// save a record that someone else changed since.
+pub async fn exec(user: String, cmd: Command, base: Option<u64>) -> Result<ExecResult, String> {
     let env = Envelope { user, now: now(), cmd };
-    if is_tauri() {
+    if remote() {
         let req = serde_json::to_string(&env).map_err(|e| e.to_string())?;
-        let json = invoke("execute", &[("req", req)]).await?;
+        let mut args = vec![("req", req)];
+        if let Some(b) = base.filter(|_| is_server()) {
+            args.push(("rev", b.to_string()));
+        }
+        let json = call("execute", &args).await?;
         return serde_json::from_str(&json).map_err(|e| format!("Bad response: {e}"));
     }
     LOCAL.with(|l| {
@@ -214,8 +350,8 @@ pub async fn save_file(name: &str, content: &str, mime: &str) -> Result<String, 
 
 /// Where the data lives, for the Data & backup page.
 pub async fn data_location() -> String {
-    if is_tauri() {
-        invoke("data_location", &[]).await.unwrap_or_else(|e| e)
+    if remote() {
+        call("data_location", &[]).await.unwrap_or_else(|e| e)
     } else {
         "This browser's local storage (private to this device and browser profile)".into()
     }

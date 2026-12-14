@@ -1,0 +1,47 @@
+# JERP company server: one shared company database for your whole team.
+#
+#   cp .env.example .env      # then set your own passwords in .env
+#   docker compose up -d --build
+#   open http://localhost:8080
+#
+# Stop:            docker compose down          (data is kept)
+# Remove all:      docker compose down -v --rmi all   (deletes the data!)
+# Backup:          docker compose exec db pg_dump -U jerp jerp > jerp-backup.sql
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: jerp
+      POSTGRES_USER: jerp
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - jerp-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jerp -d jerp"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build:
+      context: .
+      dockerfile: docker/server.Dockerfile
+    # Set JERP_IMAGE (e.g. ghcr.io/<owner>/jerp-server:latest) to use a released
+    # image instead of building: docker compose pull app && docker compose up -d
+    image: ${JERP_IMAGE:-jerp-server}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://jerp:${POSTGRES_PASSWORD}@db:5432/jerp
+      JERP_START: ${JERP_START:-empty}
+      JERP_ADMIN_PASSWORD: ${JERP_ADMIN_PASSWORD:-}
+      JERP_SECURE_COOKIE: ${JERP_SECURE_COOKIE:-0}
+    ports:
+      - "${JERP_PORT:-8080}:8080"
+
+volumes:
+  jerp-db:

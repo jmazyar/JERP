@@ -2,7 +2,6 @@
 
 use crate::db::{Ctx, Database, Outcome};
 use crate::model::*;
-use crate::util::*;
 
 impl Database {
     // ───────────────────────── sales ─────────────────────────

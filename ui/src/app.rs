@@ -63,6 +63,12 @@ pub fn App() -> impl IntoView {
     window().set_onhashchange(Some(on_hash.as_ref().unchecked_ref()));
     on_hash.forget();
 
+    // Company server: show colleagues' changes (every 15 s and when the window gets focus).
+    let refresh = Closure::<dyn Fn()>::new(move || st.refresh_from_server());
+    let _ = window().set_interval_with_callback_and_timeout_and_arguments_0(refresh.as_ref().unchecked_ref(), 15_000);
+    let _ = window().add_event_listener_with_callback("focus", refresh.as_ref().unchecked_ref());
+    refresh.forget();
+
     // Keyboard shortcuts: Esc closes, Ctrl/Cmd+K or "/" focuses search.
     let on_key = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
         let key = e.key();
@@ -131,7 +137,7 @@ fn typing() -> bool {
 #[component]
 fn Login() -> impl IntoView {
     let st = use_app();
-    let username = RwSignal::new(String::from("admin"));
+    let username = RwSignal::new(if api::is_server() { String::new() } else { String::from("admin") });
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
     let submit = move |ev: leptos::ev::SubmitEvent| {
@@ -185,21 +191,29 @@ fn Login() -> impl IntoView {
                     </div>
                     {move || error.get().map(|e| view! { <div class="form-error"><Icon name="alert"/>{e}</div> })}
                     <button type="submit" class="btn primary block">"Sign in"</button>
-                    <div class="demo-users">
-                        <span class="muted small">"Demo accounts — click to fill in:"</span>
-                        <div class="chips">
-                            {demo.into_iter().map(|(u, p, role)| view! {
-                                <button type="button" class="chip" on:click=move |_| { username.set(u.into()); password.set(p.into()); }>
-                                    <strong>{u}</strong>" · "{role}
-                                </button>
-                            }).collect_view()}
+                    // A company server holds real accounts: no demo shortcuts there.
+                    {(!api::is_server()).then(|| view! {
+                        <div class="demo-users">
+                            <span class="muted small">"Demo accounts — click to fill in:"</span>
+                            <div class="chips">
+                                {demo.into_iter().map(|(u, p, role)| view! {
+                                    <button type="button" class="chip" on:click=move |_| { username.set(u.into()); password.set(p.into()); }>
+                                        <strong>{u}</strong>" · "{role}
+                                    </button>
+                                }).collect_view()}
+                            </div>
                         </div>
-                    </div>
+                    })}
                     <button type="button" class="link-btn center" on:click=move |_| st.show_careers.set(true)>
                         <Icon name="globe"/>" View our careers page"
                     </button>
                 </form>
-                <p class="muted small center">{if api::is_tauri() { "Data is stored on this device." } else { "Web edition · data is stored in this browser." }}</p>
+                {api::desktop_home().map(|_| view! {
+                    <button type="button" class="link-btn center" on:click=move |_| api::use_device_data()>
+                        <Icon name="undo"/>" Use this device's data instead"
+                    </button>
+                })}
+                <p class="muted small center">{if api::is_tauri() { "Data is stored on this device." } else if api::is_server() { "Company server · your team shares the same data." } else { "Web edition · data is stored in this browser." }}</p>
             </div>
         </div>
     }
@@ -391,7 +405,12 @@ fn Sidebar() -> impl IntoView {
                 }}
             </nav>
             <div class="sidebar-foot">
-                <span class="muted small">{if api::is_tauri() { "Desktop edition" } else { "Web edition" }} " · v" {env!("CARGO_PKG_VERSION")}</span>
+                {api::desktop_home().map(|_| view! {
+                    <button type="button" class="link-btn" on:click=move |_| api::use_device_data()>
+                        <Icon name="undo"/>" This device's data"
+                    </button>
+                })}
+                <span class="muted small">{if api::is_tauri() { "Desktop edition" } else if api::is_server() { "Company server" } else { "Web edition" }} " · v" {env!("CARGO_PKG_VERSION")}</span>
             </div>
         </aside>
     }

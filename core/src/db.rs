@@ -541,7 +541,7 @@ impl Database {
     pub fn options(&self, kind: EntityKind) -> Vec<(Id, String)> {
         let mut v: Vec<(Id, String)> =
             with_type!(kind, T => T::coll(self).iter().map(|r| (r.id(), r.title())).collect());
-        v.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        v.sort_by_key(|a| a.1.to_lowercase());
         v
     }
 

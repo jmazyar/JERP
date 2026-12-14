@@ -122,3 +122,63 @@ fn apply(conn: &mut Connection, ch: &Changes) -> Result<(), rusqlite::Error> {
     }
     tx.commit()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jerp_core::{Command, EntityKind, Envelope};
+
+    /// A fresh database file in the temp folder, removed afterwards.
+    struct TempDb(std::path::PathBuf);
+    impl TempDb {
+        fn new(name: &str) -> TempDb {
+            let p = std::env::temp_dir().join(format!("jerp-test-{name}-{}.sqlite", std::process::id()));
+            let t = TempDb(p);
+            t.clean();
+            t
+        }
+        fn clean(&self) {
+            for ext in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{ext}", self.0.display()));
+            }
+        }
+    }
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            self.clean();
+        }
+    }
+
+    fn rows(db: &Database) -> Vec<(jerp_core::EntityKind, Id, String)> {
+        db.record_rows().unwrap()
+    }
+
+    #[test]
+    fn saves_reopens_and_keeps_changes() {
+        let f = TempDb::new("roundtrip");
+        let mut db = Database::demo("2026-12-13");
+        {
+            let mut store = Store::open(&f.0).unwrap();
+            assert!(store.is_empty().unwrap());
+            store.write(&db).unwrap();
+            let lead = db.leads.first().unwrap().id;
+            db.execute(Envelope {
+                user: "admin".into(),
+                now: "2026-12-13T10:00:00".into(),
+                cmd: Command::Delete { kind: EntityKind::Lead, id: lead },
+            })
+            .unwrap();
+            store.write(&db).unwrap();
+        }
+        let mut store = Store::open(&f.0).unwrap();
+        assert!(!store.is_empty().unwrap());
+        let back = store.load().unwrap();
+        assert_eq!(rows(&back), rows(&db));
+        assert_eq!(back.audit_log.len(), db.audit_log.len());
+        assert!(!back.audit_log.is_empty());
+        assert_eq!(back.next_ids, db.next_ids);
+        // Loading writes nothing new.
+        let (ch, _) = store.snapshot.diff(&back).unwrap();
+        assert!(ch.is_empty());
+    }
+}

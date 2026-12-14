@@ -296,7 +296,7 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, role: Role) -> Vec<
             } else if vid(v, "employee_id").is_none() {
                 let name = format!("{} {}", vstr(v, "first_name"), vstr(v, "last_name")).trim().to_string();
                 let stage = vstr(v, "stage");
-                let offer = d.offers.iter().filter(|o| o.candidate_id == Some(id)).last();
+                let offer = d.offers.iter().rfind(|o| o.candidate_id == Some(id));
                 if stage != "Rejected" {
                     let ratings = serde_json::to_value(d.scorecard_template(id)).unwrap_or(json!([]));
                     a.push(act(

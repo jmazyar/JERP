@@ -1,5 +1,6 @@
 //! Report builder: group any list by a field and count or sum it.
 
+use jerp_core::money::SumExact;
 use jerp_core::{meta, schema, EntityKind, Field, FieldKind};
 use leptos::prelude::*;
 
@@ -179,7 +180,7 @@ pub fn ReportBuilder() -> impl IntoView {
             fields.with(|fs| fs.iter().any(|f| f.key == gk && f.kind == FieldKind::Date))
         };
         let total_n: usize = g.iter().map(|x| x.count).sum();
-        let total_s: f64 = g.iter().map(|x| x.sum).sum();
+        let total_s: f64 = g.iter().map(|x| x.sum).sum_exact();
         let max = g.iter().map(|x| if by_sum { x.sum.abs() } else { x.count as f64 }).fold(0.0_f64, f64::max).max(1e-9);
         let bars = g
             .iter()

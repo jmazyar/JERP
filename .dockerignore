@@ -1,0 +1,9 @@
+target
+dist
+.git
+.github
+docs
+src-tauri/gen
+**/*.sqlite
+**/jerp-data.json*
+.env

@@ -16,7 +16,7 @@ pub fn SettingsPage() -> impl IntoView {
     let s = RwSignal::new(st.db.with_untracked(|d| d.settings.clone()));
 
     let text = move |label: &'static str, get: fn(&Settings) -> String, put: fn(&mut Settings, String)| {
-        let initial = s.with_untracked(|x| get(x));
+        let initial = s.with_untracked(&get);
         view! {
             <div class="field">
                 <span class="label">{label}</span>
@@ -25,7 +25,7 @@ pub fn SettingsPage() -> impl IntoView {
         }
     };
     let number = move |label: &'static str, get: fn(&Settings) -> f64, put: fn(&mut Settings, f64)| {
-        let initial = fmt::num(s.with_untracked(|x| get(x))).replace(',', "");
+        let initial = fmt::num(s.with_untracked(&get)).replace(',', "");
         view! {
             <div class="field">
                 <span class="label">{label}</span>
@@ -101,9 +101,23 @@ pub fn SettingsPage() -> impl IntoView {
 pub fn DataPage() -> impl IntoView {
     let st = use_app();
     let location = RwSignal::new(String::from("…"));
+    let server = RwSignal::new(String::new());
     leptos::task::spawn_local(async move {
         location.set(api::data_location().await);
+        server.set(api::server_address().await);
     });
+    let connecting = RwSignal::new(false);
+    let connect = move |_| {
+        let address = server.get_untracked();
+        connecting.set(true);
+        leptos::task::spawn_local(async move {
+            // On success the window switches to the server.
+            if let Err(e) = api::connect_server(&address).await {
+                st.toast(false, e);
+            }
+            connecting.set(false);
+        });
+    };
 
     let export = move |_| {
         let name = format!("jerp-backup-{}.json", api::today());
@@ -202,6 +216,21 @@ pub fn DataPage() -> impl IntoView {
                     </label>
                 </div>
             </div>
+            {api::is_tauri().then(|| view! {
+                <div class="card">
+                    <div class="card-head"><h3>"Company server"</h3></div>
+                    <div class="pad">
+                        <p class="muted">"Work on your team's shared data instead of this device's: enter the address of your JERP company server. Your own data stays on this device and you can come back to it at any time."</p>
+                        <div class="inline-form">
+                            <input type="url" placeholder="http://jerp.company.local:8080" prop:value=move || server.get()
+                                on:input=move |ev| server.set(event_target_value(&ev))/>
+                            <button class="btn primary" disabled=move || connecting.get() on:click=connect>
+                                <Icon name="globe"/>" Connect"
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            })}
             <div class="card danger-zone">
                 <div class="card-head"><h3>"Danger zone"</h3></div>
                 <div class="action-tiles">

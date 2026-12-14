@@ -1,5 +1,6 @@
 //! Monthly payroll runs and payslips.
 
+use jerp_core::money::SumExact;
 use jerp_core::{Command, EntityKind};
 use leptos::prelude::*;
 
@@ -82,9 +83,9 @@ pub fn Payroll() -> impl IntoView {
                 {move || {
                     let s = slips();
                     let c = st.currency();
-                    let gross: f64 = s.iter().map(|x| x.2).sum();
-                    let tax: f64 = s.iter().map(|x| x.3 + x.4).sum();
-                    let net: f64 = s.iter().map(|x| x.5).sum();
+                    let gross: f64 = s.iter().map(|x| x.2).sum_exact();
+                    let tax: f64 = s.iter().map(|x| x.3 + x.4).sum_exact();
+                    let net: f64 = s.iter().map(|x| x.5).sum_exact();
                     view! {
                         <Kpi label="Employees paid" value=s.len().to_string() icon="users" tone="blue" sub=fmt::period(&period.get())/>
                         <Kpi label="Gross pay" value=fmt::money(gross, &c) icon="banknote" tone="violet"/>

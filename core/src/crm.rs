@@ -1,6 +1,6 @@
 //! CRM and customer service: workflows, analytics and data-file migration.
 //!
-//! The flow follows Salesforce's model and continues into the ERP:
+//! The flow follows the classic CRM model and continues into the ERP:
 //!
 //! ```text
 //! Campaign → Lead ──convert──▶ Account (customer) + Contact + Opportunity
@@ -24,7 +24,7 @@ use crate::schema::humanize;
 use crate::util::*;
 use crate::money::SumExact;
 
-/// One month of the sales forecast, split into Salesforce forecast categories.
+/// One month of the sales forecast, split into forecast categories.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ForecastRow {
     pub period: String,

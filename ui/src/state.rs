@@ -53,7 +53,7 @@ pub enum Page {
     Settings,
     Data,
     Audit,
-    // added with the SAP / Salesforce feature set
+    // added with the full ERP / CRM feature set
     Calendar,
     Approvals,
     ReportBuilder,
@@ -445,11 +445,17 @@ impl AppState {
     /// Send a command to the backend; on success update state, toast and
     /// call `on_ok`.
     pub fn run(self, cmd: Command, on_ok: impl FnOnce(Outcome) + 'static) {
+        self.run_from(None, cmd, on_ok)
+    }
+
+    /// Like [`run`](Self::run), for a form opened at server revision `base`:
+    /// the company server refuses to save over a colleague's newer changes.
+    pub fn run_from(self, base: Option<u64>, cmd: Command, on_ok: impl FnOnce(Outcome) + 'static) {
         let user = self.username();
         self.pending.update_untracked(|n| *n += 1);
         self.busy.set(true);
         leptos::task::spawn_local(async move {
-            let res = api::exec(user, cmd).await;
+            let res = api::exec(user, cmd, base).await;
             self.pending.update_untracked(|n| *n = n.saturating_sub(1));
             if self.pending.get_untracked() == 0 {
                 self.busy.set(false);
@@ -470,6 +476,30 @@ impl AppState {
                     on_ok(r.outcome);
                 }
                 Err(e) => self.toast(false, e),
+            }
+        });
+    }
+
+    /// Company server: pick up colleagues' changes when the data moved on.
+    /// Skipped while a command is running (its reply brings fresh data anyway).
+    pub fn refresh_from_server(self) {
+        if !api::is_server() || self.pending.get_untracked() > 0 {
+            return;
+        }
+        leptos::task::spawn_local(async move {
+            let Some(latest) = api::server_rev().await else { return };
+            if latest == api::rev() || self.pending.get_untracked() > 0 {
+                return;
+            }
+            let signed_in = self.user.with_untracked(|u| u.is_some());
+            let Ok(db) = api::load().await else { return };
+            if signed_in && api::session(&db).await.is_none() {
+                self.user.set(None);
+                self.modal.set(None);
+                self.toast(false, "Your session has ended. Please sign in again.");
+            }
+            if self.pending.get_untracked() == 0 {
+                self.db.set(db);
             }
         });
     }

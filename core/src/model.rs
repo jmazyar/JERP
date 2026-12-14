@@ -459,7 +459,7 @@ pub struct SalesOrder {
 
 // ────────────────────────────── CRM ──────────────────────────────
 //
-// Modelled on the classic Salesforce objects: a *lead* is an unqualified
+// Modelled on the classic CRM objects: a *lead* is an unqualified
 // prospect; converting it creates an *account* (customer), a *contact* and
 // an *opportunity*. Activities and cases hang off accounts and contacts,
 // and opportunities turn into quotes, orders and invoices in the ERP.
@@ -565,7 +565,7 @@ impl OppStage {
     pub fn is_closed(&self) -> bool {
         matches!(self, OppStage::ClosedWon | OppStage::ClosedLost)
     }
-    /// Forecast category, as in Salesforce.
+    /// Forecast category (Pipeline, Best case, Commit, Closed).
     pub fn forecast_category(&self) -> &'static str {
         match self {
             OppStage::Prospecting | OppStage::Qualification | OppStage::NeedsAnalysis => "Pipeline",
@@ -1117,7 +1117,7 @@ pub struct PriceListLine {
     pub min_qty: f64,
 }
 
-/// Special prices for some customers (a Salesforce price book, an SAP condition record).
+/// Special prices for some customers (a price book).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PriceList {
@@ -1344,7 +1344,7 @@ pub struct Review {
 
 // ──────────────────────────── collaboration ────────────────────────────
 
-/// A comment on any record (a simple Chatter-style feed).
+/// A comment on any record (a simple activity feed).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Comment {

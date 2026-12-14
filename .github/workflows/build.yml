@@ -73,6 +73,8 @@ jobs:
           key: test
       - name: Unit tests (business engine)
         run: cargo test -p jerp-core
+      - name: Type-check the company server
+        run: cargo check -p jerp-server
       - name: Type-check the user interface (fast, before the long builds)
         run: cargo check -p jerp-ui --target wasm32-unknown-unknown
 

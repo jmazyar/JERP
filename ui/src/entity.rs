@@ -3,6 +3,7 @@
 //! Every entity gets: search, status filter chips, sortable columns,
 //! paging, CSV export and a slide-in editor with workflow actions.
 
+use jerp_core::money::SumExact;
 use jerp_core::{
     meta, schema, totals, Bill, Command, Database, DocLine, EntityKind, Field, FieldKind, Hooks, Id, Invoice,
 };
@@ -128,7 +129,7 @@ fn computed(d: &Database, kind: EntityKind, key: &str, v: &Value, id: Id) -> Cel
     use EntityKind as E;
     match (kind, key) {
         (E::JournalEntry, "total") => {
-            let x: f64 = v.get("lines").and_then(|l| l.as_array()).map(|a| a.iter().map(|l| vnum(l, "debit")).sum()).unwrap_or(0.0);
+            let x: f64 = v.get("lines").and_then(|l| l.as_array()).map(|a| a.iter().map(|l| vnum(l, "debit")).sum_exact()).unwrap_or(0.0);
             money(x)
         }
         (_, "total") => money(doc_total(v)),
@@ -567,6 +568,8 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>) -> impl
     let locked = !is_new && st.db.with_untracked(|d| d.is_locked(kind, id));
     let read_only = locked || !can_edit || !m.creatable;
     let rec = RwSignal::new(v.clone());
+    // The data revision this form was opened at (company server only).
+    let base = api::rev();
 
     // close on Escape
     Effect::new(move |prev: Option<u32>| {
@@ -590,7 +593,7 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>) -> impl
 
     let save = move |_| {
         let record = rec.get_untracked();
-        st.run(Command::Save { kind, record }, move |out| {
+        st.run_from(Some(base), Command::Save { kind, record }, move |out| {
             if let Some(nid) = out.id {
                 refresh(st, open, kind, nid);
             }
@@ -952,7 +955,7 @@ fn lines_editor(key: &'static str, sub: Vec<Field>, rec: RwSignal<Value>, st: Ap
         } else if is_journal {
             let (dr, cr) = rec.with(|r| {
                 r.get(key).and_then(|a| a.as_array()).map(|a| {
-                    (a.iter().map(|l| vnum(l, "debit")).sum::<f64>(), a.iter().map(|l| vnum(l, "credit")).sum::<f64>())
+                    (a.iter().map(|l| vnum(l, "debit")).sum_exact(), a.iter().map(|l| vnum(l, "credit")).sum_exact())
                 })
             }).unwrap_or((0.0, 0.0));
             let ok = (dr - cr).abs() < 0.005 && dr > 0.0;
@@ -1199,8 +1202,8 @@ fn extras(kind: EntityKind, id: Id, d: &Database, st: AppState, open: RwSignal<O
                 .iter()
                 .filter(|o| o.customer_id == s && o.stage == jerp_core::OppStage::ClosedWon)
                 .map(|o| o.amount)
-                .sum();
-            let pipeline: f64 = d.opportunities.iter().filter(|o| o.customer_id == s && !o.stage.is_closed()).map(|o| o.amount).sum();
+                .sum_exact();
+            let pipeline: f64 = d.opportunities.iter().filter(|o| o.customer_id == s && !o.stage.is_closed()).map(|o| o.amount).sum_exact();
             let balance = d.partner_balance(true, id);
             let summary = view! {
                 <section class="extra stats-row">
@@ -1651,7 +1654,7 @@ fn extras(kind: EntityKind, id: Id, d: &Database, st: AppState, open: RwSignal<O
                     status: m.status.to_string(),
                 })
                 .collect();
-            let cost: f64 = d.maintenance_orders.iter().filter(|m| m.equipment_id == Some(id)).map(|m| m.cost).sum();
+            let cost: f64 = d.maintenance_orders.iter().filter(|m| m.equipment_id == Some(id)).map(|m| m.cost).sum_exact();
             view! {
                 <section class="extra stats-row">
                     <div><span class="muted small">"Maintenance cost (all time)"</span><strong>{fmt::money(cost, &cur)}</strong></div>
