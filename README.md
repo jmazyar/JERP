@@ -160,32 +160,53 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 
 ### Option B: Company server for your team (Docker)
 
-One shared company database for everyone: people sign in from any browser on your network and see each other's changes.
+One shared company database for everyone: people sign in from any browser and see each other's changes.
 
 ```sh
-cp .env.example .env          # set your own passwords in .env
-docker compose up -d --build  # PostgreSQL + the JERP server
+cp .env.example .env                          # set your passwords and your domain in .env
+docker compose --profile https up -d --build  # PostgreSQL, the JERP server, HTTPS and nightly backups
 ```
 
-Open **http://localhost:8080** (or `http://<server-name>:8080` from other computers) and sign in as **admin** with the `JERP_ADMIN_PASSWORD` from `.env`.
+Point your domain's DNS at the server, open **https://&lt;your domain&gt;** and sign in as **admin** with the `JERP_ADMIN_PASSWORD` from `.env`. HTTPS certificates are obtained and renewed automatically.
 
-**Without building:** each release also publishes a ready-made image. Set `JERP_IMAGE=ghcr.io/jmazyar/jerp-server:latest` in `.env`, then run `docker compose pull app && docker compose up -d`.
+Without the `https` profile, JERP is only reachable on the server computer itself (**http://localhost:8080**). To try it out with demo data, set `JERP_MODE=development` and `JERP_START=demo`. Never use development mode for real data.
+
+**Without building:** each release also publishes a ready-made image. Set `JERP_IMAGE=ghcr.io/jmazyar/jerp-server:latest` in `.env`, then run `docker compose pull app && docker compose --profile https up -d`.
 
 **From the desktop app:** an administrator opens **Data & backup → Company server**, enters the address and clicks **Connect**. The app then shows the team's data every time it starts. **Use this device's data instead** (on the login screen and at the bottom of the sidebar) switches back. The device's own data is kept.
 
 | Setting in `.env` | Meaning |
 |---|---|
-| `POSTGRES_PASSWORD` | Password of the database (only used between the two containers) |
-| `JERP_ADMIN_PASSWORD` | Password of `admin` on the first start |
-| `JERP_START` | `empty` (only the administrator) or `demo` (the sample company) on the first start |
-| `JERP_PORT` | Port on the server computer (default `8080`) |
-| `JERP_SECURE_COOKIE` | `1` when people reach JERP over HTTPS (behind a reverse proxy) |
+| `POSTGRES_PASSWORD` | Password of the database (only used between the containers) |
+| `JERP_ADMIN_PASSWORD` | Password of `admin` on the first start. Required, at least 10 characters |
+| `JERP_DOMAIN` | Your domain for HTTPS, e.g. `jerp.example.com` |
+| `JERP_MODE` | `production` (default) or `development` (allows demo data, `admin/admin` and plain HTTP) |
+| `JERP_START` | `empty` (only the administrator) or `demo` (development mode only) on the first start |
+| `JERP_SESSION_MINUTES` | Sign out after this many minutes without activity (default 30) |
+| `JERP_BACKUP_AT`, `JERP_BACKUP_DAYS`, `JERP_TIMEZONE` | Time of the nightly backup, how many days to keep, time zone |
+| `JERP_BIND`, `JERP_PORT`, `JERP_SECURE_COOKIE` | Without HTTPS on a trusted network only: `JERP_BIND=0.0.0.0` and `JERP_SECURE_COOKIE=0` |
 | `JERP_IMAGE` | A released image to use instead of building, e.g. `ghcr.io/jmazyar/jerp-server:1.2.0` |
+| `JERP_LOG` | `json` for JSON log lines |
 
-- **Stop:** `docker compose down` keeps the data. **Update:** `docker compose up -d --build` after pulling the new version.
-- **Back up:** use **Export backup** in the app, or `docker compose exec db pg_dump -U jerp jerp > jerp-backup.sql`.
+**Production safeguards.** In production mode the server refuses to start without an administrator password, with demo data, or while the user `admin` still has the password `admin`. Sign-in cookies are sent over HTTPS only.
+
+**Backups.** The `backup` service writes a full copy of the database to `./backups` every night and at each start, and keeps 14 days. Copy that folder somewhere else as well (another disk, encrypted cloud storage); a backup on the same machine does not protect against losing the machine. To restore a backup:
+
+```sh
+docker compose stop app
+docker compose exec -T db dropdb -U jerp jerp
+docker compose exec -T db createdb -U jerp jerp
+docker compose exec -T db pg_restore -U jerp -d jerp < backups/jerp-2026-12-14_0230.dump
+docker compose start app
+```
+
+Test a restore now and then, for example into a scratch database (`createdb -U jerp restore_test`, then `pg_restore -d restore_test`). **Export backup** in the app still works as well (a JSON file for any JERP edition). For point-in-time recovery, run PostgreSQL with WAL archiving (for example pgBackRest) or use a managed PostgreSQL service.
+
+**Monitoring.** `GET /health/live` (the process runs), `GET /health/ready` (the database answers and data is served) and `GET /version` (program and data format version). `docker compose logs app` shows one line per command with its name, user id, result and duration. Amounts, names and passwords are never logged.
+
+- **Stop:** `docker compose down` keeps the data. **Update:** `docker compose --profile https up -d --build` after pulling the new version.
 - **Remove everything,** including the data: `docker compose down -v --rmi all`.
-- For use over the internet, put the server behind an HTTPS reverse proxy (for example Caddy or nginx) and set `JERP_SECURE_COOKIE=1`.
+- Run only **one JERP server per database**. A second one refuses to start.
 
 ### Option C: Run from source
 
@@ -358,7 +379,9 @@ flowchart LR
 
 - **One engine, every platform.** All business rules live in `core/`, a plain Rust library with no UI and no I/O. The desktop and mobile apps run it natively behind Tauri commands, the company server behind an HTTP API with the same commands. The web edition compiles the same code to WebAssembly.
 - **Desktop as a server client.** With a company server set, the desktop app shows the server's web app in its window. That page has no access to the app's local commands or files, so it behaves exactly like the browser version.
-- **Company server.** `server/` serves the web app and runs one command at a time against PostgreSQL, using the same record-level storage as SQLite. Sign-in uses an HttpOnly cookie. Every saved change gets a revision number: a form sends the revision it was opened at, and the server refuses to save a record that a colleague changed in the meantime instead of overwriting their work. Open screens pick up colleagues' changes within about 15 seconds. The web app finds the server by itself (`POST api/health`); the same files still run stand-alone on a static host.
+- **Company server.** `server/` serves the web app and stores the data in PostgreSQL, using the same record-level storage as SQLite. Changes run one at a time (so they can never interleave half-way); reading data runs side by side. If saving fails, the data is read back from the database, so memory and database never disagree. Sign-in uses an HttpOnly cookie.
+- **No lost updates.** Every saved change gets a revision number, stored with each changed record. Every command on an existing record (and on the company settings) must name the revision its screen showed; the server refuses a save or workflow action (post, approve, hire …) on a record that a colleague changed in the meantime, instead of overwriting their work. `Command::target` names the record of each command. This works across server restarts. Commands that work on many records at once (payroll, contract billing, planning) are protected by their own rules, for example payroll runs once per month. Open screens pick up colleagues' changes within about 15 seconds, and a reply older than what is already on screen is never shown. The web app finds the server by itself (`POST api/health`); the same files still run stand-alone on a static host.
+- **Tested with several users.** `server/tests/multi_user.py` drives a running server as several people at once: what each role sees, conflicting saves, approvals and settings, a payment sent twice, a restored backup, idle sessions, the database stopping during a save, a second server, and restarts. CI runs it against a real PostgreSQL on every build.
 - **Command bus.** The UI never edits data directly. It sends a `Command` (for example `PostInvoice` or `HireCandidate`). The engine checks permissions, validates, applies the change atomically, writes the audit log, and returns the new state.
 - **Connected CRM.** Leads, accounts, contacts, opportunities, activities, cases and campaigns live in the same database as orders and invoices (`core/src/crm.rs`). The sales flow is one chain of linked records:
 
@@ -424,9 +447,10 @@ JERP/
 │   └── icons/
 ├── server/                # jerp-server: company server (web app + HTTP API)
 │   ├── src/main.rs        # sign-in cookies, commands, edit-conflict check
-│   └── src/pg.rs          # the PostgreSQL company database
-├── docker/                # server.Dockerfile (company server), dev.Dockerfile (build toolbox)
-├── docker-compose.yml     # PostgreSQL + JERP server
+│   ├── src/pg.rs          # the PostgreSQL company database
+│   └── tests/             # multi-user tests against a running server
+├── docker/                # server.Dockerfile (company server), dev.Dockerfile (build toolbox), backup.sh
+├── docker-compose.yml     # PostgreSQL, JERP server, HTTPS front door, nightly backups
 ├── .env.example           # settings for docker compose
 ├── assets/                # favicon and source app icon
 ├── docs/                  # user guide, screenshots, icons
@@ -457,7 +481,9 @@ JERP/
 - Permissions are enforced inside the engine, not only hidden in the UI.
 - **Desktop and mobile:** the backend checks the password, keeps the session and sends the screen only what the role may see. Password hashes never reach the interface; payroll, recruiting, accounting and the audit log are left out for roles without access. You sign in again each time the app starts.
 
-- **Company server:** the same checks happen on the server. Sessions end after 12 hours without use, wrong passwords are slowed down, and requests must be JSON from the same site.
+- **Company server:** the same checks happen on the server. A session ends after 30 minutes without activity (an idle screen signs itself out and clears the data from the screen), when the user's password changes, and for everybody when a backup is restored. Wrong passwords are slowed down, and requests must be JSON from the same site.
+- **Company server, no double bookings:** every command carries a request id. If the connection drops and the app sends it again, the server returns the first result instead of booking a payment, payroll or posting twice.
+- **Company server, never shows unsaved data:** if the database fails while saving, the change is taken back. If the server cannot tell whether it was saved, it pauses (and reports itself not ready) until it can read the database again.
 
 > ⚠️ The desktop, mobile and stand-alone web editions are single-user: for a team working on the same data, use the [company server](#option-b-company-server-for-your-team-docker). In the local editions, anyone with access to the computer's user account can open the company database itself; in the stand-alone **web edition** all data sits in the browser. For confidential payroll data on shared machines, use separate operating-system accounts. Check the tax and payroll rules against your local law before using the numbers for real filings.
 

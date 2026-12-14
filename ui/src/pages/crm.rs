@@ -86,7 +86,7 @@ pub fn ActivitiesPage() -> impl IntoView {
                 </div>
                 <div class="list">
                     {move || {
-                        let items = agenda.with(&pick);
+                        let items = agenda.with(pick);
                         if items.is_empty() {
                             return view! { <p class="muted small">{empty}</p> }.into_any();
                         }

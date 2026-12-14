@@ -432,7 +432,7 @@ Use the period buttons (**This month**, **This quarter**, **This year**, **Last 
 
 1. The employee, or HR on their behalf, opens **Time off → New** and enters the type, dates and number of days. From an employee you can also click **Request time off**.
 2. A manager or HR opens the request and clicks **Approve** or **Reject**.
-3. Vacation is checked against the remaining allowance for that year. JERP refuses to approve more days than are left.
+3. Vacation is checked against the remaining allowance for that year. JERP refuses to approve more days than are left. Leave over New Year counts in both years: the days are split by the working days in each year, and each part must fit that year's allowance.
 
 ### Expenses
 
@@ -699,10 +699,14 @@ Every record's side panel ends with a **Comments** box. Write a note for your co
 | "JERP cannot read your company file …" or "… its database … Nothing was changed." | JERP stopped to protect your data. Close it, copy the named file somewhere safe, then remove it or replace it with a backup and start JERP again. |
 | "This backup contains no passwords, so nobody could sign in" | The file was not made with **Export backup** (for example a copy saved by hand). Export a new backup as an administrator. |
 | "Save your changes first" | You edited the form and then clicked a workflow button. Click **Save** (or close the panel to discard), then the button again. |
-| "Someone else changed this record after you opened it" | Company server only: a colleague saved this record while you had it open. Close the panel, open the record again and repeat your change. |
+| "Someone else changed this after you opened it" | Company server only: a colleague changed this record (or the company settings) while you had it open. Close the panel, open it again and repeat your change. |
 | "JERP cannot reach http://…" when connecting | Check the address (including the port, for example `:8080`) and that the server is running and reachable from this computer. |
 | "The company server cannot be reached" | Check your network connection, or ask your administrator whether the JERP server is running. |
-| "Your session has ended. Please sign in again." | Company server only: you were inactive for 12 hours, or the server was restarted. Sign in again. |
+| "Your session has ended. Please sign in again." | Company server only: you were inactive for 30 minutes, your password was changed, a backup was restored, or the server was restarted. Sign in again. |
+| "You were signed out after 30 minutes without activity." | JERP signs out an unattended screen so nobody can read company data on it. Sign in again. |
+| "This screen is out of date. Reload the page and try again." | Company server only: reload the page (<kbd>F5</kbd>) and repeat your change. |
+| "JERP is paused because the company database cannot be reached …" | Company server only: wait; JERP continues by itself when the database is back. Then check whether your last change is there. |
+| "… Your change was not saved; try again." | Saving failed and nothing was changed. Try again; if it keeps failing, tell your administrator. |
 | "Hired candidates are kept with their employee record" | Hired candidates cannot be anonymized. Edit the employee instead. |
 | "No rejected candidates older than … months" | Nothing to clean up yet. |
 | "Set an hourly rate on the project first" | Enter the **Hourly rate** on the project, then click **Invoice time**. |

@@ -830,6 +830,37 @@ pub struct LeaveRequest {
     pub status: Approval,
 }
 
+impl LeaveRequest {
+    /// The days of this request per calendar year, `(YYYY, days)`. A request
+    /// over New Year is split by its working days in each year; the last year
+    /// gets the remainder, so the parts always add up to `days`.
+    pub fn days_by_year(&self) -> Vec<(String, f64)> {
+        let start = self.start_date.as_str();
+        let end = if self.end_date.is_empty() { start } else { self.end_date.as_str() };
+        let (Some(first), Some(last)) = (start.get(..4).and_then(|y| y.parse::<i32>().ok()), end.get(..4).and_then(|y| y.parse::<i32>().ok())) else {
+            return vec![(start.get(..4).unwrap_or("").to_string(), self.days)];
+        };
+        let total = crate::util::working_days(start, end);
+        if last <= first || total <= 0.0 {
+            return vec![(first.to_string(), self.days)];
+        }
+        let mut parts = Vec::new();
+        let mut given = 0.0;
+        for year in first..=last {
+            let days = if year == last {
+                crate::money::round2(self.days - given)
+            } else {
+                let from = if year == first { start.to_string() } else { format!("{year}-01-01") };
+                let part = crate::util::working_days(&from, &format!("{year}-12-31"));
+                crate::money::round2(self.days * part / total)
+            };
+            given = crate::money::add(given, days);
+            parts.push((year.to_string(), days));
+        }
+        parts
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExpenseClaim {

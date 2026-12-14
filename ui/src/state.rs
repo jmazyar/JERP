@@ -331,7 +331,15 @@ pub struct AppState {
     pending: RwSignal<u32>,
     pub esc: RwSignal<u32>,
     pub show_careers: RwSignal<bool>,
+    /// Last time the user did something (ms since 1970), for signing out idle screens.
+    pub active_at: StoredValue<f64>,
+    /// Last time the company server was told the user is active.
+    touched_at: StoredValue<f64>,
 }
+
+/// Sign out after this long without any activity (30 minutes), so an
+/// unattended screen does not keep showing company data.
+const IDLE_MS: f64 = 30.0 * 60_000.0;
 
 pub fn use_app() -> AppState {
     expect_context::<AppState>()
@@ -364,6 +372,8 @@ impl AppState {
             pending: RwSignal::new(0),
             esc: RwSignal::new(0),
             show_careers: RwSignal::new(start == Some(Page::Careers)),
+            active_at: StoredValue::new(js_sys::Date::now()),
+            touched_at: StoredValue::new(0.0),
         }
     }
 
@@ -426,6 +436,7 @@ impl AppState {
     }
 
     pub fn login(&self, user: User) {
+        self.active_at.set_value(js_sys::Date::now());
         self.user.set(Some(user));
         self.show_careers.set(false);
     }
@@ -461,44 +472,83 @@ impl AppState {
                 self.busy.set(false);
             }
             match res {
-                Ok(r) => {
-                    // keep the signed-in user in sync (role or name changes)
-                    let me = self.user.get_untracked().map(|u| u.id);
-                    if let Some(id) = me {
-                        // Only write when something changed: the app shell depends on the user.
-                        let fresh = r.db.users.iter().find(|u| u.id == id && u.active).cloned();
-                        if self.user.with_untracked(|cur| *cur != fresh) {
-                            self.user.set(fresh);
+                Ok((r, newest)) => {
+                    // A colleague's newer data may already be on screen: keep it.
+                    if newest {
+                        // keep the signed-in user in sync (role or name changes)
+                        let me = self.user.get_untracked().map(|u| u.id);
+                        if let Some(id) = me {
+                            // Only write when something changed: the app shell depends on the user.
+                            let fresh = r.db.users.iter().find(|u| u.id == id && u.active).cloned();
+                            if self.user.with_untracked(|cur| *cur != fresh) {
+                                self.user.set(fresh);
+                            }
                         }
+                        self.db.set(r.db);
                     }
-                    self.db.set(r.db);
                     self.toast(true, r.outcome.message.clone());
                     on_ok(r.outcome);
                 }
-                Err(e) => self.toast(false, e),
+                Err(e) => {
+                    // Company server: the session ended (idle, new password, restored backup, restart).
+                    if api::is_server() && e.contains("sign in again") {
+                        self.session_ended("Your session has ended. Please sign in again.");
+                    } else {
+                        self.toast(false, e)
+                    }
+                }
             }
         });
     }
 
-    /// Company server: pick up colleagues' changes when the data moved on.
-    /// Skipped while a command is running (its reply brings fresh data anyway).
+    /// Every 15 seconds and when the window gets focus: sign out an idle
+    /// screen, keep an active session alive and pick up colleagues' changes.
+    pub fn tick(self) {
+        let signed_in = self.user.with_untracked(|u| u.is_some());
+        let now = js_sys::Date::now();
+        let idle = now - self.active_at.get_value();
+        if signed_in && idle > IDLE_MS {
+            self.session_ended("You were signed out after 30 minutes without activity.");
+            return;
+        }
+        // Reading and scrolling send no commands: tell the server now and then.
+        if api::is_server() && signed_in && idle < 60_000.0 && now - self.touched_at.get_value() > 300_000.0 {
+            self.touched_at.set_value(now);
+            leptos::task::spawn_local(async move {
+                if !api::touch().await {
+                    self.session_ended("Your session has ended. Please sign in again.");
+                }
+            });
+        }
+        self.refresh_from_server();
+    }
+
+    /// Sign out and drop the company data from the screen.
+    fn session_ended(self, message: &str) {
+        if self.user.with_untracked(|u| u.is_some()) {
+            self.logout();
+            self.toast(false, message.to_string());
+        }
+    }
+
+    /// Company server: pick up colleagues' changes when the data moved on,
+    /// and notice a session that ended. Skipped while a command is running
+    /// (its reply brings fresh data anyway).
     pub fn refresh_from_server(self) {
         if !api::is_server() || self.pending.get_untracked() > 0 {
             return;
         }
         leptos::task::spawn_local(async move {
-            let Some(latest) = api::server_rev().await else { return };
-            if latest == api::rev() || self.pending.get_untracked() > 0 {
+            let Some((latest, signed_in)) = api::server_rev().await else { return };
+            if !signed_in && self.user.with_untracked(|u| u.is_some()) {
+                self.session_ended("Your session has ended. Please sign in again.");
                 return;
             }
-            let signed_in = self.user.with_untracked(|u| u.is_some());
-            let Ok(db) = api::load().await else { return };
-            if signed_in && api::session(&db).await.is_none() {
-                self.user.set(None);
-                self.modal.set(None);
-                self.toast(false, "Your session has ended. Please sign in again.");
+            if latest <= api::rev() {
+                return; // the screen is up to date
             }
-            if self.pending.get_untracked() == 0 {
+            // Shown straight away: an older reply can no longer replace it (see api::exec).
+            if let Ok(Some(db)) = api::load_newer().await {
                 self.db.set(db);
             }
         });

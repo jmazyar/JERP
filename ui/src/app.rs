@@ -63,8 +63,15 @@ pub fn App() -> impl IntoView {
     window().set_onhashchange(Some(on_hash.as_ref().unchecked_ref()));
     on_hash.forget();
 
-    // Company server: show colleagues' changes (every 15 s and when the window gets focus).
-    let refresh = Closure::<dyn Fn()>::new(move || st.refresh_from_server());
+    // Note activity, for signing out idle screens.
+    let active = Closure::<dyn Fn()>::new(move || st.active_at.set_value(js_sys::Date::now()));
+    for ev in ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] {
+        let _ = document().add_event_listener_with_callback(ev, active.as_ref().unchecked_ref());
+    }
+    active.forget();
+
+    // Every 15 s and when the window gets focus: idle sign-out, colleagues' changes.
+    let refresh = Closure::<dyn Fn()>::new(move || st.tick());
     let _ = window().set_interval_with_callback_and_timeout_and_arguments_0(refresh.as_ref().unchecked_ref(), 15_000);
     let _ = window().add_event_listener_with_callback("focus", refresh.as_ref().unchecked_ref());
     refresh.forget();

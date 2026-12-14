@@ -16,7 +16,7 @@ pub fn SettingsPage() -> impl IntoView {
     let s = RwSignal::new(st.db.with_untracked(|d| d.settings.clone()));
 
     let text = move |label: &'static str, get: fn(&Settings) -> String, put: fn(&mut Settings, String)| {
-        let initial = s.with_untracked(&get);
+        let initial = s.with_untracked(get);
         view! {
             <div class="field">
                 <span class="label">{label}</span>
@@ -25,7 +25,7 @@ pub fn SettingsPage() -> impl IntoView {
         }
     };
     let number = move |label: &'static str, get: fn(&Settings) -> f64, put: fn(&mut Settings, f64)| {
-        let initial = fmt::num(s.with_untracked(&get)).replace(',', "");
+        let initial = fmt::num(s.with_untracked(get)).replace(',', "");
         view! {
             <div class="field">
                 <span class="label">{label}</span>

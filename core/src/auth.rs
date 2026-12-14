@@ -26,6 +26,16 @@ pub fn verify_password(password: &str, salt: &str, hash: &str) -> bool {
     !hash.is_empty() && hash_password(password, salt) == hash
 }
 
+impl User {
+    /// Identifies this account and its current password. A session remembers
+    /// it and ends when it changes: a new password, or a restored backup in
+    /// which the same id belongs to someone else.
+    pub fn session_key(&self) -> String {
+        let digest = Sha256::digest(format!("{}\u{1f}{}\u{1f}{}\u{1f}{}", self.id, self.username, self.salt, self.password_hash));
+        digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
+    }
+}
+
 impl Role {
     /// May this role approve or reject requests of `kind`?
     /// (Leave, expenses and job offers; purchase requests.)

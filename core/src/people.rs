@@ -15,10 +15,15 @@ impl Database {
         }
         let emp = req.employee_id.and_then(|e| self.get::<Employee>(e)).cloned().ok_or("Employee not found")?;
         if approve && req.kind == LeaveKind::Vacation {
-            let year = req.start_date.get(..4).unwrap_or("");
-            let left = emp.annual_leave_days - self.leave_taken(emp.id, year);
-            if req.days > left + 0.001 {
-                return Err(format!("{} only has {left} vacation days left in {year}", emp.full_name()));
+            // Each year's days come out of that year's allowance.
+            for (year, days) in req.days_by_year() {
+                let left = money::round2(emp.annual_leave_days - self.leave_taken(emp.id, &year));
+                if days > left + 0.001 {
+                    return Err(format!(
+                        "{} only has {left} vacation days left in {year} (this request needs {days} there)",
+                        emp.full_name()
+                    ));
+                }
             }
         }
         if let Some(r) = self.get_mut::<LeaveRequest>(id) {

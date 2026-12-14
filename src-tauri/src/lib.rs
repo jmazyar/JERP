@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use jerp_core::{Database, Envelope, ExecResult, Id, LoginResult, Module, User};
+use jerp_core::{Command, Database, Envelope, ExecResult, Id, LoginResult, Module, User};
 use tauri::Manager;
 
 use sqlite::Store;
@@ -31,7 +31,9 @@ struct Inner {
     store: Option<Store>,
     /// The signed-in user's id (it survives a rename), held here and never
     /// taken from the user interface.
-    session: Option<Id>,
+    /// The user's id and [`User::session_key`] at sign-in: the session ends
+    /// when the password changes or a restored backup has someone else there.
+    session: Option<(Id, String)>,
 }
 
 struct AppData {
@@ -59,8 +61,9 @@ fn now() -> String {
 }
 
 /// The active user behind a session.
-fn user_of(db: &Database, id: Option<Id>) -> Option<User> {
-    id.and_then(|i| db.get::<User>(i)).filter(|u| u.active).cloned()
+fn user_of(db: &Database, session: &Option<(Id, String)>) -> Option<User> {
+    let (id, key) = session.as_ref()?;
+    db.get::<User>(*id).filter(|u| u.active && u.session_key() == *key).cloned()
 }
 
 fn without_secrets(mut u: User) -> User {
@@ -79,7 +82,7 @@ fn json<T: serde::Serialize>(v: &T) -> Result<String, String> {
 #[tauri::command(async)]
 fn load(state: tauri::State<'_, AppData>) -> Result<String, String> {
     let g = state.lock()?;
-    let user = user_of(&g.db, g.session);
+    let user = user_of(&g.db, &g.session);
     json(&g.db.view_for(user.as_ref()))
 }
 
@@ -87,7 +90,7 @@ fn load(state: tauri::State<'_, AppData>) -> Result<String, String> {
 #[tauri::command(async)]
 fn session(state: tauri::State<'_, AppData>) -> Result<String, String> {
     let g = state.lock()?;
-    json(&user_of(&g.db, g.session).map(without_secrets))
+    json(&user_of(&g.db, &g.session).map(without_secrets))
 }
 
 /// Check the password here, in the backend, and start the session.
@@ -95,7 +98,7 @@ fn session(state: tauri::State<'_, AppData>) -> Result<String, String> {
 fn login(state: tauri::State<'_, AppData>, username: String, password: String) -> Result<String, String> {
     let mut g = state.lock()?;
     let user = g.db.authenticate(username.trim(), &password).ok_or("Wrong username or password")?;
-    g.session = Some(user.id);
+    g.session = Some((user.id, user.session_key()));
     let view = g.db.view_for(Some(&user));
     json(&LoginResult { user: without_secrets(user), db: view })
 }
@@ -115,16 +118,22 @@ fn execute(state: tauri::State<'_, AppData>, req: String) -> Result<String, Stri
     let mut g = state.lock()?;
     let inner = &mut *g;
     // The user comes from the backend session, never from the request.
-    env.user = user_of(&inner.db, inner.session).map(|u| u.username).unwrap_or_default();
-    let backup = inner.db.clone();
-    let outcome = inner.db.execute(env)?;
+    env.user = user_of(&inner.db, &inner.session).map(|u| u.username).unwrap_or_default();
+    let own_password = matches!(&env.cmd, Command::SetPassword { user_id, .. } if inner.session.as_ref().is_some_and(|s| s.0 == *user_id));
+    let (outcome, undo) = inner.db.execute_undoable(env)?;
     if let Some(store) = inner.store.as_mut() {
         if let Err(e) = store.write(&inner.db) {
-            inner.db = backup; // nothing was written: keep memory and disk in step
+            inner.db.undo(undo); // nothing was written: keep memory and disk in step
             return Err(e);
         }
     }
-    let user = user_of(&inner.db, inner.session);
+    if own_password {
+        // Changing your own password keeps you signed in.
+        if let Some(u) = inner.session.as_ref().and_then(|s| inner.db.get::<User>(s.0)) {
+            inner.session = Some((u.id, u.session_key()));
+        }
+    }
+    let user = user_of(&inner.db, &inner.session);
     json(&ExecResult { outcome, db: inner.db.view_for(user.as_ref()) })
 }
 
@@ -133,7 +142,7 @@ fn execute(state: tauri::State<'_, AppData>, req: String) -> Result<String, Stri
 #[tauri::command(async)]
 fn export_backup(state: tauri::State<'_, AppData>) -> Result<String, String> {
     let g = state.lock()?;
-    match user_of(&g.db, g.session) {
+    match user_of(&g.db, &g.session) {
         Some(u) if u.role.can(Module::Admin) => serde_json::to_string_pretty(&g.db).map_err(|e| e.to_string()),
         _ => Err("Only administrators can export a backup".into()),
     }
@@ -224,7 +233,7 @@ fn server_address(state: tauri::State<'_, AppData>) -> String {
 fn connect_server(window: tauri::WebviewWindow, state: tauri::State<'_, AppData>, address: String) -> Result<(), String> {
     {
         let g = state.lock()?;
-        if !user_of(&g.db, g.session).is_some_and(|u| u.role.can(Module::Admin)) {
+        if !user_of(&g.db, &g.session).is_some_and(|u| u.role.can(Module::Admin)) {
             return Err("Only administrators can connect this app to a company server".into());
         }
     }

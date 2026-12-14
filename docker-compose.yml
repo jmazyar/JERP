@@ -1,12 +1,12 @@
 # JERP company server: one shared company database for your whole team.
 #
-#   cp .env.example .env      # then set your own passwords in .env
-#   docker compose up -d --build
-#   open http://localhost:8080
+#   cp .env.example .env                        # then set your own passwords in .env
+#   docker compose --profile https up -d --build   # with HTTPS for your domain (recommended)
+#   docker compose up -d --build                   # without HTTPS: only reachable on this computer
 #
-# Stop:            docker compose down          (data is kept)
-# Remove all:      docker compose down -v --rmi all   (deletes the data!)
-# Backup:          docker compose exec db pg_dump -U jerp jerp > jerp-backup.sql
+# Stop:          docker compose down                     (data and backups are kept)
+# Restore:       see "Backups" in the README
+# Remove all:    docker compose down -v --rmi all        (deletes the data!)
 
 services:
   db:
@@ -37,11 +37,56 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://jerp:${POSTGRES_PASSWORD}@db:5432/jerp
+      JERP_MODE: ${JERP_MODE:-production}
       JERP_START: ${JERP_START:-empty}
       JERP_ADMIN_PASSWORD: ${JERP_ADMIN_PASSWORD:-}
-      JERP_SECURE_COOKIE: ${JERP_SECURE_COOKIE:-0}
+      JERP_SECURE_COOKIE: ${JERP_SECURE_COOKIE:-}
+      JERP_SESSION_MINUTES: ${JERP_SESSION_MINUTES:-30}
+      JERP_LOG: ${JERP_LOG:-text}
+    healthcheck:
+      test: ["CMD", "/app/jerp-server", "--ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
     ports:
-      - "${JERP_PORT:-8080}:8080"
+      # Only this computer by default. People connect through the HTTPS front
+      # door (profile "https"); set JERP_BIND=0.0.0.0 only for a trusted network.
+      - "${JERP_BIND:-127.0.0.1}:${JERP_PORT:-8080}:8080"
+
+  # HTTPS front door with automatic certificates (Let's Encrypt) for JERP_DOMAIN.
+  https:
+    image: caddy:2
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on: [app]
+    command: caddy reverse-proxy --from ${JERP_DOMAIN:-localhost} --to app:8080
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+
+  # Nightly backup of the whole database into ./backups (kept JERP_BACKUP_DAYS days),
+  # plus one each time it starts. Times are in JERP_TIMEZONE (e.g. Europe/Berlin).
+  backup:
+    image: postgres:17
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      TZ: ${JERP_TIMEZONE:-UTC}
+      PGHOST: db
+      PGUSER: jerp
+      PGDATABASE: jerp
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      KEEP_DAYS: ${JERP_BACKUP_DAYS:-14}
+      AT: ${JERP_BACKUP_AT:-02:30}
+    volumes:
+      - ./backups:/backups
+      - ./docker/backup.sh:/backup.sh:ro
+    entrypoint: ["sh", "/backup.sh"]
 
 volumes:
   jerp-db:
+  caddy-data:

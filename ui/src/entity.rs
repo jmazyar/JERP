@@ -641,7 +641,7 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>) -> impl
                         st.toast(false, "Save your changes first".to_string());
                         return;
                     }
-                    do_act(st, kind_act.clone(), open, kind, id)
+                    do_act(st, kind_act.clone(), open, kind, id, base)
                 }>
                     <Icon name=icon/>
                     <span>{label}</span>
@@ -686,9 +686,10 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>) -> impl
     }
 }
 
-fn do_act(st: AppState, act: ActKind, open: RwSignal<Option<Value>>, kind: EntityKind, id: Id) {
+fn do_act(st: AppState, act: ActKind, open: RwSignal<Option<Value>>, kind: EntityKind, id: Id, base: u64) {
     match act {
-        ActKind::Run(cmd) => st.run(cmd, move |_| refresh(st, open, kind, id)),
+        // `base`: the panel's data revision (company server refuses stale actions).
+        ActKind::Run(cmd) => st.run_from(Some(base), cmd, move |_| refresh(st, open, kind, id)),
         ActKind::Confirm { cmd, title, message, confirm } => st.modal.set(Some(Modal::Confirm {
             title,
             message,

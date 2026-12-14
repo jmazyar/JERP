@@ -46,6 +46,15 @@ export function jerp_take_disconnect() {
 export function jerp_go(url) {
   window.location.href = url;
 }
+export function jerp_request_id() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+}
+export function jerp_sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 export async function jerp_invoke(cmd, args) {
   return await window.__TAURI__.core.invoke(cmd, args);
 }
@@ -54,16 +63,13 @@ export async function jerp_fetch(cmd, body) {
   try {
     r = await fetch('api/' + cmd, { method: 'POST', headers: { 'content-type': 'application/json' }, body, credentials: 'same-origin' });
   } catch (e) {
-    throw 'The company server cannot be reached. Check your connection and try again.';
+    throw 'The company server cannot be reached. Check your connection and try again.';  // see UNREACHABLE
   }
-  const rev = r.headers.get('x-jerp-rev');
-  if (rev) window.__jerp_rev = rev;
   const text = await r.text();
   if (!r.ok) throw text || ('Server error ' + r.status);
-  return text;
-}
-export function jerp_rev() {
-  return window.__jerp_rev || '';
+  // The data revision travels with its own reply (never through a global,
+  // which another reply could change in between).
+  return [r.headers.get('x-jerp-rev') || '', text];
 }
 export async function jerp_probe() {
   if (typeof location === 'undefined' || !location.protocol.startsWith('http')) return false;
@@ -80,20 +86,25 @@ extern "C" {
     fn jerp_desktop_home() -> String;
     fn jerp_take_disconnect() -> bool;
     fn jerp_go(url: &str);
+    fn jerp_request_id() -> String;
+    async fn jerp_sleep(ms: i32);
     #[wasm_bindgen(catch)]
     async fn jerp_invoke(cmd: &str, args: JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     async fn jerp_fetch(cmd: &str, body: &str) -> Result<JsValue, JsValue>;
-    fn jerp_rev() -> String;
     async fn jerp_probe() -> JsValue;
 }
 
 const DB_KEY: &str = "jerp.db.v1";
+/// Start of the error when the server cannot be reached (from `jerp_fetch`).
+const UNREACHABLE: &str = "The company server cannot be reached";
 
 thread_local! {
     static LOCAL: RefCell<Option<Database>> = const { RefCell::new(None) };
     /// Talking to the company server (found when the data is first loaded).
     static SERVER: Cell<bool> = const { Cell::new(false) };
+    /// The server revision of the data on screen.
+    static SHOWN: Cell<u64> = const { Cell::new(0) };
 }
 
 pub fn is_tauri() -> bool {
@@ -136,14 +147,47 @@ fn remote() -> bool {
     is_tauri() || is_server()
 }
 
-/// The server's revision of the data this screen shows (0 without a server).
+/// The server revision of the data on screen (0 without a server). Forms
+/// send it with Save, so the server can refuse to overwrite newer changes.
 pub fn rev() -> u64 {
-    jerp_rev().parse().unwrap_or(0)
+    SHOWN.with(|s| s.get())
 }
 
-/// Ask the server for its current revision (to notice colleagues' changes).
-pub async fn server_rev() -> Option<u64> {
-    call("rev", &[]).await.ok()?.parse().ok()
+/// Data of revision `rev` is about to be shown (call it only once the data is
+/// read and ready). False when newer data is already on screen: then the
+/// caller must not show it.
+fn show(rev: u64) -> bool {
+    SHOWN.with(|s| {
+        if rev >= s.get() {
+            s.set(rev);
+            true
+        } else {
+            false
+        }
+    })
+}
+
+/// Ask the server for its current revision and whether this browser is still
+/// signed in (a background check: it does not keep the session alive). Only
+/// reads it: the screen's revision changes with its data, in [`load_newer`].
+pub async fn server_rev() -> Option<(u64, bool)> {
+    let text = call("rev", &[]).await.ok()?;
+    let (rev, signed_in) = text.split_once(':')?;
+    Some((rev.parse().ok()?, signed_in == "1"))
+}
+
+/// Company server: the user is active (reading, scrolling) without sending
+/// commands; keeps the session alive. Returns false when it has ended.
+pub async fn touch() -> bool {
+    call("touch", &[]).await.map(|r| r == "1").unwrap_or(true)
+}
+
+/// Company server: the latest data, unless what is on screen is already as new.
+/// Show the result straight away (no `await` before `db.set`).
+pub async fn load_newer() -> Result<Option<Database>, String> {
+    let (json, rev) = call_rev("load", &[("background", "1".into())]).await?;
+    let db: Database = serde_json::from_str(&json).map_err(|e| format!("Corrupt data: {e}"))?;
+    Ok(show(rev).then_some(db))
 }
 
 /// Local time as `YYYY-MM-DDTHH:MM:SS`.
@@ -179,13 +223,20 @@ async fn invoke(cmd: &str, pairs: &[(&str, String)]) -> Result<String, String> {
 
 /// A backend command: Tauri `invoke` on desktop, `POST api/<cmd>` on the server.
 async fn call(cmd: &str, pairs: &[(&str, String)]) -> Result<String, String> {
+    call_rev(cmd, pairs).await.map(|(text, _)| text)
+}
+
+/// Like [`call`], with the server revision of the reply (0 on desktop).
+async fn call_rev(cmd: &str, pairs: &[(&str, String)]) -> Result<(String, u64), String> {
     if is_tauri() {
-        return invoke(cmd, pairs).await;
+        return invoke(cmd, pairs).await.map(|t| (t, 0));
     }
     let body: serde_json::Map<String, serde_json::Value> =
         pairs.iter().map(|(k, v)| (k.to_string(), serde_json::Value::String(v.clone()))).collect();
     let out = jerp_fetch(cmd, &serde_json::Value::Object(body).to_string()).await.map_err(js_err)?;
-    Ok(out.as_string().unwrap_or_default())
+    let pair = js_sys::Array::from(&out);
+    let rev = pair.get(0).as_string().and_then(|r| r.parse().ok()).unwrap_or(0);
+    Ok((pair.get(1).as_string().unwrap_or_default(), rev))
 }
 
 // ───────────────────────── storage helpers ─────────────────────────
@@ -229,8 +280,10 @@ pub async fn load() -> Result<Database, String> {
         SERVER.with(|s| s.set(true));
     }
     if remote() {
-        let json = call("load", &[]).await?;
-        return serde_json::from_str(&json).map_err(|e| format!("Corrupt data: {e}"));
+        let (json, rev) = call_rev("load", &[]).await?;
+        let db = serde_json::from_str(&json).map_err(|e| format!("Corrupt data: {e}"))?;
+        show(rev);
+        return Ok(db);
     }
     let stored = store_get(DB_KEY);
     let parsed = stored.as_deref().map(Database::from_json);
@@ -258,8 +311,9 @@ const SESSION_KEY: &str = "jerp.session";
 /// this user may see. Browser: checked against the local data.
 pub async fn login(username: &str, password: &str) -> Result<(User, Database), String> {
     if remote() {
-        let json = call("login", &[("username", username.to_string()), ("password", password.to_string())]).await?;
+        let (json, rev) = call_rev("login", &[("username", username.to_string()), ("password", password.to_string())]).await?;
         let r: LoginResult = serde_json::from_str(&json).map_err(|e| format!("Bad response: {e}"))?;
+        show(rev);
         return Ok((r.user, r.db));
     }
     LOCAL.with(|l| {
@@ -274,8 +328,10 @@ pub async fn login(username: &str, password: &str) -> Result<(User, Database), S
 /// Sign out. Desktop: returns the signed-out data (careers page only).
 pub async fn logout() -> Option<Database> {
     if remote() {
-        let json = call("logout", &[]).await.ok()?;
-        return serde_json::from_str(&json).ok();
+        let (json, rev) = call_rev("logout", &[]).await.ok()?;
+        let db = serde_json::from_str(&json).ok()?;
+        show(rev);
+        return Some(db);
     }
     store_remove(SESSION_KEY);
     None
@@ -313,16 +369,33 @@ pub async fn startup_notice() -> Option<String> {
 ///
 /// `base` is the revision the screen was opened at: the server refuses to
 /// save a record that someone else changed since.
-pub async fn exec(user: String, cmd: Command, base: Option<u64>) -> Result<ExecResult, String> {
+///
+/// The flag is false when newer data is already on screen (a refresh
+/// overtook this reply): then show the outcome but keep the data.
+pub async fn exec(user: String, cmd: Command, base: Option<u64>) -> Result<(ExecResult, bool), String> {
     let env = Envelope { user, now: now(), cmd };
     if remote() {
         let req = serde_json::to_string(&env).map_err(|e| e.to_string())?;
         let mut args = vec![("req", req)];
-        if let Some(b) = base.filter(|_| is_server()) {
-            args.push(("rev", b.to_string()));
+        if is_server() {
+            args.push(("rev", base.unwrap_or_else(rev).to_string()));
+            // The same id on every try: the server runs the command only once,
+            // even when a reply was lost on the way back.
+            args.push(("request_id", jerp_request_id()));
         }
-        let json = call("execute", &args).await?;
-        return serde_json::from_str(&json).map_err(|e| format!("Bad response: {e}"));
+        let mut tries = 0;
+        let (json, rev) = loop {
+            match call_rev("execute", &args).await {
+                Err(e) if is_server() && e.starts_with(UNREACHABLE) && tries < 3 => {
+                    tries += 1;
+                    jerp_sleep(1000 * tries).await;
+                }
+                other => break other?,
+            }
+        };
+        let result: ExecResult = serde_json::from_str(&json).map_err(|e| format!("Bad response: {e}"))?;
+        let fresh = show(rev);
+        return Ok((result, fresh));
     }
     LOCAL.with(|l| {
         let mut guard = l.borrow_mut();
@@ -333,7 +406,7 @@ pub async fn exec(user: String, cmd: Command, base: Option<u64>) -> Result<ExecR
             *db = before; // keep memory and storage in step
             return Err(e);
         }
-        Ok(ExecResult { outcome, db: db.clone() })
+        Ok((ExecResult { outcome, db: db.clone() }, true))
     })
 }
 

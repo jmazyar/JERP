@@ -227,7 +227,65 @@ pub enum Command {
     Import { data: Box<Database> },
 }
 
+/// How to take back a command, from [`Database::execute_undoable`].
+pub struct Undo {
+    before: Box<Database>,
+    audit_len: usize,
+    replaced_log: Option<Vec<AuditEntry>>,
+}
+
 impl Command {
+    /// The existing record this command works on, if it works on one record.
+    /// A shared server uses it to refuse acting on a record that someone else
+    /// changed after the user opened it.
+    pub fn target(&self) -> Option<(EntityKind, Id)> {
+        use Command as C;
+        use EntityKind as K;
+        let t = match self {
+            C::Save { kind, record } => (*kind, record.get("id").and_then(|v| v.as_u64()).filter(|id| *id != 0)?),
+            C::Delete { kind, id } | C::SetStage { kind, id, .. } | C::Cancel { kind, id } => (*kind, *id),
+            C::ConfirmSalesOrder { id } | C::DeliverSalesOrder { id } | C::InvoiceSalesOrder { id } => (K::SalesOrder, *id),
+            C::ConvertLead { id } => (K::Lead, *id),
+            C::QuoteOpportunity { id } => (K::Opportunity, *id),
+            C::OrderPurchase { id } | C::ReceivePurchase { id } | C::BillPurchase { id } => (K::PurchaseOrder, *id),
+            C::PostInvoice { id } | C::RemindInvoice { id } => (K::Invoice, *id),
+            C::PostBill { id } => (K::Bill, *id),
+            C::PostJournal { id } => (K::JournalEntry, *id),
+            C::RegisterPayment { direction: PaymentDirection::Incoming, doc_id, .. } => (K::Invoice, *doc_id),
+            C::RegisterPayment { direction: PaymentDirection::Outgoing, doc_id, .. } => (K::Bill, *doc_id),
+            C::MatchBank { id, .. } | C::BookBank { id, .. } | C::UnmatchBank { id } => (K::BankTransaction, *id),
+            C::ReceiveReturn { id } | C::CreditReturn { id } => (K::ReturnOrder, *id),
+            C::RenewContract { id } => (K::Contract, *id),
+            C::SubmitRequisition { id } | C::DecideRequisition { id, .. } | C::OrderRequisition { id } => (K::Requisition, *id),
+            C::CompleteMaintenance { id } => (K::MaintenanceOrder, *id),
+            C::InvoiceProject { id } => (K::Project, *id),
+            C::RejectCandidate { id, .. }
+            | C::EmailCandidate { id, .. }
+            | C::AnonymizeCandidate { id }
+            | C::HireCandidate { id } => (K::Candidate, *id),
+            C::SubmitOffer { id } | C::DecideOffer { id, .. } | C::SendOffer { id } | C::RespondOffer { id, .. } => (K::Offer, *id),
+            C::StartWorkOrder { id } | C::CompleteWorkOrder { id } => (K::WorkOrder, *id),
+            C::DecideLeave { id, .. } => (K::LeaveRequest, *id),
+            C::DecideExpense { id, .. } => (K::ExpenseClaim, *id),
+            C::SetPassword { user_id, .. } => (K::User, *user_id),
+            C::RunDepreciation { .. }
+            | C::ImportBank { .. }
+            | C::AutoReconcile
+            | C::BillContracts { .. }
+            | C::RunMrp
+            | C::PlanMaintenance { .. }
+            | C::PurgeCandidates { .. }
+            | C::RunPayroll { .. }
+            | C::PayPayroll { .. }
+            | C::Apply { .. }
+            | C::UpdateSettings { .. }
+            | C::ResetDemo
+            | C::ClearAll
+            | C::Import { .. } => return None,
+        };
+        Some(t)
+    }
+
     pub fn label(&self) -> String {
         use Command as C;
         match self {
@@ -720,17 +778,15 @@ Probation period: 6 months. Vacation: 30 days per year."
         (q * 10_000.0).round() / 10_000.0
     }
 
-    /// Approved vacation days of an employee in a year (`YYYY`).
+    /// Approved vacation days of an employee in a year (`YYYY`). Leave over
+    /// New Year counts in both years (see [`LeaveRequest::days_by_year`]).
     pub fn leave_taken(&self, employee_id: Id, year: &str) -> f64 {
         self.leave_requests
             .iter()
-            .filter(|l| {
-                l.employee_id == Some(employee_id)
-                    && l.status == Approval::Approved
-                    && l.kind == LeaveKind::Vacation
-                    && l.start_date.starts_with(year)
-            })
-            .map(|l| l.days)
+            .filter(|l| l.employee_id == Some(employee_id) && l.status == Approval::Approved && l.kind == LeaveKind::Vacation)
+            .flat_map(|l| l.days_by_year())
+            .filter(|(y, _)| y == year)
+            .map(|(_, d)| d)
             .sum_exact()
     }
 
@@ -738,18 +794,27 @@ Probation period: 6 months. Vacation: 30 days per year."
 
     /// Authorise, apply atomically and audit a command.
     pub fn execute(&mut self, env: Envelope) -> Result<Outcome, String> {
+        self.execute_undoable(env).map(|(out, _)| out)
+    }
+
+    /// Like [`execute`](Self::execute), and also return how to take the
+    /// command back (when it could not be saved): see [`undo`](Self::undo).
+    pub fn execute_undoable(&mut self, env: Envelope) -> Result<(Outcome, Undo), String> {
         let ctx = Ctx::new(&env.user, &env.now);
         self.authorize(&ctx, &env.cmd)?;
         let label = env.cmd.label();
         // Roll back on error. The audit log is only appended to, so it is kept
-        // out of the copy (it is the largest part of the data).
+        // out of the copy (it is the largest part of the data), except when a
+        // backup import replaces it.
+        let replaced_log = matches!(env.cmd, Command::Import { .. }).then(|| self.audit_log.clone());
         let log = std::mem::take(&mut self.audit_log);
+        let audit_len = log.len();
         let backup = self.clone();
         self.audit_log = log;
         match self.apply(&ctx, env.cmd) {
             Ok(out) => {
                 self.audit(&ctx, label, &out);
-                Ok(out)
+                Ok((out, Undo { before: Box::new(backup), audit_len, replaced_log }))
             }
             Err(e) => {
                 let log = std::mem::take(&mut self.audit_log);
@@ -758,6 +823,17 @@ Probation period: 6 months. Vacation: 30 days per year."
                 Err(e)
             }
         }
+    }
+
+    /// Take back the command that returned `undo` (nothing may have run since).
+    pub fn undo(&mut self, undo: Undo) {
+        let mut log = std::mem::take(&mut self.audit_log);
+        *self = *undo.before;
+        match undo.replaced_log {
+            Some(old) => log = old,
+            None => log.truncate(undo.audit_len),
+        }
+        self.audit_log = log;
     }
 
     fn authorize(&self, ctx: &Ctx, cmd: &Command) -> Result<(), String> {
@@ -1182,6 +1258,73 @@ mod tests {
         assert!(v.candidates.is_empty() && v.audit_log.is_empty());
         let admin = db.users.iter().find(|u| u.role == Role::Admin).unwrap();
         assert_eq!(db.view_for(Some(admin)).payslips.len(), db.payslips.len());
+    }
+
+    #[test]
+    fn undo_restores_the_state_before_a_command() {
+        let mut db = Database::demo("2026-12-13");
+        let env = |cmd| Envelope { user: "admin".into(), now: "2026-12-13T10:00:00".into(), cmd };
+        db.execute(env(Command::RunMrp)).ok();
+        let before = serde_json::to_string(&db).unwrap();
+        let cid = db.customers[0].id;
+        let mut c = db.get_value(EntityKind::Customer, cid).unwrap();
+        c["notes"] = Value::String("changed".into());
+        let (_, undo) = db.execute_undoable(env(Command::Save { kind: EntityKind::Customer, record: c })).unwrap();
+        assert_ne!(serde_json::to_string(&db).unwrap(), before);
+        db.undo(undo);
+        assert_eq!(serde_json::to_string(&db).unwrap(), before, "a normal command");
+
+        let mut other = Database::demo("2026-12-13");
+        other.audit_log.clear();
+        let (_, undo) = db.execute_undoable(env(Command::Import { data: Box::new(other) })).unwrap();
+        db.undo(undo);
+        assert_eq!(serde_json::to_string(&db).unwrap(), before, "a backup import, which replaces the audit log");
+
+        let u = db.users[0].clone();
+        let key = u.session_key();
+        db.execute(env(Command::SetPassword { user_id: u.id, password: "a-new-password".into() })).unwrap();
+        assert_ne!(db.users[0].session_key(), key, "a new password ends sessions");
+    }
+
+    #[test]
+    fn leave_over_new_year_uses_both_allowances() {
+        let mut db = Database::demo("2026-12-13");
+        let emp = db.add(Employee {
+            first_name: "Nia".into(),
+            last_name: "Newyear".into(),
+            annual_leave_days: 30.0,
+            hire_date: "2020-01-01".into(),
+            ..Default::default()
+        });
+        let leave = |db: &mut Database, start: &str, end: &str, days: f64, status| {
+            db.add(LeaveRequest {
+                employee_id: Some(emp),
+                kind: LeaveKind::Vacation,
+                start_date: start.into(),
+                end_date: end.into(),
+                days,
+                status,
+                ..Default::default()
+            })
+        };
+        // Tue 29 Dec 2026 – Wed 6 Jan 2027: 3 working days in 2026, 4 in 2027.
+        let req = leave(&mut db, "2026-12-29", "2027-01-06", 7.0, Approval::Pending);
+        let parts = db.get::<LeaveRequest>(req).unwrap().days_by_year();
+        assert_eq!(parts, vec![("2026".to_string(), 3.0), ("2027".to_string(), 4.0)]);
+        let half = LeaveRequest { start_date: "2026-12-31".into(), end_date: "2027-01-04".into(), days: 1.0, ..Default::default() };
+        assert_eq!(half.days_by_year().iter().map(|p| p.1).sum::<f64>(), 1.0, "parts add up");
+
+        let decide = |db: &mut Database| {
+            db.execute(Envelope { user: "admin".into(), now: "2026-12-13T10:00:00".into(), cmd: Command::DecideLeave { id: req, approve: true } })
+        };
+        leave(&mut db, "2026-03-02", "2026-04-07", 28.0, Approval::Approved);
+        let err = decide(&mut db).unwrap_err();
+        assert!(err.contains("2 vacation days left in 2026"), "{err}");
+
+        db.get_mut::<LeaveRequest>(db.leave_requests.last().unwrap().id).unwrap().days = 27.0;
+        decide(&mut db).unwrap();
+        assert_eq!(db.leave_taken(emp, "2026"), 30.0);
+        assert_eq!(db.leave_taken(emp, "2027"), 4.0);
     }
 
     #[test]
