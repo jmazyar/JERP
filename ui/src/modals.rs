@@ -26,6 +26,7 @@ pub fn ModalHost() -> impl IntoView {
                 Modal::Payslip { id } => (true, print_payslip(id)),
                 Modal::Email { candidate_id, refresh } => (true, email_view(candidate_id, refresh)),
                 Modal::Reject { candidate_id, name, refresh } => (false, reject_view(candidate_id, name, refresh)),
+                Modal::Ask { title, message, confirm, danger, action } => (false, ask_view(title, message, confirm, danger, action)),
             };
             let dialog = NodeRef::<leptos::html::Div>::new();
             let trap = crate::focus::trap(dialog);
@@ -59,6 +60,26 @@ fn confirm_view(
                 c.set(reopen.and_then(|(k, id)| st.db.with_untracked(|d| d.get_value(k, id))));
             }
         });
+    };
+    view! {
+        <div class="modal-body">
+            <div class={if danger { "modal-icon danger" } else { "modal-icon" }}><Icon name={if danger { "alert" } else { "info" }}/></div>
+            <h3>{title}</h3>
+            <p class="muted">{message}</p>
+        </div>
+        <div class="modal-foot">
+            <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Cancel"</button>
+            <button class={if danger { "btn danger-solid" } else { "btn primary" }} on:click=go>{confirm}</button>
+        </div>
+    }
+    .into_any()
+}
+
+fn ask_view(title: String, message: String, confirm: String, danger: bool, action: std::sync::Arc<dyn Fn() + Send + Sync>) -> AnyView {
+    let st = use_app();
+    let go = move |_| {
+        st.modal.set(None);
+        action();
     };
     view! {
         <div class="modal-body">

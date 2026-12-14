@@ -12,6 +12,9 @@ fn acc(code: &str, name: &str, kind: AccountKind, description: &str) -> Account 
     Account { id: 0, code: code.into(), name: name.into(), kind, description: description.into() }
 }
 
+/// Account for customers' credit balances (credit notes not yet used or refunded).
+pub const CUSTOMER_CREDITS: &str = "2150";
+
 /// The standard chart of accounts. Codes are referenced by the posting logic.
 pub fn default_accounts() -> Vec<Account> {
     use AccountKind::*;
@@ -25,6 +28,7 @@ pub fn default_accounts() -> Vec<Account> {
         acc("2000", "Accounts payable", Liability, "Open vendor bills"),
         acc("2050", "Goods received not invoiced", Liability, "GR/IR clearing account"),
         acc("2100", "Output VAT", Liability, "VAT charged to customers"),
+        acc(CUSTOMER_CREDITS, "Customer credits", Liability, "Credit notes not yet set against invoices or refunded"),
         acc("2200", "Income tax payable", Liability, "Withheld employee income tax"),
         acc("2210", "Social security payable", Liability, "Withheld social contributions"),
         acc("2300", "Salaries payable", Liability, "Net salaries to pay"),
@@ -334,7 +338,8 @@ impl Seeder {
             }));
         }
         // first, last, title, dept, salary, manager index, hired months ago
-        let staff: [(&str, &str, &str, usize, f64, Option<usize>, i32); 12] = [
+        type Staff<'a> = (&'a str, &'a str, &'a str, usize, f64, Option<usize>, i32);
+        let staff: [Staff; 12] = [
             ("Sophie", "Wagner", "Chief Executive Officer", 0, 132_000.0, None, 60),
             ("Lukas", "Becker", "Head of Sales", 1, 92_000.0, Some(0), 48),
             ("Mia", "Schneider", "Account Executive", 1, 61_000.0, Some(1), 20),
@@ -416,7 +421,8 @@ impl Seeder {
     fn products(&mut self) {
         use ProductKind::*;
         let tax = self.db.settings.default_tax_rate;
-        let items: [(&str, &str, &str, ProductKind, &str, f64, f64, f64); 14] = [
+        type Item<'a> = (&'a str, &'a str, &'a str, ProductKind, &'a str, f64, f64, f64);
+        let items: [Item; 14] = [
             ("ALU-SHEET", "Aluminium sheet 2 mm", "Raw materials", Stockable, "sheet", 0.0, 18.0, 80.0),
             ("LED-MOD", "LED module 12 W", "Components", Stockable, "pcs", 0.0, 6.5, 200.0),
             ("DRV-24V", "LED driver 24 V", "Components", Stockable, "pcs", 0.0, 9.0, 60.0),

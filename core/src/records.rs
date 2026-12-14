@@ -37,7 +37,7 @@ pub trait Hooks {
     }
 }
 
-pub trait Record: Serialize + DeserializeOwned + Clone + Default + PartialEq + Hooks {
+pub trait Record: Serialize + DeserializeOwned + Clone + Default + PartialEq + Hooks + Send + Sync {
     const KIND: EntityKind;
     /// Name of the collection in the data file (`"invoices"`).
     const FIELD: &'static str;
@@ -1282,6 +1282,22 @@ impl Hooks for ReturnOrder {
             if inv.customer_id != self.customer_id {
                 return Err(format!("Invoice {} belongs to another customer", inv.number));
             }
+            if matches!(inv.status, InvoiceStatus::Draft | InvoiceStatus::Cancelled) {
+                return Err(format!("Invoice {} is not posted: nothing was sold yet", inv.number));
+            }
+            // Credited at the invoice's prices, discounts and tax (quantities
+            // are checked against the invoice by central validation).
+            for l in &mut self.lines {
+                let key = crate::validation::line_key(l);
+                if let Some(sold) = inv.lines.iter().find(|s| crate::validation::line_key(s) == key) {
+                    l.unit_price = sold.unit_price;
+                    l.discount_pct = sold.discount_pct;
+                    l.tax_rate = sold.tax_rate;
+                    if l.description.trim().is_empty() {
+                        l.description = sold.description.clone();
+                    }
+                }
+            }
         }
         if self.warehouse_id.is_none() {
             self.warehouse_id = db.warehouses.first().map(|w| w.id);
@@ -1303,10 +1319,12 @@ impl Hooks for ReturnOrder {
                 self.status = o.status;
                 self.number = o.number.clone();
                 self.journal_id = o.journal_id;
+                (self.credit_applied, self.customer_credit, self.refunded) = (o.credit_applied, o.customer_credit, o.refunded);
             }
             None => {
                 self.status = ReturnStatus::Draft;
                 self.journal_id = None;
+                (self.credit_applied, self.customer_credit, self.refunded) = (0.0, 0.0, 0.0);
             }
         }
     }

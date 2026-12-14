@@ -122,7 +122,18 @@ fn execute(state: tauri::State<'_, AppData>, req: String, audit_after: Option<St
     // The user comes from the backend session, never from the request.
     env.user = user_of(&inner.db, &inner.session).map(|u| u.username).unwrap_or_default();
     let own_password = matches!(&env.cmd, Command::SetPassword { user_id, .. } if inner.session.as_ref().is_some_and(|s| s.0 == *user_id));
-    let (outcome, undo) = inner.db.execute_undoable(env)?;
+    // Replacing everything keeps a copy of what was there (only if allowed:
+    // the engine checks the role again below).
+    let replaces_all = matches!(env.cmd, Command::Import { .. } | Command::ClearAll | Command::ResetDemo);
+    let copy = if replaces_all && user_of(&inner.db, &inner.session).is_some_and(|u| u.role == jerp_core::Role::Admin) {
+        Some(safety_copy(&state.dir, &inner.db).map_err(|e| format!("Nothing was changed: a safety copy of the current data could not be written ({e})"))?)
+    } else {
+        None
+    };
+    let (mut outcome, undo) = inner.db.execute_undoable(env)?;
+    if let Some(path) = copy {
+        outcome.message = format!("{} The data from before was saved as {}.", outcome.message, path.display());
+    }
     let mut changed = None;
     if let Some(store) = inner.store.as_mut() {
         match store.write_since(&inner.db, Some(undo.before())) {
@@ -151,6 +162,45 @@ fn execute(state: tauri::State<'_, AppData>, req: String, audit_after: Option<St
         _ => Delta::full(inner.db.view_for(user.as_ref())),
     };
     json(&SyncResult { outcome, delta })
+}
+
+/// How many safety copies are kept.
+const SAFETY_COPIES_KEPT: usize = 5;
+
+/// Write the whole data (a complete backup) to `safety-copies/` in the app
+/// data folder before it is replaced, and keep the newest few.
+fn safety_copy(dir: &Path, db: &Database) -> Result<PathBuf, String> {
+    let folder = dir.join("safety-copies");
+    fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let path = folder.join(format!("jerp-before-{}.json", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")));
+    let part = path.with_extension("json.part");
+    fs::write(&part, serde_json::to_vec(db).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    fs::rename(&part, &path).map_err(|e| e.to_string())?;
+    let mut old: Vec<PathBuf> = fs::read_dir(&folder)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("jerp-before-") && n.ends_with(".json")))
+        .collect();
+    old.sort();
+    let excess = old.len().saturating_sub(SAFETY_COPIES_KEPT);
+    for p in old.into_iter().take(excess) {
+        let _ = fs::remove_file(p);
+    }
+    Ok(path)
+}
+
+/// The Data Integrity Center's report (administrators and finance roles).
+#[tauri::command(async)]
+fn integrity(state: tauri::State<'_, AppData>) -> Result<String, String> {
+    let db = {
+        let g = state.lock()?;
+        match user_of(&g.db, &g.session) {
+            Some(u) if u.role == jerp_core::Role::Admin || u.role.can(Module::Finance) => g.db.clone(),
+            _ => return Err("Only administrators and finance can run the integrity check".into()),
+        }
+    };
+    // Checked on a copy, so the app stays usable meanwhile.
+    json(&db.integrity_check(&now()))
 }
 
 /// The complete data as a backup file (administrators only, passwords included
@@ -371,6 +421,7 @@ pub fn run() {
             logout,
             execute,
             export_backup,
+            integrity,
             startup_notice,
             save_file,
             data_location,
@@ -391,6 +442,25 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn safety_copies_are_complete_and_only_the_newest_are_kept() {
+        let dir = temp_dir("safety");
+        let folder = dir.join("safety-copies");
+        fs::create_dir_all(&folder).unwrap();
+        for i in 0..SAFETY_COPIES_KEPT + 2 {
+            fs::write(folder.join(format!("jerp-before-2020-01-0{i}_00-00-00.json")), "{}").unwrap();
+        }
+        fs::write(folder.join("notes.txt"), "kept").unwrap();
+        let db = Database::demo("2026-12-14");
+        let path = safety_copy(&dir, &db).unwrap();
+        let back = Database::from_json(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back.record_count(), db.record_count());
+        let copies = fs::read_dir(&folder).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("jerp-before-")).count();
+        assert_eq!(copies, SAFETY_COPIES_KEPT);
+        assert!(path.exists() && folder.join("notes.txt").exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -1731,7 +1731,23 @@ fn extras(kind: EntityKind, id: Id, d: &Database, st: AppState, open: RwSignal<O
             if let Some(je) = r.journal_id {
                 rows.push(MiniRow { kind: EntityKind::JournalEntry, id: je, text: d.title_of(EntityKind::JournalEntry, je), meta: "Credit note posting".into(), status: String::new() });
             }
-            mini_list("Linked documents", rows, st, open)
+            // How the credit was settled (read-only; shown once there is something to show).
+            let amounts: Vec<(&str, f64)> = [
+                ("Set against invoice", r.credit_applied),
+                ("Customer credit", r.customer_credit),
+                ("Refunded", r.refunded),
+            ]
+            .into_iter()
+            .filter(|(_, x)| x.abs() > 0.005)
+            .collect();
+            let settled = (!amounts.is_empty()).then(|| {
+                let cells = amounts
+                    .into_iter()
+                    .map(|(label, x)| view! { <div><span class="muted small">{label}</span><strong>{fmt::money(x, &cur)}</strong></div> })
+                    .collect_view();
+                view! { <section class="extra stats-row">{cells}</section> }
+            });
+            view! { {settled} {mini_list("Linked documents", rows, st, open)} }.into_any()
         }
         EntityKind::Budget => {
             let b = d.get::<jerp_core::Budget>(id).cloned().unwrap_or_default();

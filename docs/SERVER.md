@@ -90,7 +90,7 @@ The first build compiles JERP and takes a while. To skip building, use a ready-m
 - with `JERP_START=demo` (demo data is for trying JERP out only),
 - while the user `admin` still has the password `admin`.
 
-While it runs in production, **Load demo data** on the Data & backup page is refused too, because it would replace the company's data.
+While it runs in production, **Reset demo company** on the Data & backup page is refused too, because it would replace the company's data.
 
 `JERP_ADMIN_PASSWORD` is only used on the very first start, when the database is empty. Later password changes are made in the app (**Users & roles → Set password**).
 
@@ -186,11 +186,25 @@ JERP_BACKUP_DAYS=14
 JERP_TIMEZONE=Europe/Berlin
 ```
 
-Check that it works: `docker compose logs backup` shows `backup written: ...` or `BACKUP FAILED`.
+Each dump is checked right after it is written: `pg_restore --list` must be able to read it. A readable dump gets a marker file `<name>.ok`, and the **Server console** shows it as **Verified**. An unreadable one gets `<name>.bad`. Check the result with `docker compose logs backup`: it shows `backup written and checked: ...`, or `BACKUP FAILED` or `BACKUP CHECK FAILED`.
+
+**JERP backups made by the server.** The JERP server also writes *portable* backups into the same folder: `jerp-YYYY-MM-DDTHH-MM-SS.json.gz` holds the whole company in the same format as **Export backup**. It writes one every day at `JERP_BACKUP_EXPORT_AT` in `JERP_TIMEZONE` (default `02:30`; set it empty or `off` to switch this off) and keeps the newest `JERP_BACKUP_EXPORT_KEEP` of these automatic ones (default 14). An administrator can also make one at any time in the Server console. Those manual backups and the *Before restore* safety backups are never deleted automatically: remove old ones by hand. The files contain password hashes and are readable only by the server's user.
+
+The `backup` service makes `./backups` writable for the server (user id 10001). If you run the server without that service, give the folder to that user yourself: `sudo chown 10001 backups`.
 
 > ⚠️ A backup on the same machine does not protect you against losing the machine. Copy `./backups` somewhere else as well (another disk, encrypted cloud storage), for example with a nightly `rsync` or your usual backup tool.
 
 ### Restoring a backup
+
+**From the app (JERP backups).** Open **Administration → Server console → Backups**.
+
+1. Optional: click **Verify**. JERP reads the backup separately from the live data, checks it with the same validation as a restore and runs the data integrity check on it. The backup is marked **Verified** when it can be restored; the result also shows the number of records and critical integrity findings.
+2. Click **Restore**. JERP verifies the backup again, then writes a safety backup of the current data, listed as *Before restore*. If the backup fails the checks, or the safety backup cannot be written, nothing changes.
+3. Everyone, including you, signs in again.
+
+**Import backup** and **Start fresh** on the Data & backup page do *not* write a safety backup on the server: click **Create backup now** first.
+
+**Database dumps** (`*.dump`) are restored by hand:
 
 ```sh
 docker compose stop app
@@ -292,8 +306,35 @@ curl -s -H "Authorization: Bearer a-long-random-token" http://localhost:8080/met
 | `jerp_sign_ins_total` | counter | Successful sign-ins |
 | `jerp_failed_sign_ins_total` | counter | Sign-ins with a wrong username or password |
 | `jerp_maintenance_total` | counter | Times the server paused because the database could not confirm a save |
+| `jerp_integrity_findings{severity=...}` | gauge | Findings of the last data integrity check (every 30 minutes): `critical`, `warning`, `info` |
+| `jerp_last_backup_age_seconds` | gauge | Age of the newest backup in the backup folder (database dump or JERP backup) |
 
-Useful alerts: `jerp_up == 0` or `jerp_database_reachable == 0` for more than a minute; a rising `jerp_commands_total{result="failed"}`; a burst of `jerp_failed_sign_ins_total`.
+`jerp_integrity_findings` appears after the first check (about 5 minutes after the start; later checks are skipped while nothing has changed), and `jerp_last_backup_age_seconds` once the backup folder holds a backup. Alert on a missing `jerp_last_backup_age_seconds` too.
+
+**Recommended alerts:**
+
+| Alert | Condition | Act |
+|---|---|---|
+| Server down | `jerp_up == 0` or `jerp_database_reachable == 0` for 2 minutes | See [How it behaves when something fails](#-how-it-behaves-when-something-fails) |
+| Data integrity | `jerp_integrity_findings{severity="critical"} > 0` | Open **Administration → Data integrity** in the app, and have the findings fixed the same day |
+| No recent backup | `jerp_last_backup_age_seconds > 26 * 3600` | `docker compose logs backup`; check disk space |
+| Failing requests | `rate(jerp_commands_total{result="failed"}[5m]) > 0` | `docker compose logs app` |
+| Password guessing | `increase(jerp_failed_sign_ins_total[10m]) > 20` | Check the log for the user names involved |
+| Slow server | 95th percentile of `jerp_command_duration_seconds` above 2 s for 10 minutes | See [Sizing and performance](#-sizing-and-performance) |
+
+### Server console
+
+You don't need these commands for everyday checks. **Administration → Server console** in the app shows the same information to administrators:
+
+- health, version, mode, uptime, records and the age of the last backup;
+- signed-in users, each with a **Sign out** button;
+- counts of commands, conflicts, refusals and failures since the start, the response time (95th percentile) and failed sign-ins;
+- the last integrity check;
+- the backups, with **Create backup now**, **Verify**, **Download** and **Restore** (database dumps are listed with their check result; restore them by hand, see [Restoring a backup](#restoring-a-backup));
+- recent server events (the last 200, also written to the log);
+- the server's settings, read-only (never passwords, tokens or the database address).
+
+It refreshes every 10 seconds. The console is available on a company server only, to administrators. The [user guide](GUIDE.md#server-console) describes each part.
 
 ### Logs
 
@@ -314,13 +355,31 @@ JERP_LOG=json
 
 ## 🛡 How it behaves when something fails
 
-**The database goes away.** If saving fails, the change is taken back and the person sees an error; nothing unsaved is ever shown. If the server cannot tell whether a change was saved, it pauses: it stops serving data, `/health/ready` reports `503`, `jerp_up` becomes 0 and people see *"JERP is paused because the company database cannot be reached ..."*. Every few seconds it tries to read the database again and **continues by itself** as soon as it can (log: `database is back; serving data again`). Nobody needs to restart anything. At start-up the server waits up to about a minute for the database. A database that stops answering (for example a network cut) counts as gone after 20 seconds instead of leaving people waiting. If a backup was being restored at that moment, everybody signs in again once the data is back.
+**The database goes away.** If saving fails, the change is taken back and the person sees an error; nothing unsaved is ever shown. If the server cannot tell whether a change was saved, it pauses: it stops serving data, `/health/ready` reports `503`, `jerp_up` becomes 0 and people see *"JERP is paused because the company database cannot be reached ..."*. Every 3 seconds it tries to read the database again and **continues by itself** as soon as it can (log and Server console event: `The data was read back from the database; serving data again`). Nobody needs to restart anything. At start-up the server waits up to about a minute for the database. A database that stops answering (for example a network cut) counts as gone after 20 seconds instead of leaving people waiting. If a backup was being restored at that moment, everybody signs in again once the data is back.
 
 **A second server on the same database.** Only one JERP server may use a company database at a time (it holds a PostgreSQL advisory lock). A second one refuses to start with *"Another JERP server is already using this database."* To move the server, stop the old one first.
 
 **Two people edit the same record.** Every saved change gets a revision number. If someone saves a record that a colleague changed after they opened it, the save is refused (counted as `conflict`) instead of overwriting the colleague's work. The person reopens the record and repeats their change.
 
 **A lost connection.** Every command carries a request id. If the browser sends a command again after a dropped connection, the server returns the first result instead of booking a payment, payroll run or posting twice.
+
+- The server stores a fingerprint of each command with its id, and remembers ids for 30 days. An id sent again with a *different* command is refused (`409`).
+- Commands that move money, stock or payroll, and imports and resets, must carry an id; without one they are refused (`428`). The JERP app always sends one.
+- Repeated requests are counted in `jerp_replayed_requests_total`.
+
+**Reconnecting after an outage.** When the server reconnects to the database, it compares the database's latest revision with the last one it saved itself. If they differ, for example because a commit's answer was lost or someone wrote to the database directly, the server pauses (maintenance) and reads all data again before it accepts changes. The Server console's **Recent events** shows this as *Maintenance: … reading the data again*. An outdated copy in memory can never overwrite newer data.
+
+**Invalid data is never saved.** Every change is checked as a whole before it is stored:
+
+- dates must exist on the calendar, and an end can't be before its start;
+- amounts must be within a sane range;
+- links must point to existing records;
+- journal entries must balance;
+- payments can't exceed what is open;
+- returns can't exceed what was sold;
+- posted documents can't be changed or deleted, only reversed.
+
+If any check fails, the whole change is refused. A backup being imported is checked the same way.
 
 **A crash or power cut.** Each change is written in one transaction: completely or not at all.
 
@@ -334,7 +393,7 @@ JERP_LOG=json
 - **Replies are gzip-compressed**, so the data and the web app travel at a fraction of their size.
 - Changes are saved one at a time (so nobody writes over half of someone else's change), while reading runs side by side.
 - **Large backups** can be imported up to `JERP_MAX_REQUEST_MB` (default 256 MB).
-- Run PostgreSQL on a disk with enough free space for the database plus `JERP_BACKUP_DAYS` days of backups.
+- Keep enough free disk space for the database, `JERP_BACKUP_DAYS` days of database dumps and `JERP_BACKUP_EXPORT_KEEP` JERP backups, plus the manual and *Before restore* backups you keep.
 
 ---
 
@@ -355,8 +414,10 @@ JERP_LOG=json
 | *"JERP is paused because the company database cannot be reached"* | Check `docker compose ps db` and `docker compose logs db` (disk full? container stopped?). JERP continues by itself when the database is back |
 | Everybody was signed out | Normal after a restart, an update or a restored/imported backup |
 | Import of a large backup fails | Raise `JERP_MAX_REQUEST_MB` and restart `app`. If behind your own proxy, raise its upload limit too |
-| *"This backup was made by a newer version of JERP"* | Update the server first, then import |
-| No new files in `./backups` | `docker compose logs backup`. Check `JERP_BACKUP_AT`, `JERP_TIMEZONE` and free disk space |
+| *"This file was made by a newer version of JERP"* | Update the server first, then import |
+| *"The backup folder ... is not writable for the server"* | Run `sudo chown 10001 backups` next to `docker-compose.yml` (the `backup` service normally does this) and restart `app` |
+| *"Nothing was restored ..."* | The backup failed verification, or the safety backup could not be written (disk full?). Nothing changed. Read the message, check free space, and try another backup |
+| No new files in `./backups` | `docker compose logs backup` (database dumps) and the Server console's **Recent events** (JERP backups). Check `JERP_BACKUP_AT`, `JERP_BACKUP_EXPORT_AT`, `JERP_TIMEZONE` and free disk space |
 | `/metrics` answers 401 | Send `Authorization: Bearer <JERP_METRICS_TOKEN>` |
 
 ---
@@ -383,6 +444,8 @@ Set these in `.env` next to `docker-compose.yml`, then run `docker compose --pro
 | `JERP_LOG` | `json` for JSON log lines, `text` otherwise | `text` |
 | `JERP_METRICS_TOKEN` | If set, `/metrics` needs `Authorization: Bearer <token>` | open |
 | `JERP_MAX_REQUEST_MB` | Largest request in MB, e.g. a backup being imported | `256` |
+| `JERP_BACKUP_EXPORT_AT` | Time of the server's daily JERP backup (`.json.gz`), in `JERP_TIMEZONE`. Empty or `off`: none | `02:30` |
+| `JERP_BACKUP_EXPORT_KEEP` | How many automatic JERP backups to keep (manual and *Before restore* ones are kept) | `14` |
 
 Set inside the container by `docker-compose.yml` and the image; change them only if you run the server without the compose file:
 
@@ -391,6 +454,7 @@ Set inside the container by `docker-compose.yml` and the image; change them only
 | `DATABASE_URL` | PostgreSQL connection, e.g. `postgres://jerp:secret@db:5432/jerp` | required |
 | `JERP_LISTEN` | Address and port the server listens on | `0.0.0.0:8080` |
 | `JERP_WEB_DIR` | Folder with the built web app | `/app/web` in the image |
+| `JERP_BACKUP_DIR` | Folder for JERP backups (also lists the database dumps), mounted from `./backups`. Must be writable for user id 10001 | `/app/backups` |
 
 **Everyday commands:**
 
@@ -406,6 +470,8 @@ docker compose down -v --rmi all          # remove everything, INCLUDING THE DAT
 
 ## 🧪 Testing a server
 
+> To test the whole system after a change, before a release, or as part of building it, use `scripts/test.sh` (see [TESTING.md](TESTING.md)). It runs every test below in Docker. This section explains how to run the server tests by hand.
+
 The repository has test scripts in `server/tests/` that run against a live server. They need a **test server** started with `JERP_MODE=development` and `JERP_START=demo` on an empty database, and they change its data: never point them at your real company.
 
 Start a separate test stack next to (not instead of) your real one:
@@ -417,14 +483,14 @@ docker compose -p jerp-test --env-file test.env up -d --build --wait db app
 
 | Script | What it checks | Run |
 |---|---|---|
-| `multi_user.py` | Several people at once: sign-in, permissions, conflicting edits refused, repeated requests, colleagues' changes | `python3 server/tests/multi_user.py http://localhost:8081` |
-| `browser.py` | The real web app in Chromium: sign-in, two people editing one record, period closing, idle sign-out, no crashes | in the Playwright image, see below |
+| `multi_user.py` | Several people at once: sign-in, permissions, conflicting edits refused, repeated requests, colleagues' changes, the Server console's backups and integrity check | `python3 server/tests/multi_user.py http://localhost:8081` |
+| `browser.py` | The real web app in Chromium: sign-in, two people editing one record, period closing, Server console, data integrity, idle sign-out, no crashes | in the Playwright image, see below |
 | `upgrade.py` | A database written by an older server still works after updating | `before` on the old server, then `after` on the new one |
 | `load.py` | Many simultaneous users, optionally with a large company | `python3 server/tests/load.py http://localhost:8081 --users 50 --seconds 60` |
 
 `multi_user.py`, `upgrade.py` and `load.py` need only Python 3 (standard library). Run them from the repository folder.
 
-**More `multi_user.py` checks** are switched on with shell commands in environment variables: `RESTART_CMD` (restart the server), `DB_STOP_CMD` and `DB_START_CMD` (database outage and recovery), `SECOND_SERVER_CMD` (a second server must refuse to start), and `IDLE_SECONDS` (the server's `JERP_SESSION_MINUTES` in seconds, to test idle sign-out).
+**More `multi_user.py` checks** are switched on with shell commands in environment variables: `RESTART_CMD` (restart the server), `DB_STOP_CMD` and `DB_START_CMD` (database outage and recovery), `SECOND_SERVER_CMD` (a second server must refuse to start), `PSQL_CMD` (runs `psql` on the company database: another writer while the server's connection is lost), and `IDLE_SECONDS` (the server's `JERP_SESSION_MINUTES` in seconds, to test idle sign-out).
 
 **Browser tests**, with nothing installed on the host:
 

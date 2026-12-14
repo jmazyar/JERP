@@ -1184,6 +1184,12 @@ pub struct ReturnOrder {
     pub lines: Vec<DocLine>,
     pub journal_id: Option<Id>,
     pub notes: String,
+    /// Of the credit: the part set against the invoice's open amount.
+    pub credit_applied: f64,
+    /// Of the credit: the part kept as the customer's credit (account 2150).
+    pub customer_credit: f64,
+    /// Of the customer credit: the part paid back from the bank.
+    pub refunded: f64,
 }
 
 /// A recurring agreement: service, subscription, maintenance or support.

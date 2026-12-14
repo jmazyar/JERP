@@ -36,7 +36,7 @@ Step-by-step help for everyday tasks. Try each step with the demo company before
 | send a payment reminder | [8 → Payment reminders](#payment-reminders-dunning) |
 | plan a budget, file VAT | [8 → Budgets](#budgets) · [8 → Reports](#reports) |
 | give a customer special prices | [3 → Price lists](#price-lists) |
-| take goods back and credit them | [3 → Returns and credit notes](#returns-and-credit-notes) |
+| take goods back, credit or refund them | [3 → Returns and credit notes](#returns-and-credit-notes) |
 | bill a subscription or service contract | [3 → Contracts and subscriptions](#contracts-and-subscriptions) |
 | set sales targets | [2 → Sales quotas](#sales-quotas) |
 | write help articles for support | [4 → Knowledge base](#knowledge-base) |
@@ -52,6 +52,9 @@ Step-by-step help for everyday tasks. Try each step with the demo company before
 | delete old applicant data | [10 → Candidate privacy](#candidate-privacy) |
 | see time to hire and best sources | [10 → Recruiting reports](#recruiting-reports) |
 | invoice project hours | [11 → Invoice project time](#invoice-project-time) |
+| back up my data, or get it back after an import or reset | [12 → Data & backup](#data--backup) |
+| check that the books and records add up | [12 → Data integrity](#data-integrity) |
+| see who is signed in, make or restore a server backup | [12 → Server console](#server-console) |
 
 > The pictures in this guide are drawn to match the app's layout. Your screen may differ slightly depending on window size, theme and role.
 
@@ -220,10 +223,12 @@ When you pick a product on a quote, order or invoice for that customer, the pric
 
 <img src="icons/returns.svg" width="32" align="right"/>
 
-1. **Returns → New**, or **New return** on a posted invoice or an account. Choose the customer, the original invoice (optional), the warehouse and the returned lines, and write the reason.
+1. **Returns → New**, or **New return** on a posted invoice or an account. Choose the customer, the original invoice, the warehouse and the returned lines, and write the reason. With an invoice, each returned line must be on that invoice, and JERP takes the price, discount and VAT from the invoice. You can return at most what the invoice sold, minus earlier returns: JERP tells you how much is left.
 2. **Receive goods** when the parcel arrives. Products go back into stock at their current cost, and the value is booked back from cost of goods sold to inventory.
-3. **Issue credit note.** With an original invoice, its open amount goes down (and its status follows: *Partial* or *Paid*). Without one, the amount is booked as a refund from the bank. Returns of services only can be credited right away.
-4. **Print credit note** gives a printable credit note for the customer.
+3. **Issue credit note.** The credit first settles what the invoice still has open (its status follows: *Partial* or *Paid*). Whatever is left becomes the customer's **credit** (account 2150 *Customer credits*). No money leaves the bank at this point. Returns of services only can be credited right away. A return without an invoice is an exception: only a manager or administrator can credit it.
+   *Example:* invoice 1,000, the customer paid 800, goods worth 300 come back: 200 settles the invoice (now *Paid*), and 100 is kept as customer credit.
+4. **Refund to customer** (managers and administrators) pays the customer credit back from the bank, once. Use it only when the customer wants the money rather than the credit.
+5. **Print credit note** gives a printable credit note for the customer.
 
 ### Contracts and subscriptions
 
@@ -610,6 +615,8 @@ Company name, address, tax number, currency, default VAT rate, payment terms, in
 - **Import backup** replaces the current data with a backup after you confirm.
 - **Reset demo company** loads the demo data again.
 - **Start fresh** removes all business records and keeps your users and settings.
+- **Safety copies.** Before **Import backup**, **Reset demo company** or **Start fresh** replaces your data in the desktop or mobile app, JERP saves the data from before to the `safety-copies` folder next to `jerp.sqlite`. It keeps the last 5. The message after the action names the file, and **Import backup** brings it back. On a company server, **Restore** in the [Server console](#server-console) saves such a copy first, but **Import backup** and **Start fresh** do not: click **Create backup now** in the Server console before you use them.
+- A backup is checked before it replaces anything. A backup with broken links or impossible values is refused, and your current data stays as it was.
 
 **Working as a team (company server).** When your company runs the JERP server (see the [company server administrator guide](SERVER.md)), everyone opens JERP in the browser and works on the same data. The bottom of the sidebar says **Company server**. Colleagues' changes appear on your screen within about 15 seconds, or as soon as you switch back to the JERP window. If you save a record that a colleague changed after you opened it, JERP does not overwrite their work: close the panel, open the record again to see their changes, and make yours.
 
@@ -618,6 +625,36 @@ Company name, address, tax number, currency, default VAT rate, payment terms, in
 ### Audit log
 
 Every change, with time, user and description. Use it to answer "who changed this, and when?"
+
+### Data integrity
+
+**Administration → Data integrity** (administrators, managers and accountants) checks that everything adds up. It looks at 15 areas:
+
+- the ledger, receivables, payables, inventory value, payroll, VAT and fixed assets;
+- sales and returns, purchasing, contracts, and HR and leave;
+- links between documents, duplicate records, dates, and the audit log.
+
+How to use it:
+
+- **Run full check** checks everything again. The header shows when the last check ran. A check only reads your data; it never changes anything.
+- Each area card shows **✓ Healthy**, or how many **critical** findings, **warnings** and notes it has. Click a card to list only that area's findings.
+- Each finding names the record (click it to open the record), what was **expected**, what was **actual**, and a **suggestion** for fixing it. Fix a finding with a normal correction, for example a reversal and a new entry. Never edit the data directly.
+- **Export diagnostic report** saves the full report as a file, ready to send to whoever supports your installation.
+
+Every change is already checked when it is saved, so findings are rare. Critical findings mean money or stock figures disagree; look at them the same day. On a company server, the server also runs the check by itself every 30 minutes, so your IT administrator can be alerted to critical findings.
+
+### Server console
+
+On a company server, **Administration → Server console** (administrators only) shows the server's state:
+
+- **Health**: whether the database is reachable, the version, how long the server has been running and the time of the last backup. A **Maintenance** banner appears while the server cannot reach its database; it continues by itself.
+- **Activity** since the server started: signed-in users, saved changes (**Commands OK**), **Conflicts**, **Refused** and **Failed** changes, response time and failed sign-ins.
+- **Data integrity**: a summary of the last check, with a link to the full report.
+- **Signed-in users**: click **Sign out** to end someone's session, for example on a lost laptop.
+- **Backups**: **Create backup now** writes a backup on the server. **Verify** checks a backup without touching the live data. **Download** saves a copy as a backup file, which also works with **Import backup**. **Restore** puts a backup back: JERP first saves a copy of the current data (listed as *Before restore*), and afterwards everyone has to sign in again. By default the server also makes one by itself every night. Database copies (marked *Database*) are restored by your IT administrator ([server guide](SERVER.md#restoring-a-backup)).
+- **Recent events** and the server's **Settings**, which are read-only because they are set on the server.
+
+The page refreshes every 10 seconds.
 
 ---
 
@@ -693,6 +730,14 @@ Every record's side panel ends with a **Comments** box. Write a note for your co
 | "Every statement line is already reconciled" | Nothing is left to auto-match. Import a newer statement. |
 | "… is not overdue yet" / "A reminder was already sent today" | Reminders are possible only after the due date and once per day. |
 | "Receive the goods before issuing the credit" | Click **Receive goods** on the return first. |
+| "only … of '…' can still be returned (invoice … sold …, … already returned)" | You can't return more than the invoice sold, minus earlier returns. Lower the quantity. |
+| "'…' is not on invoice …" | Every returned line must come from the original invoice. Choose a product from that invoice. |
+| "Credits for invoice … would exceed its total" | That invoice has already been credited in full. |
+| "A return without an invoice needs a manager or administrator to issue the credit" | Choose the original invoice on the return, or ask a manager to click **Issue credit note**. |
+| "Only a manager or administrator can refund money to a customer" | Ask a manager to click **Refund to customer**. The customer credit stays booked until then. |
+| "'…' is not a valid date" | The date doesn't exist on the calendar, for example 30 February. Pick it from the date picker. |
+| "… is posted and cannot be changed; reverse it and enter a correction" | Posted documents and journal entries are final. Reverse the entry and enter a correction. |
+| "… refers to a … that does not exist" | A linked record was deleted, or the import file is incomplete. Choose an existing record. |
 | "Nothing to bill: every active contract is billed up to date" | All contract periods that have started are already invoiced. |
 | "Only submitted requests can be approved or rejected" | Click **Submit for approval** on the purchase request first. |
 | "Choose a vendor on the request first" | Set a vendor on the request, or a preferred vendor on its products. |
@@ -708,6 +753,7 @@ Every record's side panel ends with a **Comments** box. Write a note for your co
 | "Only managers and HR can change employee records" | Employees can file their own time off and expenses, but only managers, HR and admins edit people records. |
 | "The opportunity '…' is marked as lost. Reopen it before confirming this quote" | Move the opportunity back to an open stage, then confirm the quote. Marking a deal lost cancels its open quotes automatically. |
 | "JERP cannot read your company file …" or "… its database … Nothing was changed." | JERP stopped to protect your data. Close it, copy the named file somewhere safe, then remove it or replace it with a backup and start JERP again. |
+| "Nothing was changed: a safety copy of the current data could not be written …" | Before replacing your data, JERP could not save a copy of it (for example, the disk is full). Free some space and try again. |
 | "This backup contains no passwords, so nobody could sign in" | The file was not made with **Export backup** (for example a copy saved by hand). Export a new backup as an administrator. |
 | "Save your changes first" | You edited the form and then clicked a workflow button. Click **Save** (or close the panel to discard), then the button again. |
 | "Someone else changed this after you opened it" | Company server only: a colleague changed this record (or the company settings) while you had it open. Close the panel, open it again and repeat your change. |

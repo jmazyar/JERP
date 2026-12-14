@@ -45,6 +45,16 @@ services:
       JERP_LOG: ${JERP_LOG:-text}
       JERP_METRICS_TOKEN: ${JERP_METRICS_TOKEN:-}
       JERP_MAX_REQUEST_MB: ${JERP_MAX_REQUEST_MB:-256}
+      TZ: ${JERP_TIMEZONE:-UTC}
+      # Portable JERP backups (exports) written by the server, next to the
+      # database dumps of the backup service. Empty JERP_BACKUP_EXPORT_AT: none.
+      JERP_BACKUP_DIR: /app/backups
+      JERP_BACKUP_EXPORT_AT: ${JERP_BACKUP_EXPORT_AT-02:30}
+      JERP_BACKUP_EXPORT_KEEP: ${JERP_BACKUP_EXPORT_KEEP:-14}
+    volumes:
+      # Must be writable for the server's user (id 10001): the backup service
+      # sets this up; otherwise run `sudo chown 10001 backups`.
+      - ./backups:/app/backups
     healthcheck:
       test: ["CMD", "/app/jerp-server", "--ready"]
       interval: 15s
@@ -69,7 +79,9 @@ services:
       - caddy-data:/data
 
   # Nightly backup of the whole database into ./backups (kept JERP_BACKUP_DAYS days),
-  # plus one each time it starts. Times are in JERP_TIMEZONE (e.g. Europe/Berlin).
+  # plus one each time it starts, each checked with pg_restore --list (marker
+  # <name>.ok, shown as verified in the server console). Also makes ./backups
+  # writable for the app (user id 10001). Times are in JERP_TIMEZONE (e.g. Europe/Berlin).
   backup:
     image: postgres:17
     restart: unless-stopped

@@ -18,7 +18,17 @@
 //!   which revision the screen showed; if someone else changed it since, the
 //!   command is refused instead of overwriting their work.
 //! * **No double bookings.** A command sent again with the same request id
-//!   (after a lost connection) returns the first result instead of running twice.
+//!   (after a lost connection) returns the first result instead of running
+//!   twice. The id is bound to its command (a fingerprint is stored with it):
+//!   the same id with another command is refused (409). Commands that affect
+//!   money or stock must carry a request id (428 without one).
+//! * **Never writes over newer data.** After connecting to the database again,
+//!   the stored revision is compared with the last one this server saved; if
+//!   it differs, the data is read back (maintenance) before anything is written.
+//! * **Administration** (`/api/admin_*`): status, sessions, backups (portable
+//!   exports in `JERP_BACKUP_DIR`, daily and on demand, verified in isolation,
+//!   restored after a safety export), events and the integrity check
+//!   (`/api/integrity`, also every 30 minutes when the data changed).
 //! * **One server per database** (PostgreSQL advisory lock).
 //!
 //! Settings (environment variables):
@@ -36,7 +46,13 @@
 //! | `JERP_LOG` | `json` for JSON log lines | text |
 //! | `JERP_MAX_REQUEST_MB` | Largest request, e.g. a backup being restored | `256` |
 //! | `JERP_METRICS_TOKEN` | If set, `/metrics` needs `Authorization: Bearer <token>` | open |
+//! | `JERP_BACKUP_DIR` | Folder of the backups (exports written here, database dumps listed) | `/app/backups` |
+//! | `JERP_BACKUP_EXPORT_AT` | Daily automatic export at `HH:MM` (empty or `off`: none) | `02:30` |
+//! | `JERP_BACKUP_EXPORT_KEEP` | How many automatic exports are kept | `14` |
 
+mod admin;
+mod backup;
+mod idempotency;
 mod metrics;
 mod pg;
 
@@ -50,7 +66,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use jerp_core::{Command, Ctx, Database, Delta, EntityKind, Envelope, ExecResult, Id, LoginResult, Module, Outcome, SyncResult, User, SCHEMA_VERSION};
+use jerp_core::{Command, Ctx, Database, Delta, EntityKind, Envelope, ExecResult, Id, LoginResult, Module, Outcome, SyncResult, Undo, User, SCHEMA_VERSION};
 use serde_json::Value;
 use tokio::sync::RwLock;
 use tower_http::compression::{CompressionLayer, CompressionLevel};
@@ -59,6 +75,10 @@ use tower_http::services::{ServeDir, ServeFile};
 const COOKIE: &str = "jerp_session";
 const MAINTENANCE: &str =
     "JERP is paused because the company database cannot be reached. It continues by itself as soon as the database is back.";
+const CHANGED_MEANWHILE: &str =
+    "The company data changed in the database meanwhile. JERP reads it again; your change was not saved. Try again in a moment.";
+/// Longest accepted request id (the web app sends UUIDs).
+const MAX_REQUEST_ID: usize = 100;
 
 /// The company data and its database.
 struct Data {
@@ -111,6 +131,14 @@ struct App {
     sessions: Arc<Mutex<HashMap<String, Session>>>,
     cfg: Arc<Config>,
     metrics: Arc<metrics::Metrics>,
+    /// Notable events for administrators.
+    events: Arc<admin::Events>,
+    /// The latest integrity check and the revision it checked.
+    integrity: Arc<Mutex<Option<(u64, jerp_core::IntegrityReport)>>>,
+    backups: Arc<backup::Config>,
+    /// One backup or restore at a time.
+    backup_ops: Arc<tokio::sync::Mutex<()>>,
+    started_at: String,
 }
 
 type Failure = (StatusCode, String);
@@ -216,8 +244,20 @@ async fn run() -> Result<(), String> {
         sessions: Arc::new(Mutex::new(HashMap::new())),
         cfg: Arc::new(cfg),
         metrics: Arc::default(),
+        events: Arc::default(),
+        integrity: Arc::default(),
+        backups: Arc::new(backup::Config::from_env()),
+        backup_ops: Arc::default(),
+        started_at: now(),
     };
+    app.events.info(format!("JERP server {} started", env!("CARGO_PKG_VERSION")));
+    let dir = app.backups.dir.clone();
+    if let Ok(Err(e)) = tokio::task::spawn_blocking(move || backup::check_writable(&dir)).await {
+        app.events.warn(e);
+    }
     tokio::spawn(recover(app.clone()));
+    tokio::spawn(admin::export_task(app.clone()));
+    tokio::spawn(admin::integrity_task(app.clone()));
     let index = format!("{web}/index.html");
     // Restoring a backup sends the whole company in one request.
     let max_request = setting("JERP_MAX_REQUEST_MB", "256").parse::<usize>().unwrap_or(256) * 1024 * 1024;
@@ -256,32 +296,62 @@ async fn shutdown() {
 }
 
 /// In maintenance, read the data back from the database as soon as it answers.
+/// When the connection was lost, connect again and check that the database
+/// still holds what this server saved last (else read it back first).
 /// Also forgets old request ids now and then.
 async fn recover(app: App) {
     let mut pruned = Instant::now();
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;
-        if app.data.read().await.broken.is_none() {
-            if pruned.elapsed() > Duration::from_secs(3600) {
-                pruned = Instant::now();
-                app.data.write().await.store.prune_requests().await;
-            }
-            continue;
-        }
-        let mut data = app.data.write().await;
-        match data.store.load().await {
-            Ok((db, revs)) => {
-                let committed = data.store.committed_rev().await.unwrap_or(0);
-                data.reloaded(db, revs, committed);
-                data.broken = None;
-                if std::mem::take(&mut data.sign_out_on_recover) {
-                    app.end_all_sessions();
+        let (broken, check) = {
+            let data = app.data.read().await;
+            (data.broken.is_some(), data.store.needs_reconnect() || data.store.diverged().is_some())
+        };
+        if broken {
+            reload(&app).await;
+        } else if check {
+            let mut data = app.data.write().await;
+            if data.broken.is_none() && data.store.needs_reconnect() {
+                match data.store.reconnect_if_needed().await {
+                    Ok(()) => tracing::info!("connected to the database again"),
+                    Err(e) => tracing::warn!("cannot connect to the database: {e}"),
                 }
-                tracing::info!("database is back; serving data again");
             }
-            Err(e) => tracing::warn!("still waiting for the database: {e}"),
+            if let (None, Some(e)) = (&data.broken, data.store.diverged()) {
+                enter_maintenance(&app, &mut data, false, &e.to_string());
+            }
+        } else if pruned.elapsed() > Duration::from_secs(3600) {
+            pruned = Instant::now();
+            app.data.write().await.store.prune_requests().await;
         }
     }
+}
+
+/// Read the data back from the database and serve it again.
+async fn reload(app: &App) {
+    let mut data = app.data.write().await;
+    match data.store.load().await {
+        Ok((db, revs)) => {
+            let committed = data.store.committed_rev().await.unwrap_or(0);
+            data.reloaded(db, revs, committed);
+            data.broken = None;
+            if std::mem::take(&mut data.sign_out_on_recover) {
+                app.end_all_sessions();
+            }
+            drop(data);
+            app.events.info("The data was read back from the database; serving data again");
+            admin::check_soon(app);
+        }
+        Err(e) => tracing::warn!("still waiting for the database: {e}"),
+    }
+}
+
+/// Stop serving data until it has been read back from the database.
+fn enter_maintenance(app: &App, data: &mut Data, everyone_out: bool, why: &str) {
+    data.broken = Some(MAINTENANCE.into());
+    data.sign_out_on_recover |= everyone_out;
+    app.metrics.maintenance();
+    app.events.error(format!("Maintenance: {why}"));
 }
 
 /// `GET /health/ready`: 200 when the data is served and the database answers.
@@ -305,6 +375,9 @@ async fn metrics_page(State(app): State<App>, headers: HeaderMap) -> Response {
     }
     let idle = app.cfg.idle;
     let sessions = app.sessions.lock().map(|s| s.values().filter(|s| s.seen.elapsed() < idle).count()).unwrap_or(0);
+    let dir = app.backups.dir.clone();
+    let last_backup_age = tokio::task::spawn_blocking(move || backup::newest(&dir)).await.ok().flatten().map(|(_, age)| age);
+    let integrity = app.integrity.lock().ok().and_then(|r| r.as_ref().map(|(_, r)| admin::counts(r)));
     let gauges = {
         let data = app.data.read().await;
         metrics::Gauges {
@@ -313,6 +386,8 @@ async fn metrics_page(State(app): State<App>, headers: HeaderMap) -> Response {
             sessions,
             records: data.db.record_count(),
             revision: data.rev,
+            integrity,
+            last_backup_age,
         }
     };
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], app.metrics.render(&gauges)).into_response()
@@ -427,26 +502,40 @@ async fn api(State(app): State<App>, Path(cmd): Path<String>, headers: HeaderMap
     if cmd == "health" {
         return reply(Ok("jerp".into()), 0, None); // lets the web app recognize the server
     }
+    if cmd.starts_with("admin_") || cmd == "integrity" {
+        let touch = arg("background") != "1";
+        return admin::handle(&app, &cmd, &args, token.as_deref(), touch).await;
+    }
 
     // Changes take the data exclusively; everything else only reads it.
     if cmd == "execute" {
         let started = Instant::now();
+        let request_id = arg("request_id");
+        if request_id.len() > MAX_REQUEST_ID {
+            return reply(Err((StatusCode::BAD_REQUEST, "Bad request: the request id is too long".into())), 0, None);
+        }
         // Read the command before taking the data (a restored backup can be large).
         let req = arg("req");
-        let env = match tokio::task::spawn_blocking(move || serde_json::from_str::<Envelope>(&req)).await {
-            Ok(Ok(env)) => env,
+        let parsed = tokio::task::spawn_blocking(move || {
+            serde_json::from_str::<Envelope>(&req).map(|env| {
+                let hash = idempotency::command_hash(&env.cmd);
+                (env, hash)
+            })
+        });
+        let (env, hash) = match parsed.await {
+            Ok(Ok(r)) => r,
             Ok(Err(e)) => return reply(Err((StatusCode::BAD_REQUEST, format!("Bad request: {e}"))), 0, None),
             Err(e) => return reply(Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())), 0, None),
         };
         let since = args.get("since").is_some().then(|| (arg("since"), arg("audit_after")));
-        let request = ExecRequest { env, rev: arg("rev"), request_id: arg("request_id"), since };
+        let request = ExecRequest { env, rev: arg("rev"), request_id: request_id.clone(), hash, since };
         let mut data = app.data.write().await;
         if data.broken.is_some() {
             return reply(Err((StatusCode::SERVICE_UNAVAILABLE, MAINTENANCE.into())), 0, None);
         }
         let user = app.session_user(&data.db, token.as_deref(), true);
         let uid = user.as_ref().map(|u| u.id);
-        let (result, label, cookie) = execute(&app, &mut data, user, token.as_deref(), request).await;
+        let Executed { result, label, cookie, changed } = execute(&app, &mut data, user, token.as_deref(), request).await;
         let rev = data.rev;
         drop(data);
         // Written out as JSON after letting go of the data.
@@ -462,7 +551,7 @@ async fn api(State(app): State<App>, Path(cmd): Path<String>, headers: HeaderMap
         let status = result.as_ref().map(|_| 200).unwrap_or_else(|(s, _)| s.as_u16());
         let ms = started.elapsed().as_millis() as u64;
         app.metrics.command(metrics::Outcome::of(status), ms);
-        tracing::info!(command = %label, user = uid, status, ms, request = %arg("request_id"), "command");
+        tracing::info!(command = %label, user = uid, status, ms, rev, records = changed, request = %request_id, "command");
         return reply(result, rev, cookie);
     }
     let data = app.data.read().await;
@@ -505,7 +594,7 @@ async fn api(State(app): State<App>, Path(cmd): Path<String>, headers: HeaderMap
     let rev = data.rev;
     drop(data);
     if failed_login {
-        tracing::warn!("failed sign-in");
+        app.events.warn("A sign-in failed (wrong username or password)");
         app.metrics.sign_in(false);
         // Slow down password guessing (after releasing the data).
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -573,59 +662,70 @@ struct ExecRequest {
     rev: String,
     /// Same id on every try of the same command.
     request_id: String,
+    /// Fingerprint of the command ([`idempotency::command_hash`]).
+    hash: String,
     /// The revision on screen and the newest audit entry there: reply with
     /// the changes since then instead of all the data.
     since: Option<(String, String)>,
 }
 
-/// Run one command. Returns the reply, the command's name for the log and a
-/// cookie to set (when everybody has to sign in again).
-async fn execute(
-    app: &App,
-    data: &mut Data,
-    user: Option<User>,
-    token: Option<&str>,
-    r: ExecRequest,
-) -> (Result<Reply, Failure>, String, Option<String>) {
-    let ExecRequest { mut env, rev, request_id, since } = r;
-    let (rev, request_id) = (rev.as_str(), request_id.as_str());
-    let label = env.cmd.label();
+/// The result of one command.
+struct Executed {
+    result: Result<Reply, Failure>,
+    /// The command's name, for the log.
+    label: String,
+    /// A cookie to set (when everybody has to sign in again).
+    cookie: Option<String>,
+    /// How many records were written or deleted.
+    changed: usize,
+}
+
+/// A command that ran and was saved (or answered from its first run).
+struct Done {
+    reply: Reply,
+    cookie: Option<String>,
+    changed: usize,
+}
+
+fn failure(status: StatusCode, msg: impl Into<String>) -> Failure {
+    (status, msg.into())
+}
+
+/// Run one command (holding the data exclusively).
+async fn execute(app: &App, data: &mut Data, user: Option<User>, token: Option<&str>, r: ExecRequest) -> Executed {
+    let label = r.env.cmd.label();
+    match run_command(app, data, user, token, r).await {
+        Ok(d) => Executed { result: Ok(d.reply), label, cookie: d.cookie, changed: d.changed },
+        Err(e) => Executed { result: Err(e), label, cookie: None, changed: 0 },
+    }
+}
+
+async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Option<&str>, r: ExecRequest) -> Result<Done, Failure> {
+    let ExecRequest { mut env, rev, request_id, hash, since } = r;
     // The reply carries the data after the command: everything, or (when the
     // screen said which revision it shows) only what changed since.
-    let view = |data: &Data, user: Option<&User>, outcome: Outcome| {
-        Ok(match &since {
-            Some((since, audit_after)) => Reply::Sync(SyncResult { outcome, delta: changes(data, user, since, audit_after) }),
-            None => Reply::Full(ExecResult { outcome, db: data.db.view_for(user) }),
-        })
+    let view = |data: &Data, user: Option<&User>, outcome: Outcome| match &since {
+        Some((since, audit_after)) => Reply::Sync(SyncResult { outcome, delta: changes(data, user, since, audit_after) }),
+        None => Reply::Full(ExecResult { outcome, db: data.db.view_for(user) }),
     };
 
     // The same request again (the reply to the first one was lost): answer it again.
     if !request_id.is_empty() {
-        match data.store.find_request(request_id).await {
-            Ok(Some((owner, outcome))) => {
-                if user.is_none() {
-                    return (Err((StatusCode::UNAUTHORIZED, "Please sign in again".into())), label, None);
-                }
-                if Some(owner) != user.as_ref().map(|u| u.id) {
-                    return (Err((StatusCode::CONFLICT, "This request belongs to another session".into())), label, None);
-                }
-                let outcome: Outcome = serde_json::from_str(&outcome).unwrap_or_default();
-                tracing::info!(request = request_id, "repeated request answered from its first result");
-                app.metrics.replayed();
-                return (view(data, user.as_ref(), outcome), label, None);
-            }
-            Ok(None) => {}
-            Err(e) => {
-                tracing::warn!("cannot check the request id: {e}");
-                let msg = "The company database cannot be reached right now. Nothing was changed; try again in a moment.";
-                return (Err((StatusCode::SERVICE_UNAVAILABLE, msg.into())), label, None);
-            }
+        if let Some(outcome) = first_run(app, data, user.as_ref(), &request_id, &hash).await? {
+            return Ok(Done { reply: view(data, user.as_ref(), outcome), cookie: None, changed: 0 });
         }
     }
-
     // Only the careers page works without signing in.
     if user.is_none() && !matches!(env.cmd, Command::Apply { .. }) {
-        return (Err((StatusCode::UNAUTHORIZED, "Please sign in again".into())), label, None);
+        return Err(failure(StatusCode::UNAUTHORIZED, "Please sign in again"));
+    }
+    // Money and stock: only with a request id, so a retry can never book twice.
+    if request_id.is_empty() && idempotency::needs_request_id(&env.cmd) {
+        return Err(failure(StatusCode::PRECONDITION_REQUIRED, "This change needs a request id; reload the page and try again"));
+    }
+    if app.cfg.production && matches!(env.cmd, Command::ResetDemo) {
+        let msg = "Demo data cannot be loaded on a company server in production: it would replace your company's data.";
+        return Err(failure(StatusCode::FORBIDDEN, msg));
     }
     // The user comes from the session and the time from the server, never from the request.
     env.user = user.as_ref().map(|u| u.username.clone()).unwrap_or_default();
@@ -637,74 +737,38 @@ async fn execute(
     });
     if let Some(key) = &key {
         let Ok(base) = rev.parse::<u64>() else {
-            return (Err((StatusCode::PRECONDITION_REQUIRED, "This screen is out of date. Reload the page and try again.".into())), label, None);
+            return Err(failure(StatusCode::PRECONDITION_REQUIRED, "This screen is out of date. Reload the page and try again."));
         };
         if data.changed_at.get(key).is_some_and(|r| *r > base) {
             let msg = "Someone else changed this after you opened it. Close it and open it again to see their changes, then try again.";
-            return (Err((StatusCode::CONFLICT, msg.into())), label, None);
+            return Err(failure(StatusCode::CONFLICT, msg));
         }
     }
 
     let everyone_out = matches!(env.cmd, Command::Import { .. } | Command::ResetDemo);
     let own_password = matches!(&env.cmd, Command::SetPassword { user_id, .. } if Some(*user_id) == user.as_ref().map(|u| u.id));
-    if app.cfg.production && matches!(env.cmd, Command::ResetDemo) {
-        let msg = "Demo data cannot be loaded on a company server in production: it would replace your company's data.";
-        return (Err((StatusCode::FORBIDDEN, msg.into())), label, None);
-    }
     // The engine takes back a failed command itself.
-    let (outcome, undo) = match data.db.execute_undoable(env) {
-        Ok(r) => r,
-        Err(e) => return (Err((StatusCode::BAD_REQUEST, e)), label, None),
-    };
+    let (outcome, undo) = data.db.execute_undoable(env).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let settings_changed = data.db.settings != undo.before().settings;
     let next = data.rev + 1;
     let outcome_json = serde_json::to_string(&outcome).unwrap_or_default();
-    let request = match (&user, request_id.is_empty()) {
-        (Some(u), false) => Some(pg::Request { id: request_id, user: u.id, outcome: &outcome_json }),
-        _ => None,
-    };
+    let request = user
+        .as_ref()
+        .filter(|_| !request_id.is_empty())
+        .map(|u| pg::Request { id: &request_id, user: u.id, hash: &hash, outcome: &outcome_json });
+    let mut changed = 0;
     match data.store.write(&data.db, next, request, Some(undo.before())).await {
-        Ok(Some(changed)) => {
+        Ok(Some(keys)) => {
+            changed = keys.len();
             data.rev = next;
-            data.changed_at.extend(changed.into_iter().map(|k| (k, next)));
+            data.changed_at.extend(keys.into_iter().map(|k| (k, next)));
             if settings_changed {
                 data.changed_at.insert(settings_key(), next);
             }
         }
         // Nothing to write (every command adds to the audit log, so this is rare).
-        Ok(None) => drop(undo),
-        Err(e) => {
-            tracing::error!("saving failed: {e}");
-            // Was it saved after all (the connection broke during the commit)?
-            match data.store.committed_rev().await {
-                Ok(r) if r == next => match data.store.load().await {
-                    Ok((db, revs)) => {
-                        tracing::warn!("the change was saved although the commit reported an error");
-                        data.reloaded(db, revs, next);
-                    }
-                    Err(_) => {
-                        data.broken = Some(MAINTENANCE.into());
-                        data.sign_out_on_recover |= everyone_out;
-                        app.metrics.maintenance();
-                        return (Err((StatusCode::SERVICE_UNAVAILABLE, MAINTENANCE.into())), label, None);
-                    }
-                },
-                Ok(_) => {
-                    data.db.undo(undo);
-                    let msg = format!("{e}. Your change was not saved; try again.");
-                    return (Err((StatusCode::INTERNAL_SERVER_ERROR, msg)), label, None);
-                }
-                Err(_) => {
-                    // Unknown whether it was saved: show nothing until the database answers again.
-                    data.db.undo(undo);
-                    data.broken = Some(MAINTENANCE.into());
-                    data.sign_out_on_recover |= everyone_out;
-                    app.metrics.maintenance();
-                    let msg = "The company database stopped answering while saving. JERP pauses until it is back; then check whether your change is there.";
-                    return (Err((StatusCode::SERVICE_UNAVAILABLE, msg.into())), label, None);
-                }
-            }
-        }
+        Ok(None) => {}
+        Err(e) => save_failed(app, data, e, undo, next, everyone_out).await?,
     }
 
     let mut cookie = None;
@@ -719,7 +783,88 @@ async fn execute(
         }
         me.filter(|_| own_password || app.session_user(&data.db, token, false).is_some())
     };
-    (view(data, me.as_ref(), outcome), label, cookie)
+    Ok(Done { reply: view(data, me.as_ref(), outcome), cookie, changed })
+}
+
+/// The outcome of the first run of a repeated request (`None`: a new request).
+async fn first_run(app: &App, data: &mut Data, user: Option<&User>, request_id: &str, hash: &str) -> Result<Option<Outcome>, Failure> {
+    let found = data.store.find_request(request_id).await;
+    // Connected again and the database holds other data: read it back first.
+    if let Some(e) = data.store.diverged() {
+        enter_maintenance(app, data, false, &e.to_string());
+        return Err(failure(StatusCode::SERVICE_UNAVAILABLE, CHANGED_MEANWHILE));
+    }
+    let first = match found {
+        Ok(Some(first)) => first,
+        Ok(None) => return Ok(None),
+        Err(e) => {
+            tracing::warn!("cannot check the request id: {e}");
+            let msg = "The company database cannot be reached right now. Nothing was changed; try again in a moment.";
+            return Err(failure(StatusCode::SERVICE_UNAVAILABLE, msg));
+        }
+    };
+    let Some(user) = user else {
+        return Err(failure(StatusCode::UNAUTHORIZED, "Please sign in again"));
+    };
+    if first.user != user.id {
+        return Err(failure(StatusCode::CONFLICT, "This request belongs to another session"));
+    }
+    // Requests remembered by older versions have no fingerprint.
+    if !first.hash.is_empty() && first.hash != hash {
+        tracing::warn!(request = request_id, "request id reused for a different command");
+        return Err(failure(StatusCode::CONFLICT, "This request id was already used for a different command"));
+    }
+    tracing::info!(request = request_id, "repeated request answered from its first result");
+    app.metrics.replayed();
+    Ok(Some(serde_json::from_str(&first.outcome).unwrap_or_default()))
+}
+
+/// Saving failed: find out whether it was saved after all. `Ok` when it was
+/// (the data has been read back); else the command is taken back, and the
+/// server pauses when it is unknown or the database holds other data.
+async fn save_failed(app: &App, data: &mut Data, e: pg::SaveError, undo: Undo, next: u64, everyone_out: bool) -> Result<(), Failure> {
+    let unavailable = |msg: &str| Err(failure(StatusCode::SERVICE_UNAVAILABLE, msg));
+    let e = match e {
+        // Nothing was written: the database holds newer data than memory.
+        pg::SaveError::Diverged { .. } => {
+            data.db.undo(undo);
+            enter_maintenance(app, data, false, &e.to_string());
+            return unavailable(CHANGED_MEANWHILE);
+        }
+        pg::SaveError::Failed(e) => e,
+    };
+    app.events.error(format!("Saving failed: {e}"));
+    let expected = data.store.expected_rev();
+    match data.store.committed_rev().await {
+        // Saved after all (the connection broke during the commit).
+        Ok(r) if r == next => match data.store.load().await {
+            Ok((db, revs)) => {
+                app.events.warn("The change was saved although the commit reported an error");
+                data.reloaded(db, revs, next);
+                Ok(())
+            }
+            Err(_) => {
+                enter_maintenance(app, data, everyone_out, "the change was saved, but the data cannot be read back yet");
+                unavailable(MAINTENANCE)
+            }
+        },
+        Ok(r) if r == expected => {
+            data.db.undo(undo);
+            Err(failure(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}. Your change was not saved; try again.")))
+        }
+        // Neither ours nor the last one: someone else wrote. Read it back.
+        Ok(r) => {
+            data.db.undo(undo);
+            enter_maintenance(app, data, false, &format!("the database holds revision {r}, expected {expected}"));
+            unavailable(CHANGED_MEANWHILE)
+        }
+        // Unknown whether it was saved: show nothing until the database answers again.
+        Err(_) => {
+            data.db.undo(undo);
+            enter_maintenance(app, data, everyone_out, "the database stopped answering while saving");
+            unavailable("The company database stopped answering while saving. JERP pauses until it is back; then check whether your change is there.")
+        }
+    }
 }
 
 /// What a screen showing revision `since` needs to be up to date: the

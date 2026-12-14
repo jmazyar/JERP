@@ -124,6 +124,28 @@ def main():
             admin.goto(URL + "#reports"), admin.get_by_role("button", name="Close books up to this date").click(),
             toast(admin, re.compile("Books closed up to|already closed up to"))))
 
+        print("Server console")
+        console = admin.locator(".page", has=admin.locator("h1", has_text="Server console"))
+        step("admin opens the server console and sees the database reachable", lambda: (
+            admin.keyboard.press("Escape"), admin.goto(URL + "#server"),
+            expect(console.locator(".health-item", has_text="Database").locator(".badge")).to_have_text("Reachable", timeout=15_000)))
+        step("the signed-in users table lists hannah", lambda: expect(
+            console.locator("table.sessions tbody tr", has_text="hannah")).to_be_visible(timeout=15_000))
+        backups_before = []
+        step("admin creates a backup and it appears in the list", lambda: (
+            expect(console.locator("table.backups tbody")).not_to_contain_text("Loading", timeout=15_000),
+            backups_before.append(console.locator("table.backups tbody tr", has_text="Manual", has_not_text="Manual restore").count()),
+            console.get_by_role("button", name="Create backup now").click(),
+            toast(admin, "Backup created", timeout=30_000),
+            expect(console.locator("table.backups tbody tr", has_text="Manual", has_not_text="Manual restore")).to_have_count(backups_before[0] + 1, timeout=15_000)))
+
+        print("Data integrity")
+        step("admin runs a full integrity check and sees the areas", lambda: (
+            admin.goto(URL + "#integrity"),
+            admin.get_by_role("button", name="Run full check").click(),
+            expect(admin.get_by_text(re.compile("Last full check"))).to_be_visible(timeout=30_000),
+            expect(admin.locator(".area-grid .area-card").first).to_be_visible(timeout=30_000)))
+
         print("Unattended screen")
         idle = browser.new_context()
         page = watch(idle.new_page(), "emma")

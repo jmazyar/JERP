@@ -1,0 +1,181 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  JERP · Check
+#
+#  The essential tests (docs/TESTING.md), on every pull request and every push
+#  to main, and before every build (build.yml reuses this workflow).
+#  Start it by hand: Actions → "Check" → Run workflow, or
+#    gh workflow run check.yml
+#  The same tests run locally, inside Docker:  scripts/test.sh full
+# ─────────────────────────────────────────────────────────────────────────────
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      slow:
+        description: "Also the load test and the upgrade from the last release"
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      slow:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # github.workflow is the caller's name when Build or Release reuses this one.
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ── 1. Engine: lints, unit, scenario, robustness and property tests ───────
+  engine:
+    name: Engine and code quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: engine
+      - name: Desktop system libraries (to lint the desktop app)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - name: Lints (engine, server, desktop app)
+        run: cargo clippy --workspace --exclude jerp-ui --all-targets -- -D warnings
+      - name: Lints (user interface, WebAssembly)
+        run: cargo clippy -p jerp-ui --target wasm32-unknown-unknown -- -D warnings
+      - name: Unit tests (engine, integrity checks, validation)
+        run: cargo test -p jerp-core --lib
+      - name: Business scenarios (order to cash, procure to pay, returns, payroll, roles, backups)
+        run: cargo test -p jerp-core --test scenarios
+      - name: Upgrades of older backups
+        run: cargo test -p jerp-core --test upgrade
+      - name: Robustness (random and hostile input never crashes or corrupts)
+        run: cargo test -p jerp-core --test robustness
+      - name: Properties (random operation sequences keep the books right)
+        run: cargo test -p jerp-core --test properties
+      - name: Server and desktop unit tests
+        run: cargo test -p jerp-server -p jerp
+      - name: Speed with 100,000 invoices (validation per command, full integrity check; release build)
+        run: cargo test --release -p jerp-core --lib -- --ignored
+
+  # ── 2. Company server with several users, against a real PostgreSQL ──────
+  server:
+    name: Company server (multi-user, outages, backups)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: jerp
+          POSTGRES_USER: jerp
+          POSTGRES_PASSWORD: jerp-ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U jerp -d jerp" --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgres://jerp:jerp-ci@localhost:5432/jerp
+      JERP_MODE: development
+      JERP_START: demo
+      JERP_LISTEN: 127.0.0.1:8080
+      JERP_SESSION_MINUTES: "0.5"
+      JERP_LOG: json
+      JERP_BACKUP_DIR: ${{ github.workspace }}/backups
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: server
+      - name: Build the server
+        run: cargo build -p jerp-server && mkdir -p backups
+      - name: Multi-user tests (restart, database outage, second server, idle sessions, idempotency, admin console API)
+        env:
+          PG: ${{ job.services.postgres.id }}
+        run: |
+          cat > restart.sh <<'SH'
+          #!/usr/bin/env bash
+          [ -f server.pid ] && kill "$(cat server.pid)" && while kill -0 "$(cat server.pid)" 2>/dev/null; do sleep 0.2; done
+          nohup target/debug/jerp-server >> server.log 2>&1 &
+          echo $! > server.pid
+          SH
+          chmod +x restart.sh && ./restart.sh
+          RESTART_CMD=./restart.sh \
+          DB_STOP_CMD="docker stop $PG" \
+          DB_START_CMD="docker start $PG" \
+          PSQL_CMD="docker exec -i $PG psql -q -U jerp -d jerp" \
+          SECOND_SERVER_CMD="JERP_LISTEN=127.0.0.1:8081 timeout 60 target/debug/jerp-server" \
+          IDLE_SECONDS=30 \
+          python3 server/tests/multi_user.py http://127.0.0.1:8080
+      - name: Server log
+        if: always()
+        run: cat server.log || true
+
+  # ── 3. The web app in a real browser ──────────────────────────────────────
+  browser:
+    name: Real browser (sign-in, conflicts, live updates, server console, integrity)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the company server with demo data
+        run: |
+          printf 'POSTGRES_PASSWORD=jerp-ci-db\nJERP_MODE=development\nJERP_START=demo\n' > ci.env
+          mkdir -p backups && sudo chown 10001 backups
+          docker compose -p jerp-ci --env-file ci.env up -d --build --wait db app
+      - name: Browser tests (Playwright, Chromium)
+        run: |
+          docker run --rm --network jerp-ci_default -v "$PWD/server/tests:/tests:ro" \
+            mcr.microsoft.com/playwright/python:v1.49.1-noble \
+            sh -c "pip install -q --break-system-packages playwright==1.49.1 && python3 /tests/browser.py http://app:8080"
+      - name: Compressed web files are served
+        run: curl -sf -o /dev/null -D - -H "accept-encoding: gzip" http://localhost:8080/ | grep -qi "content-encoding: gzip"
+      - name: Server log
+        if: always()
+        run: docker compose -p jerp-ci --env-file ci.env logs app || true
+
+  # ── 4. Scale and upgrades (slow) ──────────────────────────────────────────
+  scale:
+    name: Load test and upgrade from the last release
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || inputs.slow }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags, for the upgrade test
+      - name: Upgrade from the last release
+        run: |
+          printf 'POSTGRES_PASSWORD=jerp-ci-db\nJERP_MODE=development\nJERP_START=demo\n' > ci.env
+          mkdir -p backups && sudo chown 10001 backups
+          last=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          if [ -z "$last" ]; then echo "No release yet: skipping the upgrade test"; exit 0; fi
+          echo "Upgrading from $last"
+          mkdir old && git archive "$last" | tar -x -C old
+          docker build -q -t jerp-server:upgrade-from -f old/docker/server.Dockerfile old
+          # Older images may lack the health check: upgrade.py waits for the server itself.
+          JERP_IMAGE=jerp-server:upgrade-from docker compose -p jerp-ci --env-file ci.env up -d db app
+          (cd server/tests && python3 upgrade.py before http://localhost:8080)
+          docker compose -p jerp-ci --env-file ci.env rm -sf app
+          docker compose -p jerp-ci --env-file ci.env up -d --build --wait db app
+          (cd server/tests && python3 upgrade.py after http://localhost:8080)
+          docker compose -p jerp-ci --env-file ci.env down -v
+      - name: Load test (50 people, a company with 20,000 more invoices)
+        run: |
+          docker compose -p jerp-ci --env-file ci.env up -d --build --wait db app
+          cd server/tests && python3 load.py http://localhost:8080 --users 50 --seconds 30 --invoices 20000
+      - name: Server log
+        if: always()
+        run: docker compose -p jerp-ci --env-file ci.env logs --tail 200 app || true

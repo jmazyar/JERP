@@ -4,6 +4,7 @@ use jerp_core::{Command, Database, EntityKind, Id, PaymentDirection, Role};
 use serde_json::{json, Value};
 
 use crate::entity::{vid, vnum, vstr};
+use crate::fmt;
 
 #[derive(Clone)]
 pub enum ActKind {
@@ -417,13 +418,24 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, role: Role) -> Vec<
         E::ReturnOrder => match status.as_str() {
             "Draft" => {
                 a.push(run("Receive goods", "box", true, Command::ReceiveReturn { id }));
-                a.push(confirm("Issue credit note", "receipt", Command::CreditReturn { id }, "Posts a credit note for the returned lines (services only — goods must be received first). Against an invoice the open amount goes down; otherwise the customer is refunded."));
+                a.push(confirm("Issue credit note", "receipt", Command::CreditReturn { id }, "Posts a credit note for the returned lines (services only — goods must be received first). It first settles what the invoice still has open; the rest is kept as customer credit, which a manager can refund separately."));
                 a.push(cancel("return"));
             }
             "Received" => {
-                a.push(confirm("Issue credit note", "receipt", Command::CreditReturn { id }, "Posts a credit note for the returned lines. Against an invoice the open amount goes down; otherwise the customer is refunded."));
+                a.push(confirm("Issue credit note", "receipt", Command::CreditReturn { id }, "Posts a credit note for the returned lines. It first settles what the invoice still has open; the rest is kept as customer credit, which a manager can refund separately."));
             }
-            "Credited" => a.push(act("Print credit note", "printer", true, ActKind::Print { kind, id })),
+            "Credited" => {
+                a.push(act("Print credit note", "printer", true, ActKind::Print { kind, id }));
+                let to_refund = vnum(v, "customer_credit") - vnum(v, "refunded");
+                if to_refund > 0.005 && matches!(role, Role::Admin | Role::Manager) {
+                    a.push(confirm(
+                        "Refund to customer",
+                        "wallet",
+                        Command::RefundReturn { id },
+                        &format!("Pays the customer's remaining credit of {} from the bank account. This cannot be undone.", fmt::money(to_refund, &d.settings.currency)),
+                    ));
+                }
+            }
             _ => {}
         },
         E::Contract => {

@@ -79,8 +79,13 @@ fn a_version_1_backup_sent_as_a_command_is_upgraded() {
     // Version 1 leads mixed leads and deals; they are converted on import.
     let mut backup: Value = serde_json::from_str(RELEASES[0].1).unwrap();
     backup["schema_version"] = 1.into();
-    backup["leads"] = serde_json::json!([{"id": 1, "title": "Retrofit", "company": "Helios", "contact": "Anna Berg",
-        "value": 5000.0, "probability": 40.0, "stage": "Contacted", "owner": "Lukas", "source": "Trade fair"}]);
+    // Every lead in the old shape, keeping the ids other records refer to.
+    let ids: Vec<Value> = backup["leads"].as_array().unwrap().iter().map(|l| l["id"].clone()).collect();
+    backup["leads"] = ids
+        .into_iter()
+        .map(|id| serde_json::json!({"id": id, "title": "Retrofit", "company": "Helios", "contact": "Anna Berg",
+            "value": 5000.0, "probability": 40.0, "stage": "Contacted", "owner": "Lukas", "source": "Trade fair"}))
+        .collect();
     let cmd: Command = serde_json::from_value(serde_json::json!({ "type": "Import", "data": backup })).unwrap();
     let mut db = Database::fresh("2026-07-15");
     db.execute(run(cmd)).unwrap();

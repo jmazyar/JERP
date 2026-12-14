@@ -172,3 +172,59 @@ pub fn csv_escape(s: &str) -> String {
         s.to_string()
     }
 }
+
+/// `2026-12-14T10:05:00` → `14 Dec 2026, 10:05`
+pub fn datetime(s: &str) -> String {
+    match s.get(11..16) {
+        Some(hm) if s.len() >= 16 => format!("{}, {hm}", date(s)),
+        _ => date(s),
+    }
+}
+
+/// Milliseconds since 1970 of a `YYYY-MM-DDTHH:MM:SS` time (read as local time).
+pub fn time_ms(s: &str) -> Option<f64> {
+    let ms = js_sys::Date::new(&wasm_bindgen::JsValue::from_str(s)).get_time();
+    (!ms.is_nan()).then_some(ms)
+}
+
+/// How long ago, from an age in milliseconds: "just now", "5 min ago", "3 h ago".
+pub fn ago(age_ms: f64) -> String {
+    let s = (age_ms / 1000.0).max(0.0) as u64;
+    match s {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", s / 60),
+        3600..=86_399 => format!("{} h ago", s / 3600),
+        _ => {
+            let d = s / 86_400;
+            if d == 1 { "yesterday".into() } else { format!("{d} days ago") }
+        }
+    }
+}
+
+/// `3725` seconds → `1 h 2 min`
+pub fn duration(secs: u64) -> String {
+    let (d, h, m) = (secs / 86_400, secs % 86_400 / 3600, secs % 3600 / 60);
+    if d > 0 {
+        format!("{d} d {h} h")
+    } else if h > 0 {
+        format!("{h} h {m} min")
+    } else if m > 0 {
+        format!("{m} min")
+    } else {
+        format!("{secs} s")
+    }
+}
+
+/// `123456` bytes → `120.6 KB`
+pub fn bytes(n: u64) -> String {
+    let x = n as f64;
+    if x >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1} GB", x / 1024.0 / 1024.0 / 1024.0)
+    } else if x >= 1024.0 * 1024.0 {
+        format!("{:.1} MB", x / 1024.0 / 1024.0)
+    } else if x >= 1024.0 {
+        format!("{:.1} KB", x / 1024.0)
+    } else {
+        format!("{n} B")
+    }
+}

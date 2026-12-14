@@ -9,7 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use jerp_core::{Command, Database, Delta, Envelope, Id, LoginResult, Outcome, SyncResult, User};
+use jerp_core::{Command, Database, Delta, Envelope, Id, IntegrityReport, LoginResult, Outcome, SyncResult, User};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -110,7 +110,9 @@ thread_local! {
     static SESSION: Cell<u64> = const { Cell::new(0) };
 }
 
-fn session_gen() -> u64 {
+/// The sign-in generation: compare it before and after an `await` to drop a
+/// reply that arrived after the user signed out (or someone else signed in).
+pub fn session_gen() -> u64 {
     SESSION.with(|s| s.get())
 }
 
@@ -436,6 +438,31 @@ pub async fn exec(user: String, cmd: Command, base: Option<u64>, audit_after: Id
         }
         Ok((outcome, Delta::full(db.clone()), true))
     })
+}
+
+/// Run every data integrity check. Company server and desktop: the backend
+/// checks the complete data. Browser: `check_here` checks the local data.
+pub async fn integrity(check_here: impl FnOnce() -> IntegrityReport) -> Result<IntegrityReport, String> {
+    if remote() {
+        let json = call("integrity", &[]).await?;
+        return serde_json::from_str(&json).map_err(|e| format!("Bad response: {e}"));
+    }
+    Ok(check_here())
+}
+
+/// Company server: the error means the session ended (idle, new password,
+/// restored backup, restart) and the user has to sign in again.
+pub fn session_expired(error: &str) -> bool {
+    is_server() && error.contains("sign in again")
+}
+
+/// Company server: an administration request (`POST api/<cmd>`); returns the
+/// reply text. Not available on the desktop or in a plain browser.
+pub async fn admin(cmd: &str, args: &[(&str, String)]) -> Result<String, String> {
+    if !is_server() {
+        return Err("Only available on a company server".into());
+    }
+    call(cmd, args).await
 }
 
 /// Save a text file for the user. Desktop: written to the Downloads folder.

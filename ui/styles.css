@@ -352,7 +352,7 @@ input.num { text-align: right; }
 .drawer-body { flex: 1; overflow-y: auto; padding: 22px; }
 .drawer-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 22px; border-top: 1px solid var(--border); background: var(--surface-2); flex-wrap: wrap; }
 .foot-left, .foot-right { display: flex; gap: 8px; flex-wrap: wrap; }
-.notice { display: flex; gap: 10px; align-items: center; margin: 14px 22px 0; padding: 10px 14px; border-radius: 10px; background: var(--amber-soft); color: var(--amber); font-weight: 550; }
+.notice { display: flex; gap: 10px; align-items: center; margin: 14px 22px 0; padding: 10px 14px; border-radius: 10px; background: var(--amber-soft); color: var(--amber-ink); font-weight: 550; }
 
 .lines { display: flex; flex-direction: column; gap: 10px; }
 .lines-table { border: 1px solid var(--border); border-radius: 10px; }
@@ -784,3 +784,43 @@ td.neg, .num.neg { color: var(--red); font-weight: 600; }
 .inline-form { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .inline-form input { flex: 1 1 260px; min-width: 0; }
 .sidebar-foot .link-btn { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; }
+
+/* ───────────── data integrity & server console ───────────── */
+.area-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.area-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px; text-align: left; padding: 14px 16px; cursor: pointer;
+  background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--green);
+  border-radius: var(--radius-sm); transition: background .15s, box-shadow .15s;
+}
+.area-card:hover { background: var(--surface-2); }
+.area-card.active { background: var(--brand-soft); box-shadow: 0 0 0 2px var(--brand); }
+.area-card.warn { border-left-color: var(--amber); }
+.area-card.bad { border-left-color: var(--red); }
+.area-card.info { border-left-color: var(--blue); }
+/* health text: the -ink colours are readable on both themes */
+.health { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; font-size: 13px; }
+.health.ok { color: var(--green-ink); }
+.health.warn { color: var(--amber-ink); }
+.health.bad { color: var(--red-ink); }
+.health.info { color: var(--blue-ink); }
+.integrity-summary { display: flex; flex-direction: column; gap: 4px; }
+.health-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 16px; }
+.health-item { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+.table.findings td { vertical-align: top; }
+.cell-sub { display: block; font-size: 12px; color: var(--text-3); font-weight: 400; }
+.cell-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.notice.flush { margin: 0 0 14px; }
+.event-list { list-style: none; margin: 0; padding: 0; }
+.event-list li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.event-list li:last-child { border-bottom: 0; }
+.event-msg { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.nowrap { white-space: nowrap; }
+.kv-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 18px; margin: 0; }
+.kv-list dt { color: var(--text-2); overflow-wrap: anywhere; }
+.kv-list dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .area-grid { grid-template-columns: minmax(0, 1fr); }
+  .health-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .kv-list { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .kv-list dd { margin-bottom: 8px; }
+}

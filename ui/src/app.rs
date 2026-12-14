@@ -13,8 +13,8 @@ use crate::modals::ModalHost;
 use crate::pages::{
     admin, board::Board, builder::ReportBuilder, calendar::CalendarPage, careers::Careers,
     crm::{ActivitiesPage, ForecastPage}, dashboard::Dashboard,
-    hiring::RecruitingReports, ops::{ApprovalsPage, BankPage, ContractsPage, MaintenancePage, PlanningPage},
-    payroll::Payroll, reports::Reports,
+    hiring::RecruitingReports, integrity::IntegrityPage, ops::{ApprovalsPage, BankPage, ContractsPage, MaintenancePage, PlanningPage},
+    payroll::Payroll, reports::Reports, server::ServerConsole,
     stock::StockPage,
 };
 use crate::state::{hash_page, nav_groups, use_app, AppState, Modal, Page};
@@ -257,6 +257,14 @@ fn Shell() -> impl IntoView {
 
 fn page_view(page: Page) -> AnyView {
     let st = use_app();
+    if !page.available() {
+        return view! {
+            <div class="page">
+                <Empty icon="server" title="Only on a company server" text="This page is available when JERP runs on your company server."/>
+            </div>
+        }
+        .into_any();
+    }
     if !st.user.with_untracked(|u| u.as_ref().map(|u| u.role.can(page.info().module)).unwrap_or(false)) {
         return view! {
             <div class="page">
@@ -329,6 +337,8 @@ fn page_view(page: Page) -> AnyView {
         Page::Offers => view! { <EntityPage kind=E::Offer/> }.into_any(),
         Page::EmailTemplates => view! { <EntityPage kind=E::EmailTemplate/> }.into_any(),
         Page::RecruitingReports => view! { <RecruitingReports/> }.into_any(),
+        Page::Integrity => view! { <IntegrityPage/> }.into_any(),
+        Page::ServerConsole => view! { <ServerConsole/> }.into_any(),
     }
 }
 
@@ -390,7 +400,7 @@ fn Sidebar() -> impl IntoView {
                     nav_groups()
                         .into_iter()
                         .filter_map(|(group, pages)| {
-                            let visible: Vec<Page> = pages.into_iter().filter(|p| st.can(p.info().module)).collect();
+                            let visible: Vec<Page> = pages.into_iter().filter(|p| p.available() && st.can(p.info().module)).collect();
                             if visible.is_empty() {
                                 return None;
                             }

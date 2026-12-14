@@ -12,3 +12,6 @@ chrono = { version = "0.4", default-features = false, features = ["std", "serde"
 sha2 = "0.10"
 # Exact decimal arithmetic for money (pure Rust, also runs in WebAssembly).
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

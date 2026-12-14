@@ -69,7 +69,7 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 | <img src="docs/icons/activities.svg" width="32"/> | **Activities** | Calls, e-mails, meetings, to-dos and notes on any lead, contact, account, deal or case; an activity timeline on every record; *My activities* agenda (overdue, today, next 7 days) | CRM |
 | <img src="docs/icons/campaigns.svg" width="32"/> | **Campaigns** | Marketing campaigns with budget and cost, linked leads and deals, won revenue and ROI, lead-source report | CRM |
 | <img src="docs/icons/sales.svg" width="32"/> | **Sales orders** | Quotes (also created from an opportunity) → orders → delivery → invoice, credit terms, customer balances, **customer price lists** with special prices, volume breaks and discounts | ERP |
-| <img src="docs/icons/returns.svg" width="32"/> | **Returns & credit notes** | Return orders (RMA) against an invoice, goods back into stock at cost, credit note that reduces the open invoice or refunds the customer | ERP |
+| <img src="docs/icons/returns.svg" width="32"/> | **Returns & credit notes** | Return orders (RMA) against an invoice, never more than was sold, goods back into stock at cost, credit note that settles the open invoice amount first and keeps the rest as customer credit, refund by a manager | ERP |
 | <img src="docs/icons/contracts.svg" width="32"/> | **Contracts & subscriptions** | Service, subscription, maintenance and support contracts; monthly, quarterly or yearly billing in advance; automatic renewal; MRR/ARR; contracts ending soon | CRM · ERP |
 | <img src="docs/icons/crm.svg" width="32"/> | **Sales quotas** | Quarterly or yearly targets per salesperson and live attainment from won deals | CRM |
 | <img src="docs/icons/service.svg" width="32"/> | **Customer service** | Support cases with priority, origin and status board, service-level due dates, overdue alerts, resolution notes, case history per account, **suggested knowledge articles** | CRM |
@@ -92,7 +92,7 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 | <img src="docs/icons/calendar.svg" width="32"/> | **Calendar** | One month view of meetings, interviews, absences, task and case due dates, maintenance and contract ends, with filters and *Only mine* | All |
 | <img src="docs/icons/approvals.svg" width="32"/> | **Approvals** | One inbox for time off, expense claims, purchase requests and job offers, approve or reject in one click | All |
 | <img src="docs/icons/comments.svg" width="32"/> | **Comments** | A comment feed on every record so colleagues can discuss a deal, invoice or machine where it lives | All |
-| <img src="docs/icons/admin.svg" width="32"/> | **Administration** | Users and 10 roles with permissions, company settings (currency, VAT, payment terms), backup/restore, audit log | All |
+| <img src="docs/icons/admin.svg" width="32"/> | **Administration** | Users and 10 roles with permissions, company settings (currency, VAT, payment terms), backup/restore with automatic safety copies, audit log, **Data integrity** check of 15 areas, **Server console** for the company server (health, sessions, backups) | All |
 
 **Everywhere:** global search (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd> or <kbd>/</kbd>), light and dark theme, sortable and filterable lists, CSV export, printable documents, a mobile-friendly layout, and keyboard-friendly forms (<kbd>Esc</kbd> closes panels).
 
@@ -188,7 +188,8 @@ Without the `https` profile, JERP is only reachable on the server computer itsel
 | `JERP_MODE` | `production` (default) or `development` (allows demo data, `admin/admin` and plain HTTP) |
 | `JERP_START` | `empty` (only the administrator) or `demo` (development mode only) on the first start |
 | `JERP_SESSION_MINUTES` | Sign out after this many minutes without activity (default 30) |
-| `JERP_BACKUP_AT`, `JERP_BACKUP_DAYS`, `JERP_TIMEZONE` | Time of the nightly backup, how many days to keep, time zone |
+| `JERP_BACKUP_AT`, `JERP_BACKUP_DAYS`, `JERP_TIMEZONE` | Time of the nightly database backup, how many days to keep, time zone |
+| `JERP_BACKUP_EXPORT_AT`, `JERP_BACKUP_EXPORT_KEEP` | Time of the server's daily JERP backup (`.json.gz`; empty: none) and how many to keep (default `02:30`, 14) |
 | `JERP_BIND`, `JERP_PORT`, `JERP_SECURE_COOKIE` | Without HTTPS on a trusted network only: `JERP_BIND=0.0.0.0` and `JERP_SECURE_COOKIE=0` |
 | `JERP_IMAGE` | A released image to use instead of building, e.g. `ghcr.io/jmazyar/jerp-server:1.2.0` |
 | `JERP_LOG` | `json` for JSON log lines |
@@ -196,7 +197,7 @@ Without the `https` profile, JERP is only reachable on the server computer itsel
 
 **Production safeguards.** In production mode the server refuses to start without an administrator password, with demo data, or while the user `admin` still has the password `admin`. Sign-in cookies are sent over HTTPS only.
 
-**Backups.** The `backup` service writes a full copy of the database to `./backups` every night and at each start, and keeps 14 days. Copy that folder somewhere else as well (another disk, encrypted cloud storage); a backup on the same machine does not protect against losing the machine. To restore a backup:
+**Backups.** The `backup` service writes a full copy of the database to `./backups` every night and at each start, checks that it can be read, and keeps 14 days. The JERP server also writes a daily JERP backup (the same format as **Export backup**) into that folder. Administrators can create, verify, download and restore JERP backups in **Administration → Server console**; a restore first saves a safety backup of the current data. Copy that folder somewhere else as well (another disk, encrypted cloud storage); a backup on the same machine does not protect against losing the machine. To restore a backup:
 
 ```sh
 docker compose stop app
@@ -208,7 +209,7 @@ docker compose start app
 
 Test a restore now and then, for example into a scratch database (`createdb -U jerp restore_test`, then `pg_restore -d restore_test`). **Export backup** in the app still works as well (a JSON file for any JERP edition). For point-in-time recovery, run PostgreSQL with WAL archiving (for example pgBackRest) or use a managed PostgreSQL service.
 
-**Monitoring.** `GET /health/live` (the process runs), `GET /health/ready` (the database answers and data is served) `GET /version` (program and data format version) and `GET /metrics` for Prometheus or any compatible tool: whether data is served and the database answers, signed-in sessions, records, commands by result (saved, conflict, refused, failed), command duration, repeated requests, sign-ins and failed sign-ins, and pauses. It holds counts only; set `JERP_METRICS_TOKEN` to keep it private. `docker compose logs app` shows one line per command with its name, user id, result and duration. Amounts, names and passwords are never logged.
+**Monitoring.** `GET /health/live` (the process runs), `GET /health/ready` (the database answers and data is served), `GET /version` (program and data format version) and `GET /metrics` for Prometheus or any compatible tool: whether data is served and the database answers, signed-in sessions, records, commands by result (saved, conflict, refused, failed), command duration, repeated requests, sign-ins and failed sign-ins, pauses, findings of the data integrity check (every 30 minutes) and the age of the newest backup. It holds counts only; set `JERP_METRICS_TOKEN` to keep it private. `docker compose logs app` shows one line per command with its name, user id, result and duration. Amounts, names and passwords are never logged.
 
 - **Stop:** `docker compose down` keeps the data. **Update:** `docker compose --profile https up -d --build` after pulling the new version.
 - **Remove everything,** including the data: `docker compose down -v --rmi all`.
@@ -277,7 +278,14 @@ The step-by-step guide with pictures is in **[docs/GUIDE.md](docs/GUIDE.md)**:
 
 ### Build and test without installing anything
 
-Only Docker is needed. The toolbox image has Rust, the WebAssembly target and the Linux libraries for Tauri:
+Only Docker and `python3` are needed. One script runs the essential tests, everything inside containers. **[TESTING.md](docs/TESTING.md)** lists every test and what it protects.
+
+```sh
+scripts/test.sh quick   # lints + engine tests: before every commit (~5 min)
+scripts/test.sh full    # + company server, real browser, load and upgrade: before a release (~30 min)
+```
+
+To run single commands yourself, use the toolbox image. It has Rust, the WebAssembly target and the Linux libraries for Tauri:
 
 ```sh
 docker build -t jerp-dev -f docker/dev.Dockerfile docker
@@ -285,7 +293,7 @@ docker run --rm -v "$PWD":/w -v jerp-cargo:/usr/local/cargo/registry jerp-dev ca
 docker run --rm -v "$PWD":/w -v jerp-cargo:/usr/local/cargo/registry jerp-dev cargo check -p jerp-ui --target wasm32-unknown-unknown
 ```
 
-Browser tests run the real web app in Chromium against a company server with demo data (sign-in, two people editing the same record, colleagues' changes appearing, period closing, idle sign-out, and no crashes in the browser console):
+Browser tests run the real web app in Chromium against a company server with demo data (sign-in, two people editing the same record, colleagues' changes appearing, period closing, the Server console, the data integrity check, idle sign-out, and no crashes in the browser console). `scripts/test.sh browser` does all of this; by hand:
 
 ```sh
 printf 'POSTGRES_PASSWORD=local-test-db\nJERP_MODE=development\nJERP_START=demo\n' > test.env
@@ -326,7 +334,19 @@ cargo tauri ios build
 
 ## 🤖 Build & release with GitHub Actions
 
-Both workflows run **only when you start them by hand**. Nothing builds on push.
+**Build** and **Release** run **only when you start them by hand**. Nothing is built on push.
+
+### Check: the essential tests on every change
+
+The **Check** workflow runs the [essential tests](docs/TESTING.md) on every pull request and every push to `main`:
+
+- lints;
+- engine, scenario, robustness and property tests;
+- the company server with several users;
+- the real browser;
+- load and upgrade tests.
+
+It builds nothing. **Build** and **Release** run it first and stop if it fails. You can also start it by hand under **Actions → Check**.
 
 ### <img src="docs/icons/build.svg" width="22"/> Build: test builds for any platform
 
@@ -336,7 +356,7 @@ Both workflows run **only when you start them by hand**. Nothing builds on push.
 
 From a terminal with the [GitHub CLI](https://cli.github.com): `gh workflow run build.yml -f android=true -f ios=false`
 
-What it does: runs the core tests, the multi-user, browser, load and upgrade tests of the company server, then builds the web app, Windows (`.msi`, `.exe`), macOS (Apple Silicon and Intel `.dmg`), Linux (`.deb`, `.rpm`, `.AppImage`), a signed Android `.apk`, and an iOS `.ipa` if you ticked it.
+What it does: runs the **Check** tests, then builds the web app, Windows (`.msi`, `.exe`), macOS (Apple Silicon and Intel `.dmg`), Linux (`.deb`, `.rpm`, `.AppImage`), a signed Android `.apk`, and an iOS `.ipa` if you ticked it.
 
 ### <img src="docs/icons/release.svg" width="22"/> Release: publish a version
 
@@ -397,9 +417,12 @@ flowchart LR
 - **Desktop as a server client.** With a company server set, the desktop app shows the server's web app in its window. That page has no access to the app's local commands or files, so it behaves exactly like the browser version.
 - **Company server.** `server/` serves the web app and stores the data in PostgreSQL, using the same record-level storage as SQLite. Changes run one at a time (so they can never interleave half-way); reading data runs side by side. If saving fails, the data is read back from the database, so memory and database never disagree. Sign-in uses an HttpOnly cookie.
 - **No lost updates.** Every saved change gets a revision number, stored with each changed record. Every command on an existing record (and on the company settings) must name the revision its screen showed; the server refuses a save or workflow action (post, approve, hire …) on a record that a colleague changed in the meantime, instead of overwriting their work. `Command::target` names the record of each command. This works across server restarts. Commands that work on many records at once (payroll, contract billing, planning) are protected by their own rules, for example payroll runs once per month. Open screens pick up colleagues' changes within about 15 seconds, and a reply older than what is already on screen is never shown. The web app finds the server by itself (`POST api/health`); the same files still run stand-alone on a static host.
-- **Tested with several users.** `server/tests/multi_user.py` drives a running server as several people at once: what each role sees, conflicting saves, approvals and settings, a payment sent twice, a restored backup, idle sessions, the database stopping during a save, a second server, and restarts. CI runs it against a real PostgreSQL on every build.
-- **Tested in a real browser.** `server/tests/browser.py` (Playwright, Chromium) signs in as several people, saves conflicting changes, waits for a colleague's new record to appear, closes the books, lets a screen sit idle for 30 minutes on a fake clock, and fails if the app logs a crash. CI runs it on every build.
-- **Tested under load and across upgrades.** `server/tests/load.py` has 50 people working at once, also on a company with 100,000 extra invoices (saves stay well under a second). `server/tests/upgrade.py` checks that a database written by the previous release keeps working after an update, and `core/tests/upgrade.rs` that backups from older releases open with nothing lost.
+- **Invalid data is never saved.** Every command runs on a copy of the data, then central validation (`core/src/validation.rs`) checks everything it changed. Dates must exist, links must point to existing records, journals must balance, payments can't exceed what is open, returns can't exceed what was sold, and posted documents can't be changed. Only then is the change kept; otherwise the whole command is taken back. Backups being imported go through the same checks.
+- **Self-checking.** The Data Integrity Center (`core/src/integrity/`) checks 15 areas, including the ledger against the subledgers, stock value, VAT, payroll, links, duplicates and the audit trail. Each finding names the record, what was expected, what was found, and how to fix it. The company server runs the check every 30 minutes and reports it in `/metrics`.
+- **Tested as a business.** `core/tests/scenarios.rs` runs the essential processes end to end: order to cash, procure to pay, returns and refunds, payroll, period closing, roles, undo and backups. `core/tests/robustness.rs` throws random and hostile input at every command. `core/tests/properties.rs` runs random sequences of financial operations and checks that the books still balance. See [TESTING.md](docs/TESTING.md).
+- **Tested with several users.** `server/tests/multi_user.py` drives a running server as several people at once: what each role sees, conflicting saves, approvals and settings, a payment sent twice, a reused request id, the Server console's backups, idle sessions, the database stopping during a save, a second server, and restarts. The **Check** workflow runs it against a real PostgreSQL on every pull request and push to `main`.
+- **Tested in a real browser.** `server/tests/browser.py` (Playwright, Chromium) signs in as several people, saves conflicting changes, waits for a colleague's new record to appear, closes the books, makes a backup in the Server console, runs the integrity check, lets a screen sit idle for 30 minutes on a fake clock, and fails if the app logs a crash. The **Check** workflow runs it on every change.
+- **Tested under load and across upgrades.** `server/tests/load.py` has 50 people working at once on a company with 20,000 extra invoices (100,000 by hand with `--invoices 100000`), and fails if a request fails or takes too long. `server/tests/upgrade.py` checks that a database written by the previous release keeps working after an update, and `core/tests/upgrade.rs` that backups from older releases open with nothing lost.
 - **Only changes travel.** After signing in, saving and refreshing send just the records that changed since the data on screen, filtered for the user's role (on the company server and inside the desktop app). Replies are compressed, and the web app's files are compressed once when the server image is built.
 - **Command bus.** The UI never edits data directly. It sends a `Command` (for example `PostInvoice` or `HireCandidate`). The engine checks permissions, validates, applies the change atomically, writes the audit log, and returns the new state.
 - **Connected CRM.** Leads, accounts, contacts, opportunities, activities, cases and campaigns live in the same database as orders and invoices (`core/src/crm.rs`). The sales flow is one chain of linked records:
@@ -431,49 +454,61 @@ flowchart LR
 ```text
 JERP/
 ├── core/                  # jerp-core: business engine (pure Rust, unit-tested)
-│   └── src/
-│       ├── model.rs       # all record types and enums
-│       ├── db.rs          # Database, command bus, permissions, generic record access
-│       ├── finance.rs     # journal entries, posting invoices and bills, payments, depreciation
-│       ├── sales.rs       # confirm, deliver and invoice sales orders
-│       ├── supply.rs      # purchase orders and work orders
-│       ├── people.rs      # time off, expenses, payroll
-│       ├── money.rs       # exact decimal money arithmetic and rounding
-│       ├── store.rs       # record-level saving (rows, change detection, loading)
-│       ├── crm.rs         # lead conversion, quotes from deals, scoring, forecast, timeline, data upgrades
-│       ├── ops.rs         # bank, dunning, returns, contracts, price lists, requisitions, MRP, maintenance, budgets, VAT
-│       ├── hiring.rs      # screening, offers, scorecards, e-mail templates, privacy, onboarding, recruiting reports
-│       ├── records.rs     # validation, numbering, locking per record type
-│       ├── schema.rs      # field definitions that drive the UI
-│       ├── reports.rs     # P&L, balance sheet, aging, KPIs, charts
-│       ├── auth.rs        # password hashing, roles, permissions, what each role may see
-│       ├── seed.rs        # chart of accounts and demo company
-│       └── util.rs        # date helpers
+│   ├── src/
+│   │   ├── model.rs       # all record types and enums
+│   │   ├── db.rs          # Database, command bus, permissions, generic record access
+│   │   ├── finance.rs     # journal entries, posting invoices and bills, payments, depreciation
+│   │   ├── sales.rs       # confirm, deliver and invoice sales orders
+│   │   ├── supply.rs      # purchase orders and work orders
+│   │   ├── people.rs      # time off, expenses, payroll
+│   │   ├── money.rs       # exact decimal money arithmetic and rounding
+│   │   ├── store.rs       # record-level saving (rows, change detection, loading)
+│   │   ├── sync.rs        # sending only the changes to a screen
+│   │   ├── crm.rs         # lead conversion, quotes from deals, scoring, forecast, timeline, data upgrades
+│   │   ├── ops.rs         # bank, dunning, returns and refunds, contracts, price lists, requisitions, MRP, maintenance, budgets, VAT
+│   │   ├── hiring.rs      # screening, offers, scorecards, e-mail templates, privacy, onboarding, recruiting reports
+│   │   ├── records.rs     # per-record rules, numbering, locking per record type
+│   │   ├── validation.rs  # central validation of every change (dates, links, posted documents, business rules)
+│   │   ├── integrity/     # Data Integrity Center: 15 areas of consistency checks
+│   │   ├── schema.rs      # field definitions that drive the UI
+│   │   ├── reports.rs     # P&L, balance sheet, aging, KPIs, charts
+│   │   ├── auth.rs        # password hashing, roles, permissions, what each role may see
+│   │   ├── seed.rs        # chart of accounts and demo company
+│   │   └── util.rs        # date helpers
+│   └── tests/             # business scenarios, robustness, properties, backup upgrades (fixtures/)
 ├── ui/                    # jerp-ui: Leptos user interface
 │   ├── src/
 │   │   ├── app.rs         # shell, login, sidebar, top bar, search
 │   │   ├── entity.rs      # generic list and side panel for every record type
 │   │   ├── pages/         # dashboard, boards, CRM, reports, stock, payroll, careers, admin,
 │   │   │                  # ops (bank, contracts, planning, maintenance, approvals), calendar, report builder,
-│   │   │                  # hiring (recruiting reports)
+│   │   │                  # hiring (recruiting reports), integrity (Data Integrity Center),
+│   │   │                  # server (Server console)
 │   │   ├── modals.rs      # dialogs, payments, printable documents
-│   │   └── api.rs         # Tauri / browser bridge
+│   │   ├── api.rs         # Tauri / browser / company server bridge
+│   │   └── admin_api.rs   # Server console requests (status, sessions, backups)
 │   └── styles.css         # design system (light and dark, responsive, print)
 ├── src-tauri/             # Tauri 2 shell for desktop and mobile
-│   ├── src/lib.rs         # sign-in, sessions, load / execute / export commands
+│   ├── src/lib.rs         # sign-in, sessions, load / execute / export commands, safety copies, integrity check
 │   ├── src/sqlite.rs      # the SQLite company database
 │   ├── tauri.conf.json
 │   └── icons/
 ├── server/                # jerp-server: company server (web app + HTTP API)
 │   ├── src/main.rs        # sign-in cookies, commands, edit-conflict check
-│   ├── src/pg.rs          # the PostgreSQL company database
-│   └── tests/             # multi-user tests against a running server
+│   ├── src/pg.rs          # the PostgreSQL company database, reconnection checks
+│   ├── src/admin.rs       # Server console API: status, sessions, backups, events, integrity
+│   ├── src/backup.rs      # backups in the backup folder: write, list, verify, restore
+│   ├── src/idempotency.rs # request ids: a retried command runs once
+│   ├── src/metrics.rs     # /metrics counters for Prometheus
+│   └── tests/             # multi-user, browser, load and upgrade tests against a running server
 ├── docker/                # server.Dockerfile (company server), dev.Dockerfile (build toolbox), backup.sh
 ├── docker-compose.yml     # PostgreSQL, JERP server, HTTPS front door, nightly backups
 ├── .env.example           # settings for docker compose
 ├── assets/                # favicon and source app icon
-├── docs/                  # user guide, screenshots, icons
-├── .github/workflows/     # build.yml and release.yml (manual triggers)
+├── scripts/
+│   └── test.sh            # runs the essential tests in Docker (quick, server, browser, scale, full, soak)
+├── docs/                  # user guide, server guide, testing guide, screenshots, icons
+├── .github/workflows/     # check.yml (tests on every change), build.yml and release.yml (manual)
 ├── index.html             # Trunk entry point
 ├── Trunk.toml
 └── Cargo.toml             # workspace
@@ -492,7 +527,7 @@ JERP/
 | Web | the browser's local storage for the site (cleared if you clear site data) |
 | Company server | the PostgreSQL database in the Docker volume `jerp-db` |
 
-**Data & backup** shows the exact location and has **Export backup** (a JSON file) and **Import backup**. Back up regularly, especially in the web edition.
+**Data & backup** shows the exact location and has **Export backup** (a JSON file) and **Import backup**. Back up regularly, especially in the web edition. Before **Import backup**, **Reset demo company** or **Start fresh** replaces the data, the desktop and mobile apps save a safety copy to `safety-copies/` next to `jerp.sqlite` (the last 5 are kept).
 
 - Saves are transactions: each change is written completely or not at all, even after a crash or power cut. If the database cannot be opened or read, JERP refuses to start rather than risk overwriting it, and tells you what to do.
 - **Export backup** always contains everything, including the password hashes, so it can be restored. On desktop it is produced by the backend and only administrators can export.
@@ -500,9 +535,9 @@ JERP/
 - Permissions are enforced inside the engine, not only hidden in the UI.
 - **Desktop and mobile:** the backend checks the password, keeps the session and sends the screen only what the role may see. Password hashes never reach the interface; payroll, recruiting, accounting and the audit log are left out for roles without access. You sign in again each time the app starts.
 
-- **Company server:** the same checks happen on the server. A session ends after 30 minutes without activity (an idle screen signs itself out and clears the data from the screen), when the user's password changes, and for everybody when a backup is restored. Wrong passwords are slowed down, and requests must be JSON from the same site.
-- **Company server, no double bookings:** every command carries a request id. If the connection drops and the app sends it again, the server returns the first result instead of booking a payment, payroll or posting twice.
-- **Company server, never shows unsaved data:** if the database fails while saving, the change is taken back. If the server cannot tell whether it was saved, it pauses (and reports itself not ready) until it can read the database again.
+- **Company server:** the same checks happen on the server. A session ends after 30 minutes without activity (`JERP_SESSION_MINUTES`) (an idle screen signs itself out and clears the data from the screen), when the user's password changes, and for everybody when a backup is restored. Wrong passwords are slowed down, and requests must be JSON from the same site.
+- **Company server, no double bookings:** every command carries a request id, bound to that command by a fingerprint. If the connection drops and the app sends it again, the server returns the first result instead of booking a payment, payroll or posting twice. The same id with a different command is refused, and commands that move money or stock are refused without an id.
+- **Company server, never shows unsaved data:** if the database fails while saving, the change is taken back. If the server cannot tell whether it was saved, it pauses (and reports itself not ready) until it can read the database again. After reconnecting it compares the database's revision with the last one it saved, and reads the data again if they differ, so an outdated copy never overwrites newer data.
 
 > ⚠️ The desktop, mobile and stand-alone web editions are single-user: for a team working on the same data, use the [company server](#option-b-company-server-for-your-team-docker). In the local editions, anyone with access to the computer's user account can open the company database itself; in the stand-alone **web edition** all data sits in the browser. For confidential payroll data on shared machines, use separate operating-system accounts. Check the tax and payroll rules against your local law before using the numbers for real filings.
 
@@ -514,7 +549,7 @@ JERP/
 Yes. Go to **Company settings**. Amounts are formatted with your currency everywhere.
 
 **How do I print or save an invoice as PDF?**
-Open the invoice and click **Print / PDF**, then choose *Save as PDF* in the print dialog. Payslips work the same way.
+Open the invoice, click **Print**, then **Print / PDF**, and choose *Save as PDF* in the print dialog. Payslips work the same way.
 
 **How do I move my data to another computer?**
 Use **Data & backup → Export backup** on the old device and **Import backup** on the new one. It works across desktop, web and mobile.

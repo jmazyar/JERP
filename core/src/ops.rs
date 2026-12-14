@@ -163,6 +163,10 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Most renewals of one contract in a single billing run (a safety limit:
+/// dates far in the past would otherwise create years of renewals at once).
+const MAX_RENEWALS: usize = 100;
+
 impl Database {
     // ───────────────────────── generic hooks ─────────────────────────
 
@@ -598,6 +602,11 @@ impl Database {
         Ok(Outcome::new(format!("{} received, goods {how}", r.number), Some(EntityKind::ReturnOrder), Some(id)))
     }
 
+    /// Issue the credit note of a return. It is set against what the invoice
+    /// still has open; the rest is kept as the customer's credit (account
+    /// 2150) until it is refunded ([`Database::refund_return`]) or used.
+    /// Returns without an invoice are exceptional: only managers and
+    /// administrators may credit them.
     pub(crate) fn credit_return(&mut self, ctx: &Ctx, id: Id) -> Result<Outcome, String> {
         let r = self.get::<ReturnOrder>(id).cloned().ok_or("Return not found")?;
         let has_goods = r
@@ -610,30 +619,84 @@ impl Database {
             ReturnStatus::Draft => return Err("Receive the goods before issuing the credit".into()),
             _ => return Err("This return has already been credited or cancelled".into()),
         }
+        let invoice = r.invoice_id.and_then(|i| self.get::<Invoice>(i)).cloned();
+        if invoice.is_none() && !self.is_manager(ctx) {
+            return Err("A return without an invoice needs a manager or administrator to issue the credit".into());
+        }
         let (sub, tax, total) = totals(&r.lines);
         if total <= 0.0 {
             return Err("The return has no value to credit".into());
         }
-        let open = r.invoice_id.and_then(|i| self.get::<Invoice>(i)).map(|i| i.open_amount()).unwrap_or(0.0);
-        let against_invoice = open + 0.005 >= total;
-        let counter = if against_invoice { self.acct("1100")? } else { self.acct("1000")? };
-        let lines = vec![(self.acct("4000")?, sub, 0.0), (self.acct("2100")?, tax, 0.0), (counter, 0.0, total)];
+        if let Some(inv) = &invoice {
+            let credited_before = crate::money::sum(
+                self.return_orders
+                    .iter()
+                    .filter(|o| o.id != r.id && o.invoice_id == r.invoice_id && o.status == ReturnStatus::Credited)
+                    .map(|o| totals(&o.lines).2),
+            );
+            if crate::money::cents(credited_before + total) > crate::money::cents(inv.total()) {
+                return Err(format!(
+                    "Credits for invoice {} would exceed its total {:.2} ({credited_before:.2} already credited)",
+                    inv.number,
+                    inv.total()
+                ));
+            }
+        }
+        // Never more than the credit or what is open (`max`/`min`: no panic on odd numbers).
+        let applied = round2(invoice.as_ref().map_or(0.0, |i| i.open_amount().min(total).max(0.0)));
+        let kept = round2(total - applied);
+        let mut lines = vec![(self.acct("4000")?, sub, 0.0), (self.acct("2100")?, tax, 0.0)];
+        if applied > 0.0 {
+            lines.push((self.acct("1100")?, 0.0, applied));
+        }
+        if kept > 0.0 {
+            lines.push((self.standard_acct(crate::seed::CUSTOMER_CREDITS)?, 0.0, kept));
+        }
         let je = self.post_je(&ctx.today, &format!("Credit note {}", r.number), "Sales", &r.number, lines)?;
         let mut msg = format!("Credit of {total:.2} issued for {}", r.number);
-        if against_invoice {
+        if applied > 0.0 {
             if let Some(inv) = r.invoice_id.and_then(|i| self.get_mut::<Invoice>(i)) {
-                inv.paid = round2(inv.paid + total);
+                inv.paid = round2(inv.paid + applied);
                 inv.status = if same_amount(inv.paid, inv.total()) { InvoiceStatus::Paid } else { InvoiceStatus::Partial };
-                msg = format!("{msg} and set against invoice {}", inv.number);
+                msg = format!("{msg}: {applied:.2} set against invoice {}", inv.number);
             }
-        } else {
-            msg.push_str(" and refunded from the bank");
+        }
+        if kept > 0.0 {
+            msg.push_str(&format!("{}{kept:.2} kept as customer credit (refund it from the return)", if applied > 0.0 { ", " } else { ": " }));
         }
         if let Some(x) = self.get_mut::<ReturnOrder>(id) {
             x.status = ReturnStatus::Credited;
             x.journal_id = je;
+            x.credit_applied = applied;
+            x.customer_credit = kept;
         }
         Ok(Outcome::new(msg, Some(EntityKind::ReturnOrder), Some(id)))
+    }
+
+    /// Pay a return's remaining customer credit back from the bank. A real
+    /// payment, so only managers and administrators may do it.
+    pub(crate) fn refund_return(&mut self, ctx: &Ctx, id: Id) -> Result<Outcome, String> {
+        let r = self.get::<ReturnOrder>(id).cloned().ok_or("Return not found")?;
+        if !self.is_manager(ctx) {
+            return Err("Only a manager or administrator can refund money to a customer".into());
+        }
+        if r.status != ReturnStatus::Credited {
+            return Err("Issue the credit note first".into());
+        }
+        let amount = round2(r.customer_credit - r.refunded);
+        if amount <= 0.0 {
+            return Err("Nothing left to refund for this return".into());
+        }
+        let lines = vec![(self.standard_acct(crate::seed::CUSTOMER_CREDITS)?, amount, 0.0), (self.acct("1000")?, 0.0, amount)];
+        self.post_je(&ctx.today, &format!("Refund {}", r.number), "Sales", &r.number, lines)?;
+        if let Some(x) = self.get_mut::<ReturnOrder>(id) {
+            x.refunded = round2(x.refunded + amount);
+        }
+        Ok(Outcome::new(format!("{amount:.2} refunded from the bank for {}", r.number), Some(EntityKind::ReturnOrder), Some(id)))
+    }
+
+    fn is_manager(&self, ctx: &Ctx) -> bool {
+        self.user_by_name(&ctx.user).is_some_and(|u| matches!(u.role, Role::Admin | Role::Manager))
     }
 
     // ───────────────────────── contracts ─────────────────────────
@@ -644,17 +707,16 @@ impl Database {
         let ids: Vec<Id> = self.contracts.iter().filter(|c| c.status == ContractStatus::Active).map(|c| c.id).collect();
         for cid in ids {
             // renew contracts that ran out, or let them expire
-            loop {
+            for round in 0.. {
                 let Some(c) = self.get::<Contract>(cid).cloned() else { break };
-                if c.end_date.is_empty() || c.end_date.as_str() >= date.as_str() {
+                if c.end_date.is_empty() || c.end_date.as_str() >= date.as_str() || !c.auto_renew {
                     break;
                 }
-                if c.auto_renew {
-                    self.extend_contract(cid);
-                    renewed += 1;
-                } else {
-                    break;
+                if round >= MAX_RENEWALS {
+                    return Err(format!("{}: more than {MAX_RENEWALS} renewals would be needed; check its dates", c.title()));
                 }
+                self.extend_contract(cid)?;
+                renewed += 1;
             }
             let mut guard = 0;
             loop {
@@ -713,13 +775,21 @@ impl Database {
         Ok(Outcome::new(msg, Some(EntityKind::Invoice), None))
     }
 
-    fn extend_contract(&mut self, id: Id) {
+    /// Extend a contract by one term. Fails (changing nothing) unless the end
+    /// date really moves on, so a broken date can never make renewal loop.
+    fn extend_contract(&mut self, id: Id) -> Result<(), String> {
+        let c = self.get::<Contract>(id).ok_or("Contract not found")?;
+        let end = parse_date(&c.end_date).ok_or_else(|| format!("{}: the end date '{}' is not a valid date", c.title(), c.end_date))?;
+        let term = if c.term_months == 0 { 12 } else { c.term_months } as i32;
+        let next = add_days(&add_months(&add_days(&c.end_date, 1), term), -1);
+        if parse_date(&next).is_none_or(|n| n <= end) {
+            return Err(format!("{}: renewing did not move the end date on", c.title()));
+        }
         if let Some(c) = self.get_mut::<Contract>(id) {
-            let term = if c.term_months == 0 { 12 } else { c.term_months } as i32;
-            let next = add_days(&c.end_date, 1);
-            c.end_date = add_days(&add_months(&next, term), -1);
+            c.end_date = next;
             c.status = ContractStatus::Active;
         }
+        Ok(())
     }
 
     pub(crate) fn renew_contract(&mut self, id: Id) -> Result<Outcome, String> {
@@ -727,7 +797,7 @@ impl Database {
         if !matches!(c.status, ContractStatus::Active | ContractStatus::Expired) {
             return Err("Only active or expired contracts can be renewed".into());
         }
-        self.extend_contract(id);
+        self.extend_contract(id)?;
         let end = self.get::<Contract>(id).map(|c| c.end_date.clone()).unwrap_or_default();
         Ok(Outcome::new(format!("{} renewed until {end}", c.title()), Some(EntityKind::Contract), Some(id)))
     }

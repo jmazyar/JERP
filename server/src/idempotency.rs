@@ -1,0 +1,146 @@
+//! Strong idempotency: a request id belongs to exactly one command.
+//!
+//! The server remembers each request id with a fingerprint of its command
+//! (SHA-256 of the command as JSON). Sending the same id again with the same
+//! command returns the first result; with a different command it is refused.
+//! Commands that move money or stock must carry a request id, so a lost reply
+//! can never turn into a double booking.
+
+use jerp_core::{Command, EntityKind};
+use sha2::{Digest, Sha256};
+
+/// The fingerprint of a command: SHA-256 of its JSON, in hex.
+pub fn command_hash(cmd: &Command) -> String {
+    let json = serde_json::to_vec(cmd).unwrap_or_default();
+    Sha256::digest(&json).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Records whose changes affect money or stock.
+fn money_or_stock(kind: EntityKind) -> bool {
+    use EntityKind as K;
+    matches!(
+        kind,
+        K::Invoice
+            | K::Bill
+            | K::Payment
+            | K::JournalEntry
+            | K::Account
+            | K::BankTransaction
+            | K::Budget
+            | K::Asset
+            | K::Payslip
+            | K::ExpenseClaim
+            | K::StockMove
+            | K::Product
+            | K::SalesOrder
+            | K::PurchaseOrder
+            | K::ReturnOrder
+            | K::WorkOrder
+            | K::Contract
+    )
+}
+
+/// Must this command carry a request id? Every command that affects money
+/// or stock: running it twice by accident would book twice. (No wildcard: a
+/// new command has to be decided here.)
+pub fn needs_request_id(cmd: &Command) -> bool {
+    use Command as C;
+    match cmd {
+        C::Save { kind, .. } | C::Delete { kind, .. } | C::SetStage { kind, .. } | C::Cancel { kind, .. } => {
+            money_or_stock(*kind)
+        }
+        C::ConfirmSalesOrder { .. }
+        | C::DeliverSalesOrder { .. }
+        | C::InvoiceSalesOrder { .. }
+        | C::OrderPurchase { .. }
+        | C::ReceivePurchase { .. }
+        | C::BillPurchase { .. }
+        | C::PostInvoice { .. }
+        | C::PostBill { .. }
+        | C::PostJournal { .. }
+        | C::RegisterPayment { .. }
+        | C::RunDepreciation { .. }
+        | C::CloseBooks { .. }
+        | C::ImportBank { .. }
+        | C::AutoReconcile
+        | C::MatchBank { .. }
+        | C::BookBank { .. }
+        | C::UnmatchBank { .. }
+        | C::ReceiveReturn { .. }
+        | C::CreditReturn { .. }
+        | C::RefundReturn { .. }
+        | C::BillContracts { .. }
+        | C::RenewContract { .. }
+        | C::OrderRequisition { .. }
+        | C::RunMrp
+        | C::InvoiceProject { .. }
+        | C::StartWorkOrder { .. }
+        | C::CompleteWorkOrder { .. }
+        | C::DecideExpense { .. }
+        | C::RunPayroll { .. }
+        | C::PayPayroll { .. }
+        | C::ResetDemo
+        | C::ClearAll
+        | C::Import { .. } => true,
+        C::ConvertLead { .. }
+        | C::QuoteOpportunity { .. }
+        | C::RemindInvoice { .. }
+        | C::SubmitRequisition { .. }
+        | C::DecideRequisition { .. }
+        | C::PlanMaintenance { .. }
+        | C::CompleteMaintenance { .. }
+        | C::RejectCandidate { .. }
+        | C::SubmitOffer { .. }
+        | C::DecideOffer { .. }
+        | C::SendOffer { .. }
+        | C::RespondOffer { .. }
+        | C::EmailCandidate { .. }
+        | C::AnonymizeCandidate { .. }
+        | C::PurgeCandidates { .. }
+        | C::DecideLeave { .. }
+        | C::HireCandidate { .. }
+        | C::Apply { .. }
+        | C::SetPassword { .. }
+        | C::UpdateSettings { .. } => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jerp_core::PaymentDirection;
+    use serde_json::json;
+
+    fn pay(amount: f64) -> Command {
+        Command::RegisterPayment {
+            direction: PaymentDirection::Incoming,
+            doc_id: 7,
+            amount,
+            method: "Bank transfer".into(),
+            date: "2026-12-14".into(),
+            reference: String::new(),
+        }
+    }
+
+    #[test]
+    fn same_command_same_hash() {
+        assert_eq!(command_hash(&pay(1.0)), command_hash(&pay(1.0)));
+        assert_ne!(command_hash(&pay(1.0)), command_hash(&pay(2.0)));
+        assert_eq!(command_hash(&pay(1.0)).len(), 64);
+        // Key order in a record does not matter (parsed into the same command).
+        let a: Command = serde_json::from_value(json!({"type": "Save", "kind": "Customer", "record": {"name": "A", "id": 0}})).unwrap();
+        let b: Command = serde_json::from_value(json!({"type": "Save", "kind": "Customer", "record": {"id": 0, "name": "A"}})).unwrap();
+        assert_eq!(command_hash(&a), command_hash(&b));
+    }
+
+    #[test]
+    fn money_and_stock_need_a_request_id() {
+        assert!(needs_request_id(&pay(1.0)));
+        assert!(needs_request_id(&Command::PostInvoice { id: 1 }));
+        assert!(needs_request_id(&Command::Delete { kind: EntityKind::Invoice, id: 1 }));
+        assert!(needs_request_id(&Command::Save { kind: EntityKind::StockMove, record: json!({}) }));
+        assert!(needs_request_id(&Command::RunPayroll { period: "2026-12".into() }));
+        assert!(!needs_request_id(&Command::Save { kind: EntityKind::Customer, record: json!({}) }));
+        assert!(!needs_request_id(&Command::DecideLeave { id: 1, approve: true }));
+    }
+}

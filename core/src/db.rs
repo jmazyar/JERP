@@ -179,6 +179,8 @@ pub enum Command {
     // sales additions
     ReceiveReturn { id: Id },
     CreditReturn { id: Id },
+    /// Pay a return's customer credit back from the bank (managers and administrators).
+    RefundReturn { id: Id },
     BillContracts { date: String },
     RenewContract { id: Id },
     // purchasing additions
@@ -277,7 +279,7 @@ impl Command {
             C::RegisterPayment { direction: PaymentDirection::Incoming, doc_id, .. } => (K::Invoice, *doc_id),
             C::RegisterPayment { direction: PaymentDirection::Outgoing, doc_id, .. } => (K::Bill, *doc_id),
             C::MatchBank { id, .. } | C::BookBank { id, .. } | C::UnmatchBank { id } => (K::BankTransaction, *id),
-            C::ReceiveReturn { id } | C::CreditReturn { id } => (K::ReturnOrder, *id),
+            C::ReceiveReturn { id } | C::CreditReturn { id } | C::RefundReturn { id } => (K::ReturnOrder, *id),
             C::RenewContract { id } => (K::Contract, *id),
             C::SubmitRequisition { id } | C::DecideRequisition { id, .. } | C::OrderRequisition { id } => (K::Requisition, *id),
             C::CompleteMaintenance { id } => (K::MaintenanceOrder, *id),
@@ -342,6 +344,7 @@ impl Command {
             C::RemindInvoice { .. } => "Send payment reminder".into(),
             C::ReceiveReturn { .. } => "Receive return".into(),
             C::CreditReturn { .. } => "Credit return".into(),
+            C::RefundReturn { .. } => "Refund to customer".into(),
             C::BillContracts { .. } => "Bill contracts".into(),
             C::RenewContract { .. } => "Renew contract".into(),
             C::SubmitRequisition { .. } => "Submit requisition".into(),
@@ -399,7 +402,7 @@ impl Command {
             | C::BookBank { .. }
             | C::UnmatchBank { .. }
             | C::RemindInvoice { .. } => Module::Finance,
-            C::ReceiveReturn { .. } | C::CreditReturn { .. } | C::BillContracts { .. } | C::RenewContract { .. } => {
+            C::ReceiveReturn { .. } | C::CreditReturn { .. } | C::RefundReturn { .. } | C::BillContracts { .. } | C::RenewContract { .. } => {
                 Module::Sales
             }
             C::SubmitRequisition { .. } => Module::Dashboard,
@@ -424,15 +427,22 @@ impl Command {
     }
 }
 
+/// Where the record with `id` is. Records are normally kept in id order
+/// (new ones get the next id), so a binary search finds them; a collection
+/// out of order (old data) falls back to a scan.
+fn position<T: Record>(coll: &[T], id: Id) -> Option<usize> {
+    coll.binary_search_by_key(&id, |r| r.id()).ok().or_else(|| coll.iter().position(|r| r.id() == id))
+}
+
 impl Database {
     // ───────────────────────── generic access ─────────────────────────
 
     pub fn get<T: Record>(&self, id: Id) -> Option<&T> {
-        T::coll(self).iter().find(|r| r.id() == id)
+        position(T::coll(self), id).map(|i| &T::coll(self)[i])
     }
 
     pub fn get_mut<T: Record>(&mut self, id: Id) -> Option<&mut T> {
-        T::coll_mut(self).iter_mut().find(|r| r.id() == id)
+        position(T::coll(self), id).map(|i| &mut T::coll_mut(self)[i])
     }
 
     /// Append a record without validation (used by workflows).
@@ -780,6 +790,16 @@ Probation period: 6 months. Vacation: 30 days per year."
 
     // ───────────────────────── lookups ─────────────────────────
 
+    /// The account with `code` from the standard chart, added first if this
+    /// company's chart (made by an older version) lacks it.
+    pub(crate) fn standard_acct(&mut self, code: &str) -> Result<Id, String> {
+        if let Ok(id) = self.acct(code) {
+            return Ok(id);
+        }
+        let a = crate::seed::default_accounts().into_iter().find(|a| a.code == code).ok_or_else(|| format!("Unknown account {code}"))?;
+        Ok(self.add(a))
+    }
+
     pub fn acct(&self, code: &str) -> Result<Id, String> {
         self.accounts
             .iter()
@@ -833,11 +853,19 @@ Probation period: 6 months. Vacation: 30 days per year."
         // out of the copy (it is the largest part of the data), except when a
         // backup import replaces it.
         let replaced_log = matches!(env.cmd, Command::Import { .. }).then(|| self.audit_log.clone());
+        // Replacing the whole data set (an admin action, audited and done after
+        // a checkpoint on the server) validates the new data as a whole: posted
+        // documents may go, as long as what is left is consistent.
+        let replaces_all = matches!(env.cmd, Command::Import { .. } | Command::ClearAll | Command::ResetDemo);
         let log = std::mem::take(&mut self.audit_log);
         let audit_len = log.len();
         let backup = self.clone();
         self.audit_log = log;
-        match self.apply(&ctx, env.cmd) {
+        // Every write passes central validation, or the command is taken back.
+        let empty = Database::default();
+        let base = if replaces_all { &empty } else { &backup };
+        let result = self.apply(&ctx, env.cmd).and_then(|out| self.validate_changes(base).map(|_| out));
+        match result {
             Ok(out) => {
                 self.audit(&ctx, label, &out);
                 Ok((out, Undo { before: Box::new(backup), audit_len, replaced_log }))
@@ -990,6 +1018,7 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::RemindInvoice { id } => self.remind_invoice(ctx, id),
             C::ReceiveReturn { id } => self.receive_return(ctx, id),
             C::CreditReturn { id } => self.credit_return(ctx, id),
+            C::RefundReturn { id } => self.refund_return(ctx, id),
             C::BillContracts { date } => self.bill_contracts(ctx, &date),
             C::RenewContract { id } => self.renew_contract(id),
             C::SubmitRequisition { id } => self.submit_requisition(id),
@@ -1046,7 +1075,11 @@ Probation period: 6 months. Vacation: 30 days per year."
             }
             C::ClearAll => {
                 let fresh = Database::fresh(&ctx.today);
-                let users = std::mem::take(&mut self.users);
+                let mut users = std::mem::take(&mut self.users);
+                // The employees they were linked to are gone with the rest.
+                for u in &mut users {
+                    u.employee_id = None;
+                }
                 let settings = self.settings.clone();
                 let log = std::mem::take(&mut self.audit_log);
                 *self = fresh;

@@ -73,6 +73,9 @@ pub enum Page {
     Offers,
     EmailTemplates,
     RecruitingReports,
+    // operations & data health
+    Integrity,
+    ServerConsole,
 }
 
 pub struct PageInfo {
@@ -83,7 +86,7 @@ pub struct PageInfo {
 }
 
 impl Page {
-    pub const ALL: [Page; 62] = [
+    pub const ALL: [Page; 64] = [
         Page::Dashboard, Page::Leads, Page::Opportunities, Page::Customers, Page::Contacts,
         Page::Activities, Page::Campaigns, Page::Forecast, Page::Cases, Page::SalesOrders, Page::Vendors,
         Page::PurchaseOrders, Page::Products, Page::Stock, Page::StockMoves, Page::Warehouses,
@@ -95,7 +98,7 @@ impl Page {
         Page::Calendar, Page::Approvals, Page::ReportBuilder, Page::Contracts, Page::PriceLists,
         Page::Returns, Page::Quotas, Page::Knowledge, Page::Requisitions, Page::Planning,
         Page::Inspections, Page::Equipment, Page::Maintenance, Page::Bank, Page::Budgets, Page::Reviews,
-        Page::Offers, Page::EmailTemplates, Page::RecruitingReports,
+        Page::Offers, Page::EmailTemplates, Page::RecruitingReports, Page::Integrity, Page::ServerConsole,
     ];
 
     pub fn info(self) -> PageInfo {
@@ -164,7 +167,15 @@ impl Page {
             Page::Offers => i("offers", "Offers", "send", M::Recruiting),
             Page::EmailTemplates => i("email-templates", "E-mail templates", "mail", M::Recruiting),
             Page::RecruitingReports => i("recruiting-reports", "Recruiting reports", "chart", M::Recruiting),
+            // Finance people check the figures; administrators see it anyway.
+            Page::Integrity => i("integrity", "Data integrity", "shield-check", M::Finance),
+            Page::ServerConsole => i("server", "Server console", "server", M::Admin),
         }
+    }
+
+    /// Offered where the app runs (the server console only on a company server).
+    pub fn available(self) -> bool {
+        self != Page::ServerConsole || api::is_server()
     }
 
     pub fn from_slug(slug: &str) -> Option<Page> {
@@ -249,7 +260,7 @@ pub fn nav_groups() -> Vec<(&'static str, Vec<Page>)> {
         ("People", vec![Employees, Departments, Leave, Expenses, Reviews, Payroll]),
         ("Recruiting", vec![Pipeline, Jobs, Candidates, Interviews, Offers, EmailTemplates, RecruitingReports, Careers]),
         ("Projects", vec![Projects, Board, Timesheets]),
-        ("Administration", vec![Users, Settings, Data, Audit]),
+        ("Administration", vec![Users, Settings, Data, Audit, Integrity, ServerConsole]),
     ]
 }
 
@@ -309,6 +320,15 @@ pub enum Modal {
         candidate_id: Id,
         name: String,
         refresh: Option<RwSignal<Option<Value>>>,
+    },
+    /// Ask before an action that is not a data command (e.g. a server
+    /// administration request); `action` runs on confirm.
+    Ask {
+        title: String,
+        message: String,
+        confirm: String,
+        danger: bool,
+        action: std::sync::Arc<dyn Fn() + Send + Sync>,
     },
 }
 
@@ -496,7 +516,7 @@ impl AppState {
                 }
                 Err(e) => {
                     // Company server: the session ended (idle, new password, restored backup, restart).
-                    if api::is_server() && e.contains("sign in again") {
+                    if api::session_expired(&e) {
                         self.session_ended("Your session has ended. Please sign in again.");
                     } else {
                         // A colleague changed it, or the screen is out of date: fetch their changes now.
@@ -532,8 +552,18 @@ impl AppState {
         self.refresh_from_server();
     }
 
+    /// A request failed: sign out when the session has ended, else show the error.
+    pub fn fail(self, error: impl Into<String>) {
+        let error = error.into();
+        if api::session_expired(&error) {
+            self.session_ended("Your session has ended. Please sign in again.");
+        } else {
+            self.toast(false, error);
+        }
+    }
+
     /// Sign out and drop the company data from the screen.
-    fn session_ended(self, message: &str) {
+    pub fn session_ended(self, message: &str) {
         if self.user.with_untracked(|u| u.is_some()) {
             self.logout();
             self.toast(false, message.to_string());

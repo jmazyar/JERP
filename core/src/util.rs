@@ -12,7 +12,12 @@ pub fn same_amount(a: f64, b: f64) -> bool {
     crate::money::same(a, b)
 }
 
+/// A real calendar date `YYYY-MM-DD` (a time may follow after `T` or a space).
+/// `2024-02-30` and `2026-11-30xyz` are not dates.
 pub fn parse_date(s: &str) -> Option<NaiveDate> {
+    if s.len() > 10 && !matches!(s.as_bytes()[10], b'T' | b' ') {
+        return None;
+    }
     NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok()
 }
 
