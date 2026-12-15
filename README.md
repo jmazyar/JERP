@@ -14,9 +14,13 @@ Built with **Rust** and **Tauri 2**. Runs on **Windows, macOS, Linux, the web, A
 [![Downloads](https://img.shields.io/github/downloads/jmazyar/JERP/total?logo=github)](https://github.com/jmazyar/JERP/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-<table><tr><td align="center">&nbsp;<b>🏠 Overview</b>&nbsp;</td><td align="center">&nbsp;<a href="docs/GUIDE.md">📘 User guide</a>&nbsp;</td><td align="center">&nbsp;<a href="docs/SERVER.md">🖥️ Server guide</a>&nbsp;</td></tr></table>
+<p>
+<a href="#jerp"><img src="docs/buttons/tab-overview-active.svg" height="36" alt="Overview (this page)"/></a>&nbsp;
+<a href="docs/GUIDE.md"><img src="docs/buttons/tab-user-guide.svg" height="36" alt="User guide"/></a>&nbsp;
+<a href="docs/SERVER.md"><img src="docs/buttons/tab-server-guide.svg" height="36" alt="Server guide"/></a>
+</p>
 
-**[⬇️ Download the latest version](https://github.com/jmazyar/JERP/releases/latest)**
+<a href="https://github.com/jmazyar/JERP/releases/latest"><img src="docs/buttons/download-latest.svg" height="44" alt="Download the latest version"/></a>
 
 <img src="docs/screenshots/dashboard.svg" alt="JERP dashboard" width="100%" />
 
@@ -334,7 +338,10 @@ cargo tauri ios build
 
 ## 🤖 Build & release with GitHub Actions
 
-**Build** and **Release** run **only when you start them by hand**. Nothing is built on push.
+There are two workflows:
+
+- **Check** runs the tests by itself on every change.
+- **Release** builds and publishes the apps, only when you start it.
 
 ### Check: the essential tests on every change
 
@@ -346,39 +353,33 @@ The **Check** workflow runs the [essential tests](docs/TESTING.md) on every pull
 - the real browser;
 - load and upgrade tests.
 
-It builds nothing. **Build** and **Release** run it first and stop if it fails. You can also start it by hand under **Actions → Check**.
+It builds nothing. Every **Release** run passes it first and stops if it fails. You can also start it by hand under **Actions → Check**.
 
-### <img src="docs/icons/build.svg" width="22"/> Build: test builds for any platform
+### <img src="docs/icons/release.svg" width="22"/> Release: publish, or build only
 
-1. On GitHub, open **Actions → Build → Run workflow**.
-2. Tick the platforms you want: Desktop, Web, Android, iOS.
-3. When the run finishes, download the installers from the run's **Artifacts** section.
+1. On GitHub, open **Actions → Release → Run workflow** and pick the branch.
+2. Fill in the form:
 
-From a terminal with the [GitHub CLI](https://cli.github.com): `gh workflow run build.yml -f android=true -f ios=false`
+   | Field | What to enter |
+   |---|---|
+   | **Tag** | The version, e.g. `v1.2.0`. A suffix such as `v1.2.0-beta.1` makes a **pre-release**. You need a tag to publish; without one, *Build only* makes a development build. |
+   | **Mode** | **Publish release** (default): tests, builds and publishes the release with every file. It also pushes the company server image and updates the web app on GitHub Pages.<br>**Build only**: tests and builds; download the files from the run's **Artifacts**. Nothing is published. |
+   | **Platforms** | Tick what to build: Windows, macOS, Linux, Android, iOS, Web, and the company server image. |
 
-What it does: runs the **Check** tests, then builds the web app, Windows (`.msi`, `.exe`), macOS (Apple Silicon and Intel `.dmg`), Linux (`.deb`, `.rpm`, `.AppImage`), a signed Android `.apk`, and an iOS `.ipa` if you ticked it.
+3. Click **Run workflow**.
 
-### <img src="docs/icons/release.svg" width="22"/> Release: publish a version
+The release page lists every download with its size and a direct link, then the changes since the last release. `SHA256SUMS.txt` holds a checksum for each file.
 
-1. Open **Actions → Release → Run workflow**.
-2. Enter a version such as `1.1.0`. Windows installers need plain `X.Y.Z` numbers.
-3. Choose the options: Android, iOS, deploy web, server image, pre-release, draft.
-
-The workflow then:
-
-- writes the version into `Cargo.toml` and `tauri.conf.json` for this build,
-- builds every platform,
-- creates the git tag `v1.1.0` and a **GitHub Release** with all installers and `SHA256SUMS.txt`,
-- deploys the web edition to **GitHub Pages** (optional),
-- publishes the company server image `ghcr.io/<owner>/jerp-server:<version>` (and `latest` for final releases) to the GitHub container registry (optional). A new package starts private: make it public under **Packages → jerp-server → Package settings** if others should pull it without signing in.
-
-From a terminal: `gh workflow run release.yml -f version=1.1.0`
+- **From a terminal** with the [GitHub CLI](https://cli.github.com): `gh workflow run release.yml -f tag=v1.2.0`. For a test build: `gh workflow run release.yml -f mode="Build only" -f ios=false`.
+- **Safety checks.** Before anything is built, the workflow refuses a tag that is already published, a tag on another commit, or a publish request without a tag. Publishing tags the commit the run was started on. If an earlier run left an unpublished release for the same tag, it is replaced.
+- **Pre-releases** don't become the "latest" release. They don't move the server image's `:latest` tag or update GitHub Pages. The installers carry the plain number (1.2.0), because Windows and macOS installers take numbers only.
+- **Server image.** It is published as `ghcr.io/<owner>/jerp-server:<version>`, and `:latest` for regular releases. A new package starts private: to let others pull it without signing in, make it public under **Packages → jerp-server → Package settings**.
 
 ### One-time repository setup
 
 | What | Where | Why |
 |---|---|---|
-| **Actions permissions** | Settings → Actions → General → Workflow permissions → *Read and write* | lets the release job create tags and releases |
+| **Actions permissions** | Settings → Actions → General → Workflow permissions → *Read and write* | lets the release job create tags, releases and the server image |
 | **GitHub Pages** | Settings → Pages → Source: *GitHub Actions* | lets the release job publish the web edition |
 | `ANDROID_KEYSTORE_BASE64` `ANDROID_KEYSTORE_PASSWORD` `ANDROID_KEY_ALIAS` `ANDROID_KEY_PASSWORD` | Settings → Secrets → Actions | signs the APK with your key. Without them a temporary test key is used: fine for testing, but users cannot update to a later APK signed with a different key |
 | `APPLE_DEVELOPMENT_TEAM` (plus a signing certificate) | Settings → Secrets → Actions | needed only for iOS |
@@ -508,7 +509,7 @@ JERP/
 ├── scripts/
 │   └── test.sh            # runs the essential tests in Docker (quick, server, browser, scale, full, soak)
 ├── docs/                  # user guide, server guide, testing guide, screenshots, icons
-├── .github/workflows/     # check.yml (tests on every change), build.yml and release.yml (manual)
+├── .github/workflows/     # check.yml (tests on every change), release.yml (publish or build only), build.yml (used by release)
 ├── index.html             # Trunk entry point
 ├── Trunk.toml
 └── Cargo.toml             # workspace

@@ -6,7 +6,11 @@
 
 Step-by-step help for everyday tasks. Try each step with the demo company before you use your own data.
 
-<table><tr><td align="center">&nbsp;<a href="../README.md">🏠 Overview</a>&nbsp;</td><td align="center">&nbsp;<b>📘 User guide</b>&nbsp;</td><td align="center">&nbsp;<a href="SERVER.md">🖥️ Server guide</a>&nbsp;</td></tr></table>
+<p>
+<a href="../README.md"><img src="buttons/tab-overview.svg" height="36" alt="Overview"/></a>&nbsp;
+<a href="GUIDE.md"><img src="buttons/tab-user-guide-active.svg" height="36" alt="User guide (this page)"/></a>&nbsp;
+<a href="SERVER.md"><img src="buttons/tab-server-guide.svg" height="36" alt="Server guide"/></a>
+</p>
 
 </div>
 

@@ -6,7 +6,11 @@
 
 Installing and looking after the JERP company server for your team.
 
-<table><tr><td align="center">&nbsp;<a href="../README.md">🏠 Overview</a>&nbsp;</td><td align="center">&nbsp;<a href="GUIDE.md">📘 User guide</a>&nbsp;</td><td align="center">&nbsp;<b>🖥️ Server guide</b>&nbsp;</td></tr></table>
+<p>
+<a href="../README.md"><img src="buttons/tab-overview.svg" height="36" alt="Overview"/></a>&nbsp;
+<a href="GUIDE.md"><img src="buttons/tab-user-guide.svg" height="36" alt="User guide"/></a>&nbsp;
+<a href="SERVER.md"><img src="buttons/tab-server-guide-active.svg" height="36" alt="Server guide (this page)"/></a>
+</p>
 
 </div>
 

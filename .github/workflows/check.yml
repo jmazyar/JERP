@@ -2,7 +2,7 @@
 #  JERP · Check
 #
 #  The essential tests (docs/TESTING.md), on every pull request and every push
-#  to main, and before every build (build.yml reuses this workflow).
+#  to main, and before every build (release.yml → build.yml reuse it).
 #  Start it by hand: Actions → "Check" → Run workflow, or
 #    gh workflow run check.yml
 #  The same tests run locally, inside Docker:  scripts/test.sh full
@@ -29,8 +29,9 @@ permissions:
   contents: read
 
 concurrency:
-  # github.workflow is the caller's name when Build or Release reuses this one.
-  group: check-${{ github.workflow }}-${{ github.ref }}
+  # On its own, a newer push cancels the older run of the same branch. Inside
+  # a release (github.workflow is then the caller's name) each run keeps its own.
+  group: ${{ github.workflow == 'Check' && format('check-{0}', github.ref) || format('check-{0}', github.run_id) }}
   cancel-in-progress: true
 
 env:
@@ -142,7 +143,8 @@ jobs:
             mcr.microsoft.com/playwright/python:v1.49.1-noble \
             sh -c "pip install -q --break-system-packages playwright==1.49.1 && python3 /tests/browser.py http://app:8080"
       - name: Compressed web files are served
-        run: curl -sf -o /dev/null -D - -H "accept-encoding: gzip" http://localhost:8080/ | grep -qi "content-encoding: gzip"
+        run: |
+          curl -sf -o /dev/null -D - -H "accept-encoding: gzip" http://localhost:8080/ | grep -qi "content-encoding: gzip"
       - name: Server log
         if: always()
         run: docker compose -p jerp-ci --env-file ci.env logs app || true

@@ -25,7 +25,7 @@ skips the upgrade test when the repository has no release tag yet.
 **In GitHub,** the **Check** workflow (`.github/workflows/check.yml`) runs the
 same tests on every pull request and every push to `main`. You can also start
 it by hand from Actions → Check (untick *slow* to skip the load and upgrade
-tests). **Build** and **Release** run it first and build nothing if it fails.
+tests). Every **Release** run (including *Build only*) passes it first and builds nothing if it fails.
 
 To run one suite on its own, call cargo inside the build container (`test.sh`
 builds the `jerp-dev` image the first time; or run

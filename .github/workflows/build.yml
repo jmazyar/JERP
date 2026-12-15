@@ -1,40 +1,27 @@
 # ─────────────────────────────────────────────────────────────────────────────
-#  JERP · Build
+#  JERP · Build (reusable)
 #
-#  Manual build of every platform. Start it from GitHub:
-#    Actions → "Build" → Run workflow → choose platforms → Run
-#  or from a terminal:  gh workflow run build.yml -f android=true
-#
-#  The same workflow is reused by release.yml (workflow_call), so a release
-#  always ships exactly what this workflow produces.
+#  Builds the chosen platforms after the essential tests (check.yml) pass.
+#  It has no button of its own: start it from Actions → "Release" →
+#  Run workflow → mode "Build only" (or "Publish release" to ship one),
+#  so every release ships exactly what this workflow produces.
 # ─────────────────────────────────────────────────────────────────────────────
 name: Build
 
 on:
-  workflow_dispatch:
-    inputs:
-      desktop:
-        description: "Desktop apps (Windows, macOS, Linux)"
-        type: boolean
-        default: true
-      web:
-        description: "Web app (static WebAssembly site)"
-        type: boolean
-        default: true
-      android:
-        description: "Android APK"
-        type: boolean
-        default: true
-      ios:
-        description: "iOS (requires Apple signing secrets)"
-        type: boolean
-        default: false
   workflow_call:
     inputs:
       version:
+        description: "Version written into the build (empty: the version in Cargo.toml)"
         type: string
         default: ""
-      desktop:
+      windows:
+        type: boolean
+        default: true
+      macos:
+        type: boolean
+        default: true
+      linux:
         type: boolean
         default: true
       web:
@@ -49,10 +36,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: build-${{ github.ref }}-${{ inputs.version }}
-  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -98,30 +81,36 @@ jobs:
           if-no-files-found: error
 
   # ── 3. Desktop (Windows .msi/.exe, macOS .dmg, Linux .deb/.rpm/.AppImage) ─
+  desktop-platforms:
+    name: Choose desktop platforms
+    if: ${{ inputs.windows || inputs.macos || inputs.linux }}
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - id: pick
+        env:
+          WINDOWS: ${{ inputs.windows }}
+          MACOS: ${{ inputs.macos }}
+          LINUX: ${{ inputs.linux }}
+        run: |
+          all='[
+            {"platform":"linux","name":"Linux x64","os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","artifact":"jerp-linux-x64"},
+            {"platform":"windows","name":"Windows x64","os":"windows-latest","target":"x86_64-pc-windows-msvc","artifact":"jerp-windows-x64"},
+            {"platform":"macos","name":"macOS Apple Silicon","os":"macos-latest","target":"aarch64-apple-darwin","artifact":"jerp-macos-arm64"},
+            {"platform":"macos","name":"macOS Intel","os":"macos-latest","target":"x86_64-apple-darwin","artifact":"jerp-macos-x64"}
+          ]'
+          chosen=$(jq -c --arg w "$WINDOWS" --arg m "$MACOS" --arg l "$LINUX" \
+            '[.[] | select((.platform == "windows" and $w == "true") or (.platform == "macos" and $m == "true") or (.platform == "linux" and $l == "true"))]' <<< "$all")
+          echo "matrix=$chosen" >> "$GITHUB_OUTPUT"
+
   desktop:
     name: Desktop · ${{ matrix.name }}
-    needs: checks
-    if: ${{ inputs.desktop }}
+    needs: [checks, desktop-platforms]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Linux x64
-            os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            artifact: jerp-linux-x64
-          - name: Windows x64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            artifact: jerp-windows-x64
-          - name: macOS Apple Silicon
-            os: macos-latest
-            target: aarch64-apple-darwin
-            artifact: jerp-macos-arm64
-          - name: macOS Intel
-            os: macos-latest
-            target: x86_64-apple-darwin
-            artifact: jerp-macos-x64
+        include: ${{ fromJSON(needs.desktop-platforms.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

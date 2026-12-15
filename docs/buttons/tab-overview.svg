@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="36" viewBox="0 0 128 36" role="img" aria-label="Overview">
+  <title>Overview</title>
+  <rect x="0.5" y="0.5" width="127" height="35" rx="17.5" fill="#efedff" stroke="#d9d4ff"/>
+  <g transform="translate(18.0 10.0) scale(0.6667)" fill="none" stroke="#4b3cd6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></g>
+  <text x="76.0" y="18.0" dominant-baseline="central" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#4b3cd6">Overview</text>
+</svg>
