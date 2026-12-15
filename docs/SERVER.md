@@ -330,6 +330,8 @@ curl -s -H "Authorization: Bearer a-long-random-token" http://localhost:8080/met
 
 You don't need these commands for everyday checks. **Administration → Server console** in the app shows the same information to administrators:
 
+<img src="screenshots/server-console.png" alt="Server console with health, activity, users and backups" width="100%"/>
+
 - health, version, mode, uptime, records and the age of the last backup;
 - signed-in users, each with a **Sign out** button;
 - counts of commands, conflicts, refusals and failures since the start, the response time (95th percentile) and failed sign-ins;

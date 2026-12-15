@@ -17,6 +17,7 @@ containers, so nothing gets installed on your computer.
 | `scripts/test.sh scale` | Load test, and upgrade from the last release | ~10 min | Before a release |
 | `scripts/test.sh full` | `quick`, `server`, `browser` and `scale` | ~30 min | Before a release; nearly the same as CI (see below) |
 | `scripts/test.sh soak` | Random testing with 2,000 cases per property | ~20 min | Now and then, and after changing the rules |
+| `scripts/test.sh screenshots` | Retakes the pictures in `docs/screenshots/` from the demo company (`server/tests/screenshots.py`) | ~5 min | After a visible change to the app |
 
 The script prints a summary and exits with an error if any test failed. It uses
 port 18080 (`JERP_TEST_PORT`) and the Docker project `jerp-test`. `scale`
@@ -25,7 +26,7 @@ skips the upgrade test when the repository has no release tag yet.
 **In GitHub,** the **Check** workflow (`.github/workflows/check.yml`) runs the
 same tests on every pull request and every push to `main`. You can also start
 it by hand from Actions → Check (untick *slow* to skip the load and upgrade
-tests). Every **Release** run (including *Build only*) passes it first and builds nothing if it fails.
+tests). Every **Build / Release** run (including *Build only*) passes it first and builds nothing if it fails.
 
 To run one suite on its own, call cargo inside the build container (`test.sh`
 builds the `jerp-dev` image the first time; or run

@@ -22,7 +22,7 @@ Built with **Rust** and **Tauri 2**. Runs on **Windows, macOS, Linux, the web, A
 
 <a href="https://github.com/jmazyar/JERP/releases/latest"><img src="docs/buttons/download-latest.svg" height="44" alt="Download the latest version"/></a>
 
-<img src="docs/screenshots/dashboard.svg" alt="JERP dashboard" width="100%" />
+<img src="docs/screenshots/dashboard.png" alt="JERP dashboard" width="100%" />
 
 </div>
 
@@ -124,23 +124,27 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 
 ## 🖼 Screenshots
 
-> These images are drawn to match the app's layout, colours and demo data. Replace them with real captures from your own build whenever you like (same file names in [`docs/screenshots/`](docs/screenshots)).
+> Taken from the app with the demo company. To take them again after a change: `scripts/test.sh screenshots` (see [Testing](docs/TESTING.md)).
 
 | Sign in | Dashboard (dark theme) |
 |---|---|
-| <img src="docs/screenshots/login.svg" alt="Sign-in screen"/> | <img src="docs/screenshots/dashboard-dark.svg" alt="Dashboard in dark theme"/> |
+| <img src="docs/screenshots/login.png" alt="Sign-in screen"/> | <img src="docs/screenshots/dashboard-dark.png" alt="Dashboard in dark theme"/> |
 | **Opportunity board** | **Account 360° view** |
-| <img src="docs/screenshots/opportunities.svg" alt="Opportunity board"/> | <img src="docs/screenshots/account.svg" alt="Account with contacts, deals, cases and activity timeline"/> |
+| <img src="docs/screenshots/opportunities.png" alt="Opportunity board"/> | <img src="docs/screenshots/account.png" alt="Account with contacts, deals, cases and activity timeline"/> |
 | **Hiring pipeline** | **Invoice with side panel** |
-| <img src="docs/screenshots/pipeline.svg" alt="Hiring pipeline"/> | <img src="docs/screenshots/invoice.svg" alt="Invoice detail"/> |
+| <img src="docs/screenshots/pipeline.png" alt="Hiring pipeline"/> | <img src="docs/screenshots/invoice.png" alt="Invoice detail"/> |
 | **Bank reconciliation** | **Contracts & recurring revenue** |
-| <img src="docs/screenshots/bank.svg" alt="Bank reconciliation with match suggestions"/> | <img src="docs/screenshots/contracts.svg" alt="Contracts with MRR and billing"/> |
+| <img src="docs/screenshots/bank.png" alt="Bank reconciliation with match suggestions"/> | <img src="docs/screenshots/contracts.png" alt="Contracts with MRR and billing"/> |
 | **Material planning (MRP)** | **Company calendar** |
-| <img src="docs/screenshots/planning.svg" alt="Material planning with buy and make suggestions"/> | <img src="docs/screenshots/calendar.svg" alt="Month calendar with meetings, absences and due dates"/> |
+| <img src="docs/screenshots/planning.png" alt="Material planning with buy and make suggestions"/> | <img src="docs/screenshots/calendar.png" alt="Month calendar with meetings, absences and due dates"/> |
 | **Report builder** | **Financial reports** |
-| <img src="docs/screenshots/report-builder.svg" alt="Report builder grouping invoices by month"/> | <img src="docs/screenshots/reports.svg" alt="Profit and loss report"/> |
+| <img src="docs/screenshots/report-builder.png" alt="Report builder grouping invoices by month"/> | <img src="docs/screenshots/reports.png" alt="Profit and loss report"/> |
 | **Recruiting reports** | **Mobile** |
-| <img src="docs/screenshots/recruiting-reports.svg" alt="Recruiting funnel, sources and jobs"/> | <img src="docs/screenshots/mobile.svg" alt="Mobile app"/> |
+| <img src="docs/screenshots/recruiting-reports.png" alt="Recruiting funnel, sources and jobs"/> | <img src="docs/screenshots/mobile.png" alt="Mobile app"/> |
+| **Customer return and credit note** | **Data integrity** |
+| <img src="docs/screenshots/returns.png" alt="A credited customer return"/> | <img src="docs/screenshots/integrity.png" alt="Data integrity with one card per area"/> |
+| **Server console** | **Data & backup** |
+| <img src="docs/screenshots/server-console.png" alt="Server console with health, activity, users and backups"/> | <img src="docs/screenshots/data.png" alt="Data and backup page"/> |
 
 ---
 
@@ -341,7 +345,7 @@ cargo tauri ios build
 There are two workflows:
 
 - **Check** runs the tests by itself on every change.
-- **Release** builds and publishes the apps, only when you start it.
+- **Build / Release** builds and publishes the apps, only when you start it.
 
 ### Check: the essential tests on every change
 
@@ -353,11 +357,11 @@ The **Check** workflow runs the [essential tests](docs/TESTING.md) on every pull
 - the real browser;
 - load and upgrade tests.
 
-It builds nothing. Every **Release** run passes it first and stops if it fails. You can also start it by hand under **Actions → Check**.
+It builds nothing. Every **Build / Release** run passes it first and stops if it fails. You can also start it by hand under **Actions → Check**.
 
-### <img src="docs/icons/release.svg" width="22"/> Release: publish, or build only
+### <img src="docs/icons/release.svg" width="22"/> Build / Release: publish, or build only
 
-1. On GitHub, open **Actions → Release → Run workflow** and pick the branch.
+1. On GitHub, open **Actions → Build / Release → Run workflow** and pick the branch.
 2. Fill in the form:
 
    | Field | What to enter |
@@ -509,7 +513,7 @@ JERP/
 ├── scripts/
 │   └── test.sh            # runs the essential tests in Docker (quick, server, browser, scale, full, soak)
 ├── docs/                  # user guide, server guide, testing guide, screenshots, icons
-├── .github/workflows/     # check.yml (tests on every change), release.yml (publish or build only), build.yml (used by release)
+├── .github/workflows/     # check.yml (tests on every change), release.yml (Build / Release: publish or build only)
 ├── index.html             # Trunk entry point
 ├── Trunk.toml
 └── Cargo.toml             # workspace

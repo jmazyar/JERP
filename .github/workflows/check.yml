@@ -2,7 +2,7 @@
 #  JERP · Check
 #
 #  The essential tests (docs/TESTING.md), on every pull request and every push
-#  to main, and before every build (release.yml → build.yml reuse it).
+#  to main, and before every build (the Build / Release workflow, release.yml, runs it first).
 #  Start it by hand: Actions → "Check" → Run workflow, or
 #    gh workflow run check.yml
 #  The same tests run locally, inside Docker:  scripts/test.sh full

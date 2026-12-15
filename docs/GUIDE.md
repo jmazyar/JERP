@@ -60,13 +60,13 @@ Step-by-step help for everyday tasks. Try each step with the demo company before
 | check that the books and records add up | [12 → Data integrity](#data-integrity) |
 | see who is signed in, make or restore a server backup | [12 → Server console](#server-console) |
 
-> The pictures in this guide are drawn to match the app's layout. Your screen may differ slightly depending on window size, theme and role.
+> The pictures in this guide are taken from the app with the demo company. Your screen may differ slightly depending on window size, theme and role.
 
 ---
 
 ## 1. Getting around
 
-<img src="screenshots/login.svg" alt="Sign-in screen" width="100%"/>
+<img src="screenshots/login.png" alt="Sign-in screen" width="100%"/>
 
 ### Sign in
 
@@ -77,7 +77,7 @@ Step-by-step help for everyday tasks. Try each step with the demo company before
 
 ### The screen
 
-<img src="screenshots/dashboard.svg" alt="Dashboard" width="100%"/>
+<img src="screenshots/dashboard.png" alt="Dashboard" width="100%"/>
 
 | Area | What it does |
 |---|---|
@@ -136,7 +136,7 @@ Every CRM record has an **owner**. New records belong to you unless you choose s
 
 ### Opportunities
 
-<img src="screenshots/opportunities.svg" alt="Opportunity board" width="100%"/>
+<img src="screenshots/opportunities.png" alt="Opportunity board" width="100%"/>
 
 1. Open **Opportunities**. Deals are shown as cards in stages: *Prospecting → Qualification → Needs analysis → Proposal → Negotiation → Closed won / Closed lost*.
 2. **Drag a card** to another stage. The probability changes with the stage (10 %, 20 %, 40 %, 60 %, 80 %, 100 %). You can overwrite it on the deal. A red card is past its close date.
@@ -149,7 +149,7 @@ Use the **All owners** list above the board to see one salesperson's deals, or s
 
 ### Accounts and contacts
 
-<img src="screenshots/account.svg" alt="Account 360° view" width="100%"/>
+<img src="screenshots/account.png" alt="Account 360° view" width="100%"/>
 
 - **Accounts** are the companies you sell to. Opening one shows the **360° view**: open pipeline, won revenue, open balance, its contacts, open deals, open cases, invoices and orders, and the full activity timeline.
 - The buttons at the bottom start the next step with the account filled in: **New opportunity**, **New contact**, **New case**, **New quote**, **New invoice**.
@@ -229,6 +229,8 @@ When you pick a product on a quote, order or invoice for that customer, the pric
 
 1. **Returns → New**, or **New return** on a posted invoice or an account. Choose the customer, the original invoice, the warehouse and the returned lines, and write the reason. With an invoice, each returned line must be on that invoice, and JERP takes the price, discount and VAT from the invoice. You can return at most what the invoice sold, minus earlier returns: JERP tells you how much is left.
 2. **Receive goods** when the parcel arrives. Products go back into stock at their current cost, and the value is booked back from cost of goods sold to inventory.
+<img src="screenshots/returns.png" alt="A credited customer return in its side panel" width="100%"/>
+
 3. **Issue credit note.** The credit first settles what the invoice still has open (its status follows: *Partial* or *Paid*). Whatever is left becomes the customer's **credit** (account 2150 *Customer credits*). No money leaves the bank at this point. Returns of services only can be credited right away. A return without an invoice is an exception: only a manager or administrator can credit it.
    *Example:* invoice 1,000, the customer paid 800, goods worth 300 come back: 200 settles the invoice (now *Paid*), and 100 is kept as customer credit.
 4. **Refund to customer** (managers and administrators) pays the customer credit back from the bank, once. Use it only when the customer wants the money rather than the credit.
@@ -238,7 +240,7 @@ When you pick a product on a quote, order or invoice for that customer, the pric
 
 <img src="icons/contracts.svg" width="32" align="right"/>
 
-<img src="screenshots/contracts.svg" alt="Contracts page with recurring revenue" width="100%"/>
+<img src="screenshots/contracts.png" alt="Contracts page with recurring revenue" width="100%"/>
 
 Use contracts for anything you bill again and again: software subscriptions, maintenance agreements, support plans.
 
@@ -332,7 +334,7 @@ If a component is short, JERP tells you which one and how many are missing. Noth
 
 <img src="icons/planning.svg" width="32" align="right"/>
 
-<img src="screenshots/planning.svg" alt="Material planning with buy and make suggestions" width="100%"/>
+<img src="screenshots/planning.png" alt="Material planning with buy and make suggestions" width="100%"/>
 
 Open **Material planning**. For every product JERP shows:
 
@@ -371,7 +373,7 @@ A machine's panel shows its maintenance history and total maintenance cost. Over
 
 <img src="icons/finance.svg" width="40" align="right"/>
 
-<img src="screenshots/invoice.svg" alt="Invoice side panel" width="100%"/>
+<img src="screenshots/invoice.png" alt="Invoice side panel" width="100%"/>
 
 ### Everyday finance
 
@@ -388,7 +390,7 @@ A machine's panel shows its maintenance history and total maintenance cost. Over
 
 <img src="icons/bank.svg" width="32" align="right"/>
 
-<img src="screenshots/bank.svg" alt="Bank reconciliation" width="100%"/>
+<img src="screenshots/bank.png" alt="Bank reconciliation" width="100%"/>
 
 1. Download your bank statement as CSV from online banking.
 2. Open **Bank reconciliation**, click **Import statement**, choose the file or paste the lines. Each line needs **date, description, amount** and optionally a **reference**; commas, semicolons or tabs all work, and money going out is negative. Dates like `2026-12-01`, `01.12.2026` or `01/12/2026` and amounts like `1.234,56` are understood. Lines that were imported before are skipped.
@@ -412,7 +414,7 @@ When a posted invoice is past its due date, its panel shows **Send reminder**. E
 
 ### Reports
 
-<img src="screenshots/reports.svg" alt="Financial reports" width="100%"/>
+<img src="screenshots/reports.png" alt="Financial reports" width="100%"/>
 
 Open **Financial reports** and pick a tab:
 
@@ -448,7 +450,7 @@ You can close up to yesterday at the latest: today stays open, because goods sti
 
 ### Time off
 
-<img src="screenshots/mobile.svg" alt="Approving time off on a phone" width="100%"/>
+<img src="screenshots/mobile.png" alt="Approving time off on a phone" width="100%"/>
 
 1. The employee, or HR on their behalf, opens **Time off → New** and enters the type, dates and number of days. From an employee you can also click **Request time off**.
 2. A manager or HR opens the request and clicks **Approve** or **Reject**.
@@ -486,7 +488,7 @@ Payroll can run only once per month, which prevents double payments.
 
 <img src="icons/recruiting.svg" width="40" align="right"/>
 
-<img src="screenshots/pipeline.svg" alt="Hiring pipeline" width="100%"/>
+<img src="screenshots/pipeline.png" alt="Hiring pipeline" width="100%"/>
 
 JERP includes the main features of an applicant-tracking system: job posts with screening questions, a careers page, a drag-and-drop pipeline, interview scorecards, offers with approval, e-mail templates, disqualification reasons, privacy tools, onboarding and recruiting reports. Everything is under **Recruiting** in the sidebar.
 
@@ -567,7 +569,7 @@ Open the candidate (or the accepted offer) and click **Hire**. The button appear
 
 ### Recruiting reports
 
-<img src="screenshots/recruiting-reports.svg" alt="Recruiting reports" width="100%"/>
+<img src="screenshots/recruiting-reports.png" alt="Recruiting reports" width="100%"/>
 
 **Recruiting reports** shows, for candidates who applied in the period you choose:
 
@@ -614,6 +616,8 @@ Company name, address, tax number, currency, default VAT rate, payment terms, in
 
 <img src="icons/data.svg" width="32" align="left"/>
 
+<img src="screenshots/data.png" alt="Data and backup page" width="100%"/>
+
 - **Storage** shows where your data is kept on this device.
 - **Export backup** downloads everything as one JSON file (administrators only). Keep it somewhere safe. The desktop app stores your data in a database (`jerp.sqlite`); the backup file is the portable copy you can import on any device.
 - **Import backup** replaces the current data with a backup after you confirm.
@@ -638,6 +642,8 @@ Every change, with time, user and description. Use it to answer "who changed thi
 - sales and returns, purchasing, contracts, and HR and leave;
 - links between documents, duplicate records, dates, and the audit log.
 
+<img src="screenshots/integrity.png" alt="Data integrity with one card per area" width="100%"/>
+
 How to use it:
 
 - **Run full check** checks everything again. The header shows when the last check ran. A check only reads your data; it never changes anything.
@@ -650,6 +656,8 @@ Every change is already checked when it is saved, so findings are rare. Critical
 ### Server console
 
 On a company server, **Administration → Server console** (administrators only) shows the server's state:
+
+<img src="screenshots/server-console.png" alt="Server console with health, activity, users and backups" width="100%"/>
 
 - **Health**: whether the database is reachable, the version, how long the server has been running and the time of the last backup. A **Maintenance** banner appears while the server cannot reach its database; it continues by itself.
 - **Activity** since the server started: signed-in users, saved changes (**Commands OK**), **Conflicts**, **Refused** and **Failed** changes, response time and failed sign-ins.
@@ -668,7 +676,7 @@ The page refreshes every 10 seconds.
 
 <img src="icons/calendar.svg" width="32" align="right"/>
 
-<img src="screenshots/calendar.svg" alt="Company calendar" width="100%"/>
+<img src="screenshots/calendar.png" alt="Company calendar" width="100%"/>
 
 **Calendar** shows one month with everything that has a date: meetings, calls and to-dos, interviews, approved time off, task and case due dates, planned maintenance and contract end dates.
 
@@ -686,7 +694,7 @@ The page refreshes every 10 seconds.
 
 <img src="icons/builder.svg" width="32" align="right"/>
 
-<img src="screenshots/report-builder.svg" alt="Report builder" width="100%"/>
+<img src="screenshots/report-builder.png" alt="Report builder" width="100%"/>
 
 1. Open **Report builder** and choose the **records**, for example *Opportunities*, *Invoices* or *Cases*.
 2. Choose **Group by**: any status, choice, link (customer, owner, product …), yes/no field or date. Dates can be grouped by **month** or **year**.

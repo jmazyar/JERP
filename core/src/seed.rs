@@ -1563,35 +1563,47 @@ impl Seeder {
             inv.last_reminder = add_days(&today, -5);
         }
 
-        // ── customer returns ──
-        let lamp = self.line("LAMP-MINI", 2.0, 0.0);
+        // ── customer returns: one credited, one waiting for the goods ──
+        // Each comes from a line of a real invoice, as the rules require.
+        let sold: Vec<(Id, Option<Id>, DocLine, String)> = self
+            .db
+            .invoices
+            .iter()
+            .rev() // the most recent sales
+            .filter(|i| matches!(i.status, InvoiceStatus::Posted | InvoiceStatus::Partial | InvoiceStatus::Paid) && i.date < self.d(0, 3))
+            .filter_map(|i| {
+                let l = i.lines.iter().find(|l| l.product_id.is_some() && l.quantity >= 2.0)?;
+                Some((i.id, i.customer_id, l.clone(), i.date.clone()))
+            })
+            .collect();
         let (d3, d4) = (self.d(0, 3), self.d(0, 4));
-        let record = serde_json::to_value(ReturnOrder {
-            customer_id: cust(3),
-            date: d3.clone(),
-            restock: true,
-            reason: "Damaged".into(),
-            lines: vec![lamp],
-            notes: "Two lamps arrived with cracked shades.".into(),
-            ..Default::default()
-        })
-        .unwrap_or_default();
-        if let Some(id) = self.run(&d3, Command::Save { kind: EntityKind::ReturnOrder, record }).and_then(|o| o.id) {
-            self.run(&d4, Command::ReceiveReturn { id });
-            self.run(&d4, Command::CreditReturn { id });
-        }
-        let bulbs = self.line("BULB-E27", 6.0, 0.0);
         let wh = self.db.warehouses.first().map(|w| w.id);
-        let _ = self.db.insert(ReturnOrder {
-            customer_id: cust(5),
-            date: today.clone(),
-            warehouse_id: wh,
-            restock: true,
-            reason: "Wrong item".into(),
-            lines: vec![bulbs],
-            notes: "Ordered E14, received E27.".into(),
-            ..Default::default()
-        });
+        let returned = |(invoice, customer, line, _): &(Id, Option<Id>, DocLine, String), qty: f64, reason: &str, notes: &str, date: &str| {
+            serde_json::to_value(ReturnOrder {
+                customer_id: *customer,
+                invoice_id: Some(*invoice),
+                date: date.to_string(),
+                warehouse_id: wh,
+                restock: true,
+                reason: reason.into(),
+                lines: vec![DocLine { quantity: qty, ..line.clone() }],
+                notes: notes.into(),
+                ..Default::default()
+            })
+            .unwrap_or_default()
+        };
+        if let Some(first) = sold.first() {
+            let record = returned(first, 2.0, "Damaged", "Two units arrived with cracked shades.", &d3);
+            if let Some(id) = self.run(&d3, Command::Save { kind: EntityKind::ReturnOrder, record }).and_then(|o| o.id) {
+                self.run(&d4, Command::ReceiveReturn { id });
+                self.run(&d4, Command::CreditReturn { id });
+            }
+        }
+        if let Some(second) = sold.get(1) {
+            let today = self.today.clone();
+            let record = returned(second, 1.0, "Wrong item", "Ordered a different model; the customer sends this one back.", &today);
+            self.run(&today, Command::Save { kind: EntityKind::ReturnOrder, record });
+        }
 
         // ── bank statement: most payments are confirmed, a few lines are open ──
         let mut pays: Vec<Payment> = self.db.payments.clone();

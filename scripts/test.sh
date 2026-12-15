@@ -11,6 +11,7 @@
 #    scripts/test.sh scale     load test (50 people) and upgrade from a release
 #    scripts/test.sh full      all of the above, as CI does         (~30 min)
 #    scripts/test.sh soak      long random testing (PROPTEST_CASES=2000)
+#    scripts/test.sh screenshots  retake the guides' pictures (docs/screenshots/)
 #
 #  Run "quick" before every commit, "full" before a release.
 #  Uses port 18080 (JERP_TEST_PORT) and the Docker project "jerp-test".
@@ -88,6 +89,15 @@ browser() {
   stop
 }
 
+screenshots() {
+  start
+  # The browser runs as root in its container: hand the pictures back afterwards.
+  step "Screenshots" docker run --rm --network "${PROJECT}_default" -v "$ROOT/server/tests:/tests:ro" \
+    -v "$ROOT/docs/screenshots:/out" mcr.microsoft.com/playwright/python:v1.49.1-noble \
+    sh -c "pip install -q --break-system-packages playwright==1.49.1 >/dev/null 2>&1 && python3 /tests/screenshots.py http://app:8080 /out; rc=\$?; chown -R $(id -u):$(id -g) /out; exit \$rc"
+  stop
+}
+
 scale() {
   local last
   last=$(git describe --tags --abbrev=0 2>/dev/null || true)
@@ -116,8 +126,9 @@ case "${1:-quick}" in
   browser) browser ;;
   scale) scale ;;
   soak) soak ;;
+  screenshots) screenshots ;;
   full) quick; server; browser; scale ;;
-  *) sed -n '2,17p' "$0"; exit 2 ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
 esac
 
 say "Summary"
