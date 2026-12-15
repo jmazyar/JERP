@@ -1,0 +1,67 @@
+# ─────────────────────────────────────────────────────────────────────────────
+#  JERP · Wiki
+#
+#  Copies the documentation (README.md and docs/) to the repository's wiki
+#  after every change on main, so the wiki always shows the latest guides.
+#  Write and review the pages in docs/, never in the wiki: the next run
+#  replaces whatever was edited there.
+#
+#  Once, before the first run: Settings → Features → tick Wikis, then open the
+#  Wiki tab and save a first page (any text). GitHub creates the wiki's
+#  repository only then.
+#
+#  Start it by hand: Actions → "Wiki" → Run workflow, or  gh workflow run wiki.yml
+# ─────────────────────────────────────────────────────────────────────────────
+name: Wiki
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - README.md
+      - docs/**
+      - .github/scripts/wiki.py
+      - .github/workflows/wiki.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write # pushing to the wiki
+
+concurrency:
+  group: wiki
+  cancel-in-progress: true
+
+jobs:
+  wiki:
+    name: Update the wiki
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the wiki
+        env:
+          # A personal access token in WIKI_TOKEN is used instead, if the
+          # workflow's own token is not allowed to push to the wiki.
+          TOKEN: ${{ secrets.WIKI_TOKEN || github.token }}
+        run: |
+          if ! git clone --quiet --depth 1 "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" "$RUNNER_TEMP/wiki"; then
+            echo "::error::The wiki is not set up yet. In the repository, open Settings → Features and tick Wikis, then open the Wiki tab, save a first page (any text) and run this workflow again."
+            exit 1
+          fi
+      - name: Write the pages
+        run: |
+          # Start from an empty wiki, so pages removed from docs/ disappear too.
+          find "$RUNNER_TEMP/wiki" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          python3 .github/scripts/wiki.py "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$RUNNER_TEMP/wiki"
+      - name: Publish
+        working-directory: ${{ runner.temp }}/wiki
+        run: |
+          git add --all
+          if git diff --cached --quiet; then
+            echo "The wiki is already up to date." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -m "Update from ${GITHUB_SHA::7}"
+          git push --quiet
+          echo "**Wiki updated:** https://github.com/$GITHUB_REPOSITORY/wiki" >> "$GITHUB_STEP_SUMMARY"

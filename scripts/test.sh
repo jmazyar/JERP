@@ -40,6 +40,7 @@ dev() {
 }
 
 quick() {
+  step "Documentation links" python3 -I "$ROOT/.github/scripts/wiki.py" --check
   step "Lints: engine, server, desktop app" dev "cargo clippy --workspace --exclude jerp-ui --all-targets -- -D warnings"
   step "Lints: user interface (WebAssembly)" dev "cargo clippy -p jerp-ui --target wasm32-unknown-unknown -- -D warnings"
   step "Engine unit tests" dev "cargo test -p jerp-core --lib"

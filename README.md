@@ -252,22 +252,22 @@ To start with your own company, go to **Data & backup → Start fresh**. This re
 
 ## 📘 User guide
 
-The step-by-step guide with pictures is in **[docs/GUIDE.md](docs/GUIDE.md)**:
+The step-by-step guide with pictures is in **[docs/GUIDE.md](docs/GUIDE.md)**, one page per topic. It is also on the **[wiki](https://github.com/jmazyar/JERP/wiki)**, with a sidebar to move between the pages:
 
 | | Chapter |
 |---|---|
-| <img src="docs/icons/guide.svg" width="22"/> | [Getting around](docs/GUIDE.md#1-getting-around): sign in, navigation, search, lists, side panel |
-| <img src="docs/icons/crm.svg" width="22"/> | [CRM: leads, accounts, opportunities, forecast](docs/GUIDE.md#2-crm-from-lead-to-won-deal) |
-| <img src="docs/icons/sales.svg" width="22"/> | [Sell: quote to cash, price lists, returns, contracts](docs/GUIDE.md#3-sales-orders-from-quote-to-cash) |
-| <img src="docs/icons/service.svg" width="22"/> | [Customer service cases & knowledge base](docs/GUIDE.md#4-customer-service) |
-| <img src="docs/icons/purchasing.svg" width="22"/> | [Buy: purchase requests, purchase to pay](docs/GUIDE.md#5-purchasing-from-order-to-payment) |
-| <img src="docs/icons/inventory.svg" width="22"/> | [Inventory](docs/GUIDE.md#6-inventory) and [Manufacturing, planning, quality & maintenance](docs/GUIDE.md#7-manufacturing) |
-| <img src="docs/icons/finance.svg" width="22"/> | [Finance, bank, reminders, budgets & reports](docs/GUIDE.md#8-finance--accounting) |
-| <img src="docs/icons/hr.svg" width="22"/> | [People, time off, expenses, reviews & payroll](docs/GUIDE.md#9-people--payroll) |
-| <img src="docs/icons/recruiting.svg" width="22"/> | [Recruiting: careers page, scorecards, offers, e-mails, privacy, onboarding, reports](docs/GUIDE.md#10-recruiting) |
-| <img src="docs/icons/projects.svg" width="22"/> | [Projects, timesheets & time billing](docs/GUIDE.md#11-projects) |
-| <img src="docs/icons/admin.svg" width="22"/> | [Administration & backups](docs/GUIDE.md#12-administration) |
-| <img src="docs/icons/calendar.svg" width="22"/> | [Calendar, approvals, report builder & comments](docs/GUIDE.md#13-calendar-approvals-report-builder--comments) |
+| <img src="docs/icons/guide.svg" width="22"/> | [Getting around](docs/guide/getting-started.md#getting-around): sign in, navigation, search, lists, side panel |
+| <img src="docs/icons/crm.svg" width="22"/> | [CRM: leads, accounts, opportunities, forecast](docs/guide/sales-and-crm.md#crm-from-lead-to-won-deal) |
+| <img src="docs/icons/sales.svg" width="22"/> | [Sell: quote to cash, price lists, returns, contracts](docs/guide/sales-and-crm.md#sales-orders-from-quote-to-cash) |
+| <img src="docs/icons/service.svg" width="22"/> | [Customer service cases & knowledge base](docs/guide/sales-and-crm.md#customer-service) |
+| <img src="docs/icons/purchasing.svg" width="22"/> | [Buy: purchase requests, purchase to pay](docs/guide/purchasing-inventory-manufacturing.md#purchasing-from-order-to-payment) |
+| <img src="docs/icons/inventory.svg" width="22"/> | [Inventory](docs/guide/purchasing-inventory-manufacturing.md#inventory) and [Manufacturing, planning, quality & maintenance](docs/guide/purchasing-inventory-manufacturing.md#manufacturing) |
+| <img src="docs/icons/finance.svg" width="22"/> | [Finance, bank, reminders, budgets & reports](docs/guide/finance.md) |
+| <img src="docs/icons/hr.svg" width="22"/> | [People, time off, expenses, reviews & payroll](docs/guide/people-and-recruiting.md#people--payroll) |
+| <img src="docs/icons/recruiting.svg" width="22"/> | [Recruiting: careers page, scorecards, offers, e-mails, privacy, onboarding, reports](docs/guide/people-and-recruiting.md#recruiting) |
+| <img src="docs/icons/projects.svg" width="22"/> | [Projects, timesheets & time billing](docs/guide/projects-and-tools.md#projects) |
+| <img src="docs/icons/admin.svg" width="22"/> | [Administration & backups](docs/guide/administration.md) |
+| <img src="docs/icons/calendar.svg" width="22"/> | [Calendar, approvals, report builder & comments](docs/guide/projects-and-tools.md#calendar-approvals-report-builder--comments) |
 
 ---
 
@@ -342,10 +342,11 @@ cargo tauri ios build
 
 ## 🤖 Build & release with GitHub Actions
 
-There are two workflows:
+There are three workflows:
 
 - **Check** runs the tests by itself on every change.
 - **Build / Release** builds and publishes the apps, only when you start it.
+- **Wiki** copies the README and `docs/` to the repository's [wiki](https://github.com/jmazyar/JERP/wiki) after every change on `main`. Write the guides in `docs/`: the wiki is replaced on each run, so edits made there are lost.
 
 ### Check: the essential tests on every change
 
@@ -387,6 +388,7 @@ The release page lists every download with its size and a direct link, then the 
 | **GitHub Pages** | Settings → Pages → Source: *GitHub Actions* | lets the release job publish the web edition |
 | `ANDROID_KEYSTORE_BASE64` `ANDROID_KEYSTORE_PASSWORD` `ANDROID_KEY_ALIAS` `ANDROID_KEY_PASSWORD` | Settings → Secrets → Actions | signs the APK with your key. Without them a temporary test key is used: fine for testing, but users cannot update to a later APK signed with a different key |
 | `APPLE_DEVELOPMENT_TEAM` (plus a signing certificate) | Settings → Secrets → Actions | needed only for iOS |
+| **Wiki** | Settings → Features → tick *Wikis*; then open the **Wiki** tab and save a first page (any text) | lets the **Wiki** workflow copy the guides there. GitHub creates the wiki only when its first page is saved |
 
 Create an Android key once with:
 
@@ -512,8 +514,8 @@ JERP/
 ├── assets/                # favicon and source app icon
 ├── scripts/
 │   └── test.sh            # runs the essential tests in Docker (quick, server, browser, scale, full, soak)
-├── docs/                  # user guide, server guide, testing guide, screenshots, icons
-├── .github/workflows/     # check.yml (tests on every change), release.yml (Build / Release: publish or build only)
+├── docs/                  # user guide (GUIDE.md, guide/), server and testing guides, screenshots, icons
+├── .github/workflows/     # check.yml (tests on every change), release.yml (Build / Release), wiki.yml (docs → wiki)
 ├── index.html             # Trunk entry point
 ├── Trunk.toml
 └── Cargo.toml             # workspace

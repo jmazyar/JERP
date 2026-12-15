@@ -11,7 +11,7 @@ containers, so nothing gets installed on your computer.
 
 | Command | What runs | Time | When |
 |---|---|---|---|
-| `scripts/test.sh quick` | Lints, every engine test, the server and desktop unit tests, and the integrity speed test | ~5 min | Before every commit |
+| `scripts/test.sh quick` | Documentation links, lints, every engine test, the server and desktop unit tests, and the integrity speed test | ~5 min | Before every commit |
 | `scripts/test.sh server` | Company server with several users, outages and backups | ~5 min | After changing the server or the sync |
 | `scripts/test.sh browser` | The web app in a real browser | ~5 min | After changing the user interface |
 | `scripts/test.sh scale` | Load test, and upgrade from the last release | ~10 min | Before a release |
@@ -172,6 +172,14 @@ also check that the web files are served gzip-compressed.
   fails or takes too long.
 - **Upgrade:** a database written by the last released server keeps working
   after the update, with every change kept.
+
+### 9. Documentation links: `.github/scripts/wiki.py --check`
+
+Every link in the README and in `docs/` must lead somewhere: another page, a
+heading on it (`#anchor`), a picture or a file in the repository. A renamed
+heading or a moved page fails the check, before it breaks the guides or the
+wiki. The same script copies the docs to the wiki (see the README, *Build &
+release with GitHub Actions*).
 
 ## How the tests cover the reliability goals
 

@@ -1,0 +1,73 @@
+[User guide](../GUIDE.md) › **Finance and accounting**
+
+# Finance and accounting
+
+<img src="../icons/finance.svg" width="40" align="right"/>
+
+<img src="../screenshots/invoice.png" alt="Invoice side panel" width="100%"/>
+
+## Everyday finance
+
+| Page | Purpose |
+|---|---|
+| **Customer invoices** / **Vendor bills** | Create, post, cancel (credit note) and pay documents. The **Open** column shows what is still unpaid. Overdue items are flagged. |
+| **Payments** | Every incoming and outgoing payment with its reference. |
+| **Journal entries** | Manual bookings such as accruals or corrections. Debits must equal credits before you can **Post**. Use **Reverse** to undo a posted manual entry. |
+| **Chart of accounts** | Accounts with live balances. Add your own. Accounts that are in use cannot be deleted. |
+| **Cost centers** | Tag lines with a department or cost center for analysis. |
+| **Fixed assets** | Register equipment with cost, salvage value and useful life. **Run depreciation** books one month for all active assets. |
+
+## Bank reconciliation
+
+<img src="../icons/bank.svg" width="32" align="right"/>
+
+<img src="../screenshots/bank.png" alt="Bank reconciliation" width="100%"/>
+
+1. Download your bank statement as CSV from online banking.
+2. Open **Bank reconciliation**, click **Import statement**, choose the file or paste the lines. Each line needs **date, description, amount** and optionally a **reference**; commas, semicolons or tabs all work, and money going out is negative. Dates like `2026-12-01`, `01.12.2026` or `01/12/2026` and amounts like `1.234,56` are understood. Lines that were imported before are skipped.
+3. JERP matches each line to a payment with the same amount and direction, preferring the one whose number or document appears in the reference. Click **Auto-match** to try again later.
+4. Open an **Unmatched** line:
+   - **Match** it to one of the suggested payments (those with the same amount are marked), or
+   - **Book directly** to an account, for example *6800 Bank charges* for fees or *4900 Other income* for interest. A journal entry against the bank account is posted.
+5. **Undo** on a matched or booked line releases it again (a booked line's journal entry is reversed).
+
+The key figures show the bank balance in the books, open statement lines and payments that no statement has confirmed yet.
+
+## Payment reminders (dunning)
+
+When a posted invoice is past its due date, its panel shows **Send reminder**. Each click raises the dunning level (1 = reminder, 2 = second reminder, 3 = final notice) and logs an e-mail activity on the customer. **Print** then produces the reminder letter with the open amount instead of a plain invoice. Only one reminder per day is possible.
+
+## Budgets
+
+1. **Budgets → New**: name, year, account (for example *6100 Rent*), optional cost center and the yearly amount.
+2. The list shows **Actual** and **Used %** live from posted journal entries. The panel shows a progress bar that turns amber above 85 % and red above 100 %.
+3. **Financial reports → Budget vs actual** compares all budgets of a year, including the budget share for the months that have passed and the variance.
+
+## Reports
+
+<img src="../screenshots/reports.png" alt="Financial reports" width="100%"/>
+
+Open **Financial reports** and pick a tab:
+
+- **Profit & loss:** revenue, expenses and net profit for the chosen period.
+- **Balance sheet:** assets, liabilities and equity on a date. It always balances.
+- **Trial balance:** debit and credit totals for every account.
+- **Receivables aging / Payables aging:** open amounts by age (current, 1–30, 31–60, 61–90, 90+ days).
+- **Sales:** revenue by customer.
+- **VAT return:** net sales and output VAT, net purchases and input VAT, and the amount to pay (or reclaim) for the period, straight from the ledger.
+- **Budget vs actual:** see [Budgets](#budgets).
+
+Use the period buttons (**This month**, **This quarter**, **This year**, **Last year**) or enter your own dates. **Export CSV** and **Print** work on every tab.
+
+## Period closing
+
+When the month-end work is done (bank reconciled, invoices and bills posted, depreciation and payroll run), close the books so nothing can be posted into finished months any more:
+
+1. At the bottom of **Financial reports**, under **Period closing**, choose the last day to close (by default the end of last month).
+2. Click **Close books up to this date**.
+
+You can close up to yesterday at the latest: today stays open, because goods still arrive and leave today. From then on, any posting dated on or before that day is refused: invoices, bills, payments, journal entries, depreciation, payroll, stock receipts and bank bookings. Cancelling a posted document still works: its reversal is dated today, in the open period. JERP will not close a period that still has draft invoices, bills or journal entries in it; post them or change their date first. Accountants and administrators can close periods; only an **administrator** can reopen one, by closing up to an earlier date. Every closing and reopening is recorded in the audit log.
+
+---
+
+← [Purchasing, inventory and manufacturing](purchasing-inventory-manufacturing.md) · [Contents](../GUIDE.md) · [People and recruiting](people-and-recruiting.md) →

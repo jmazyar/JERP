@@ -340,7 +340,7 @@ You don't need these commands for everyday checks. **Administration → Server c
 - recent server events (the last 200, also written to the log);
 - the server's settings, read-only (never passwords, tokens or the database address).
 
-It refreshes every 10 seconds. The console is available on a company server only, to administrators. The [user guide](GUIDE.md#server-console) describes each part.
+It refreshes every 10 seconds. The console is available on a company server only, to administrators. The [user guide](guide/administration.md#server-console) describes each part.
 
 ### Logs
 

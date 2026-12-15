@@ -194,7 +194,11 @@ pub fn DataPage() -> impl IntoView {
 
     view! {
         <div class="page narrow">
-            <PageHeader title="Data & backup" icon="database" subtitle="Your data stays on your device. Export regular backups."/>
+            <PageHeader title="Data & backup" icon="database" subtitle=if api::is_server() {
+                "Your team's data is kept on the company server. Export a backup before big changes."
+            } else {
+                "Your data stays on your device. Export regular backups."
+            }/>
             <div class="card">
                 <div class="card-head"><h3>"Storage"</h3></div>
                 <p class="muted pad"><Icon name="lock"/>" " {move || location.get()}</p>

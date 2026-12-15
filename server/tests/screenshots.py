@@ -15,6 +15,7 @@ it is. Each picture is listed in SHOTS: its file name, who signs in, the page,
 and what to click first.
 """
 
+import os
 import sys
 
 from playwright.sync_api import expect, sync_playwright
@@ -31,12 +32,15 @@ QUIET = ".toasts { display: none !important; } * { caret-color: transparent !imp
 def open_first_row(page):
     page.locator("tr.clickable").first.click()
     expect(page.locator(".drawer")).to_be_visible()
+    # The panel puts the cursor in its first field; a picture looks calmer without it.
+    page.evaluate("document.activeElement && document.activeElement.blur()")
 
 
 def open_row(text):
     def run(page):
         page.locator("tr.clickable", has_text=text).first.click()
         expect(page.locator(".drawer")).to_be_visible()
+        page.evaluate("document.activeElement && document.activeElement.blur()")
     return run
 
 
@@ -47,10 +51,13 @@ def run_integrity(page):
 
 def wait_for_console(page):
     expect(page.get_by_text("Reachable").first).to_be_visible(timeout=15_000)
-    # A backup in the list, like on a server that has been running a while.
-    if page.locator("table.backups tbody tr").count() == 0:
-        page.get_by_role("button", name="Create backup now").click()
-        expect(page.locator("table.backups tbody tr").first).to_be_visible(timeout=30_000)
+    # A backup, like on a server that has been running a while.
+    page.get_by_role("button", name="Create backup now").click()
+    expect(page.locator("table.backups tbody tr").first).to_be_visible(timeout=30_000)
+    expect(page.get_by_text("None yet")).to_have_count(0, timeout=30_000)
+    # The button scrolled the page; the picture starts at the top.
+    page.get_by_role("heading", name="Server console").last.scroll_into_view_if_needed()
+    page.evaluate("document.querySelectorAll('*').forEach(e => { if (e.scrollTop) e.scrollTop = 0 })")
     page.mouse.move(0, 0)
 
 
@@ -94,7 +101,7 @@ def sign_in(page, user):
 def main():
     failed = []
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        browser = p.chromium.launch(args=["--lang=en-GB"], env={**os.environ, "LANG": "en_GB.UTF-8", "LANGUAGE": "en_GB"})
         for name, user, route, before, viewport, scheme in SHOTS:
             context = browser.new_context(viewport=viewport, color_scheme=scheme, device_scale_factor=1, locale="en-GB")
             page = context.new_page()

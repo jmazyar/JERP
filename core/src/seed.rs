@@ -1570,13 +1570,14 @@ impl Seeder {
             .invoices
             .iter()
             .rev() // the most recent sales
-            .filter(|i| matches!(i.status, InvoiceStatus::Posted | InvoiceStatus::Partial | InvoiceStatus::Paid) && i.date < self.d(0, 3))
+            .filter(|i| matches!(i.status, InvoiceStatus::Posted | InvoiceStatus::Partial | InvoiceStatus::Paid) && i.date < self.d(1, 10))
             .filter_map(|i| {
                 let l = i.lines.iter().find(|l| l.product_id.is_some() && l.quantity >= 2.0)?;
                 Some((i.id, i.customer_id, l.clone(), i.date.clone()))
             })
             .collect();
-        let (d3, d4) = (self.d(0, 3), self.d(0, 4));
+        // Credited last month, so this month's revenue is not reduced by it.
+        let (d3, d4) = (self.d(1, 10), self.d(1, 12));
         let wh = self.db.warehouses.first().map(|w| w.id);
         let returned = |(invoice, customer, line, _): &(Id, Option<Id>, DocLine, String), qty: f64, reason: &str, notes: &str, date: &str| {
             serde_json::to_value(ReturnOrder {

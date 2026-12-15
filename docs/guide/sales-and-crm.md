@@ -1,0 +1,177 @@
+[User guide](../GUIDE.md) › **Sales and CRM**
+
+# Sales and CRM
+
+**On this page:** [CRM: from lead to won deal](#crm-from-lead-to-won-deal) · [Sales orders: from quote to cash](#sales-orders-from-quote-to-cash) · [Customer service](#customer-service)
+
+## CRM: from lead to won deal
+
+<img src="../icons/crm.svg" width="40" align="right"/>
+
+JERP's CRM follows the classic sales model. A **lead** is someone who might buy but is not yet qualified. When they are qualified, you **convert** the lead into an **account** (the company), a **contact** (the person) and an **opportunity** (the deal). You work the deal through its stages, send a quote, and the deal is won when the customer confirms.
+
+```text
+Lead ──Convert──▶ Account + Contact + Opportunity ──Create quote──▶ Quote ──Confirm order──▶ Deal won
+```
+
+Every CRM record has an **owner**. New records belong to you unless you choose someone else. Click the **Mine** chip to see only your own.
+
+### Leads
+
+1. Open **Leads** and click **New**. Enter the name and/or company, e-mail, phone, source, rating (*Hot*, *Warm*, *Cold*) and the estimated value.
+2. The **score** (0–100) is calculated for you: rating, source, how complete the details are, the estimated value and how often you have been in touch. Work the highest scores first.
+3. Use the buttons on the lead to track progress: **Start working**, then either **Convert** or **Disqualify**. *Nurturing* (via the status field) is for leads that are not ready yet.
+4. Click **Convert** when the lead is qualified. JERP:
+   - creates the **account**, or reuses one with the same company name,
+   - adds the person as a **contact**, or reuses an existing contact with the same e-mail,
+   - opens an **opportunity** in *Qualification* with the lead's estimated value, closing in 30 days,
+   - moves the lead's activities to the new records and locks the lead. Use **Open opportunity** or **Open account** to continue.
+
+> JERP warns you if another open lead or a contact already uses the same e-mail address, so you do not create duplicates.
+
+### Opportunities
+
+<img src="../screenshots/opportunities.png" alt="Opportunity board" width="100%"/>
+
+1. Open **Opportunities**. Deals are shown as cards in stages: *Prospecting → Qualification → Needs analysis → Proposal → Negotiation → Closed won / Closed lost*.
+2. **Drag a card** to another stage. The probability changes with the stage (10 %, 20 %, 40 %, 60 %, 80 %, 100 %). You can overwrite it on the deal. A red card is past its close date.
+3. Open a deal to set the amount, close date, contact, next step and campaign. Add **products** if you like: the amount then follows the product lines.
+4. The panel shows the **weighted amount** (amount × probability) and the **forecast category**: *Pipeline*, *Best case* (Proposal), *Commit* (Negotiation), *Closed*.
+5. Click **Create quote**. JERP creates a quotation under **Quotes & orders** with the deal's products, or one line with the deal amount, and moves the deal to *Proposal*.
+6. When the customer accepts, open the quote (**Open quote**) and click **Confirm order**. The deal is marked **Closed won** automatically. Use **Lost** if the customer says no and note the lost reason.
+
+Use the **All owners** list above the board to see one salesperson's deals, or switch to the **List** view.
+
+### Accounts and contacts
+
+<img src="../screenshots/account.png" alt="Account 360° view" width="100%"/>
+
+- **Accounts** are the companies you sell to. Opening one shows the **360° view**: open pipeline, won revenue, open balance, its contacts, open deals, open cases, invoices and orders, and the full activity timeline.
+- The buttons at the bottom start the next step with the account filled in: **New opportunity**, **New contact**, **New case**, **New quote**, **New invoice**.
+- **Contacts** are the people at an account: job title, e-mail, phone, department, *primary contact* and *e-mail opt-out*. From a contact click **New opportunity** or **New case**.
+
+### Activities
+
+Calls, e-mails, meetings, to-dos and notes can be attached to any lead, contact, account, opportunity or case. They also show up on the account the record belongs to.
+
+**Log from any record.** Every lead, contact, account, opportunity and case has an **Activity** section:
+
+1. Choose the type: **Call**, **Email**, **Meeting**, **To-do** or **Note**.
+2. Write a few words and pick the date.
+3. Click **Log**. Tick the box next to an activity to mark it done. Untick it to reopen.
+
+**Plan your day.** Open **Activities** to see your agenda: **Overdue**, **Today** and **Next 7 days**. Use **Log a call**, **Schedule meeting** or **New to-do** at the top, and tick items off as you go. Switch **Mine / Everyone** to see the whole team. The full list is below the agenda.
+
+### Campaigns
+
+1. **Campaigns → New**: name, type (e-mail, event, webinar, advertising, social, referral), dates, budget, actual cost and expected revenue.
+2. Link leads and opportunities to the campaign with their **Campaign** field, or click **New lead** on the campaign.
+3. The campaign shows its **leads**, **won revenue** and **ROI**: won revenue compared with the actual cost.
+
+### Sales forecast
+
+Open **Sales forecast** and choose **3**, **6** or **12** months.
+
+- **Key figures:** open pipeline, weighted pipeline, won this year, win rate, open leads and open cases.
+- **Forecast by close month:** stacked bars for *Closed*, *Commit*, *Best case* and *Pipeline*. The dots show the weighted amount of the open deals. Open deals that are past their close date are counted in the current month.
+- **Pipeline by stage**, a **forecast table** with totals, results **by owner** and **lead sources**.
+- **Quota attainment:** each salesperson's won amount against their target (see below).
+
+### Sales quotas
+
+1. **Sales quotas → New**: choose the salesperson, the year and the quarter (or *0* for the whole year), and enter the target amount.
+2. The **Won** and **Attainment** columns update by themselves from opportunities that the person owns and closed as *won* in that period.
+3. The **Sales forecast** page shows all quotas of the current year as bars: green at 100 % or more, blue from 60 %, amber below.
+
+---
+
+## Sales orders: from quote to cash
+
+<img src="../icons/sales.svg" width="40" align="right"/>
+
+### Quote → order → delivery → invoice
+
+| Step | Where | Button | What happens |
+|---|---|---|---|
+| 1 | **Quotes & orders → New**, or **Create quote** on an opportunity | **Save** | Pick the customer and add lines. The product fills in its price and tax. The status is *Quotation*. |
+| 2 | open the quotation | **Confirm order** | The status becomes *Confirmed*. If the quote came from an opportunity, the deal is marked *Closed won*. |
+| 3 | open the order | **Deliver** | Stock leaves the warehouse and the cost of goods sold is booked. JERP warns you if stock is short. |
+| 4 | open the order | **Create invoice** | A draft invoice is created with the same lines. |
+| 5 | open the invoice | **Post** | The invoice gets its number and the journal entry is booked: receivables against revenue and VAT. |
+| 6 | open the invoice | **Register payment** | Enter the amount, date and method. Partial payments are allowed. |
+
+> **Shortcut:** on an account, click **New quote** or **New invoice** and the customer is filled in for you. On an order that came from a deal, **Open opportunity** takes you back to it.
+
+### Print or e-mail an invoice
+
+Open the invoice and click **Print**. A clean A4 document opens with your company details, which you set under **Company settings**. Choose *Save as PDF* in the print dialog to attach it to an e-mail.
+
+### Price lists
+
+<img src="../icons/sales.svg" width="32" align="right"/>
+
+Give key customers their own prices.
+
+1. **Price lists → New**: name, validity dates (optional) and a **general discount %** that applies to every product without its own line.
+2. Add lines for special products: product, **unit price** (leave 0 to keep the normal price), **discount %** and **minimum quantity**. Add several lines for the same product to create volume breaks, for example 10 % from 1 piece and 15 % from 50 pieces.
+3. Open the customer and choose the price list in **Price list**.
+
+When you pick a product on a quote, order or invoice for that customer, the price and discount come from the price list. Lines you leave at price 0 are also priced when you save.
+
+### Returns and credit notes
+
+<img src="../icons/returns.svg" width="32" align="right"/>
+
+1. **Returns → New**, or **New return** on a posted invoice or an account. Choose the customer, the original invoice, the warehouse and the returned lines, and write the reason. With an invoice, each returned line must be on that invoice, and JERP takes the price, discount and VAT from the invoice. You can return at most what the invoice sold, minus earlier returns: JERP tells you how much is left.
+2. **Receive goods** when the parcel arrives. Products go back into stock at their current cost, and the value is booked back from cost of goods sold to inventory.
+<img src="../screenshots/returns.png" alt="A credited customer return in its side panel" width="100%"/>
+
+3. **Issue credit note.** The credit first settles what the invoice still has open (its status follows: *Partial* or *Paid*). Whatever is left becomes the customer's **credit** (account 2150 *Customer credits*). No money leaves the bank at this point. Returns of services only can be credited right away. A return without an invoice is an exception: only a manager or administrator can credit it.
+   *Example:* invoice 1,000, the customer paid 800, goods worth 300 come back: 200 settles the invoice (now *Paid*), and 100 is kept as customer credit.
+4. **Refund to customer** (managers and administrators) pays the customer credit back from the bank, once. Use it only when the customer wants the money rather than the credit.
+5. **Print credit note** gives a printable credit note for the customer.
+
+### Contracts and subscriptions
+
+<img src="../icons/contracts.svg" width="32" align="right"/>
+
+<img src="../screenshots/contracts.png" alt="Contracts page with recurring revenue" width="100%"/>
+
+Use contracts for anything you bill again and again: software subscriptions, maintenance agreements, support plans.
+
+1. **Contracts → New**, or **New contract** on an account: customer, type, start date, term in months, **billing cycle** (monthly, quarterly, yearly), **amount per billing period** and VAT rate. Tick **Auto renew** if the contract continues by itself.
+2. Click **Activate**.
+3. Click **Bill due periods** on the Contracts page (on a contract the button is called **Bill all due contracts**, because it bills every contract). JERP creates and posts one invoice for every period that has started and has not been billed yet, and moves the **Billed until** date. Running it again the same day bills nothing twice.
+4. At the end date, contracts with *Auto renew* extend by one term; the others become *Expired*. **Renew** extends a contract by hand.
+
+The Contracts page shows **monthly recurring revenue (MRR)**, the yearly value, the periods waiting to be billed and contracts ending within 30 days without renewal. The sidebar number next to **Contracts** counts the periods to bill.
+
+---
+
+## Customer service
+
+<img src="../icons/service.svg" width="40" align="right"/>
+
+**Cases** are customer questions and problems: a faulty product, a delivery issue, a how-to question.
+
+1. **Cases → New**, or **New case** on an account or contact. Enter the subject, account or contact, product, priority and origin (e-mail, phone, web, chat, in person). Choosing a contact fills in the account.
+2. JERP sets the **due date** from the priority: *Urgent* 1 day, *High* 2 days, *Medium* 3 days, *Low* 5 days. If you change the priority, the due date is calculated again.
+3. Work the case on the **board**: *New → Working → Waiting → Resolved → Closed*. Drag the card, or use **Start working**, **Waiting on customer**, **Resolve** and **Close**. **Reopen** brings a case back.
+4. Write the **resolution** before you resolve. The panel shows whether the case was resolved within the service level.
+5. Log calls and e-mails with the customer in the case's **Activity** section. They appear on the account's timeline too.
+
+Overdue cases are marked red on the board, counted next to **Cases** in the sidebar and listed under *Needs attention* on the dashboard.
+
+> The **Support** role sees cases, the CRM and activities. It does not see finance, HR or purchasing.
+
+### Knowledge base
+
+<img src="../icons/knowledge.svg" width="32" align="right"/>
+
+1. **Knowledge base → New**: title, category, keywords, related product and the article text. New articles are *Draft*.
+2. Set the status to **Published** when the article is ready. *Archived* articles stay for reference but are no longer suggested.
+3. When you open a case, **Suggested articles** lists published articles whose title, keywords or product match the case. Click one to read it and send the answer to the customer.
+
+---
+
+← [Getting started](getting-started.md) · [Contents](../GUIDE.md) · [Purchasing, inventory and manufacturing](purchasing-inventory-manufacturing.md) →
