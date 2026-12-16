@@ -20,7 +20,10 @@ Built with **Rust** and **Tauri 2**. Runs on **Windows, macOS, Linux, the web, A
 <a href="docs/SERVER.md"><img src="docs/buttons/tab-server-guide.svg" height="36" alt="Server guide"/></a>
 </p>
 
-<a href="https://github.com/jmazyar/JERP/releases/latest"><img src="docs/buttons/download-latest.svg" height="44" alt="Download the latest version"/></a>
+<a href="https://github.com/jmazyar/JERP/releases/latest"><img src="docs/buttons/download-latest.svg" height="44" alt="Download the latest version"/></a>&nbsp;
+<a href="https://jmazyar.github.io/JERP/"><img src="docs/buttons/try-in-browser.svg" height="44" alt="Try it in your browser"/></a>
+
+The web version opens with a demo company: sign in as **admin** / **admin**. Your data stays in your browser.
 
 <img src="docs/screenshots/dashboard.png" alt="JERP dashboard" width="100%" />
 
@@ -162,7 +165,7 @@ No. JERP has the same business features with or without one. You need the compan
 |---|---|---|
 | **Desktop app** (Windows, macOS, Linux) | a database file on that computer | one person; works offline |
 | **Android app** | the phone's private storage | one person; works offline |
-| **Web version** (GitHub Pages) | that browser only; clearing the site data deletes it | trying JERP out |
+| **[Web version](https://jmazyar.github.io/JERP/)** | that browser only; clearing the site data deletes it | trying JERP out |
 | **[Company server](#option-b-company-server-for-your-team-docker)**, opened in a browser or the desktop app | one shared PostgreSQL database | a team |
 
 Without a server:
@@ -184,7 +187,7 @@ You can start without a server and move later: export a backup from the app and 
 | <img src="docs/icons/desktop.svg" width="24"/> | macOS | `JERP_x.y.z_aarch64.dmg` (Apple Silicon) or `JERP_x.y.z_x64.dmg` (Intel) |
 | <img src="docs/icons/desktop.svg" width="24"/> | Linux | `.AppImage` (any distro), `.deb` (Debian/Ubuntu) or `.rpm` (Fedora/openSUSE) |
 | <img src="docs/icons/mobile.svg" width="24"/> | Android | `JERP-android-universal.apk` |
-| <img src="docs/icons/web.svg" width="24"/> | Web | open **https://jmazyar.github.io/JERP/** (online after the first release), or host `JERP-web-x.y.z.zip` on any static web server |
+| <img src="docs/icons/web.svg" width="24"/> | Web | open **https://jmazyar.github.io/JERP/**, or host `JERP-web-x.y.z.zip` on any static web server |
 
 3. Install and start JERP, then sign in with **admin / admin**.
 4. Change the admin password under **Users & roles → Set password**.

@@ -10,7 +10,7 @@
 
 ### Sign in
 
-1. Start JERP. In the web edition, open the site address.
+1. Start JERP. In the web edition, open the site address (https://jmazyar.github.io/JERP/, or your company server's address).
 2. Type your **username** and **password**, then click **Sign in**.
    With the demo company, click one of the **demo account** chips to fill in the details.
 3. To sign out, click your name in the top-right corner, then **Sign out**. The web edition remembers you until you sign out; the desktop and mobile apps ask for your password each time they start.

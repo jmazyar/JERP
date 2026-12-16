@@ -4,7 +4,7 @@
 
 # JERP user guide
 
-Step-by-step help for everyday tasks. Try each step with the demo company before you use your own data.
+Step-by-step help for everyday tasks. Try each step with the demo company before you use your own data, for example in the **[web version](https://jmazyar.github.io/JERP/)** (nothing to install).
 
 <p>
 <a href="../README.md"><img src="buttons/tab-overview.svg" height="36" alt="Overview"/></a>&nbsp;
