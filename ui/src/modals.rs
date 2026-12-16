@@ -1,0 +1,559 @@
+//! Dialogs: confirmations, password, payments and printable documents.
+
+use std::sync::Arc;
+
+use jerp_core::{totals, Command, DocLine, EntityKind, Id, PaymentDirection};
+use leptos::prelude::*;
+use serde_json::Value;
+
+use crate::api;
+use crate::entity::{vid, vstr};
+use crate::fmt;
+use crate::icons::{Icon, Logo};
+use crate::state::{use_app, Modal};
+
+#[component]
+pub fn ModalHost() -> impl IntoView {
+    let st = use_app();
+    move || {
+        st.modal.get().map(|m| {
+            let close = move |_| st.modal.set(None);
+            // Printing a document leaves out the page behind it (see the print styles).
+            let class = match &m {
+                Modal::PrintDoc { .. } | Modal::Payslip { .. } => "modal wide print-doc",
+                Modal::Email { .. } => "modal wide",
+                _ => "modal",
+            };
+            let (name, body) = match m {
+                Modal::Confirm { title, message, confirm, cmd, base, danger, then } => {
+                    let run = Arc::new(move || {
+                        let then = then.clone();
+                        st.run_from(Some(base), cmd.clone(), move |_| {
+                            if let Some(then) = then {
+                                then();
+                            }
+                        })
+                    });
+                    (title.clone(), ask_view(title, message, confirm, danger, run))
+                }
+                Modal::Ask { title, message, confirm, danger, action } => (title.clone(), ask_view(title, message, confirm, danger, action)),
+                Modal::Password { user_id, name, base, refresh } => ("Set password".into(), password_view(user_id, name, base, refresh)),
+                Modal::Payment { direction, doc_id, number, open, base, refresh } => {
+                    ("Record a payment".into(), payment_view(direction, doc_id, number, open, base, refresh))
+                }
+                Modal::PrintDoc { kind, id } => ("Print preview".into(), print_doc(kind, id)),
+                Modal::Payslip { id } => ("Payslip".into(), print_payslip(id)),
+                Modal::Email { candidate_id, base, refresh } => ("E-mail to the candidate".into(), email_view(candidate_id, base, refresh)),
+                Modal::Reject { candidate_id, name, base, refresh } => {
+                    (format!("Disqualify {name}"), reject_view(candidate_id, name, base, refresh))
+                }
+            };
+            let dialog = NodeRef::<leptos::html::Div>::new();
+            let trap = crate::focus::trap(dialog);
+            view! {
+                <div class="modal-backdrop" on:click=close></div>
+                <div class=class role="dialog" aria-modal="true" aria-label=name tabindex="-1" node_ref=dialog on:keydown=trap>
+                    <button class="icon-btn modal-close no-print" title="Close (Esc)" aria-label="Close" on:click=close><Icon name="x"/></button>
+                    {body}
+                </div>
+            }
+        })
+    }
+}
+
+/// A question with Cancel and a button that does it.
+fn ask_view(title: String, message: String, confirm: String, danger: bool, action: Arc<dyn Fn() + Send + Sync>) -> AnyView {
+    let st = use_app();
+    let go = move |_| {
+        st.modal.set(None);
+        action();
+    };
+    view! {
+        <div class="modal-body">
+            <div class={if danger { "modal-icon danger" } else { "modal-icon" }}><Icon name={if danger { "alert" } else { "info" }}/></div>
+            <h3>{title}</h3>
+            <p class="muted">{message}</p>
+        </div>
+        <div class="modal-foot">
+            <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Cancel"</button>
+            <button class={if danger { "btn danger-solid" } else { "btn primary" }} on:click=go>{confirm}</button>
+        </div>
+    }
+    .into_any()
+}
+
+fn password_view(user_id: Id, name: String, base: u64, refresh: Option<RwSignal<Option<Value>>>) -> AnyView {
+    let st = use_app();
+    let pw = RwSignal::new(String::new());
+    let pw2 = RwSignal::new(String::new());
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let (a, b) = (pw.get_untracked(), pw2.get_untracked());
+        if a != b {
+            st.toast(false, "The passwords do not match");
+            return;
+        }
+        st.run_from(Some(base), Command::SetPassword { user_id, password: a }, move |_| {
+            st.modal.set(None);
+            if let Some(r) = refresh {
+                r.set(st.db.with_untracked(|d| d.get_value(EntityKind::User, user_id)));
+            }
+        });
+    };
+    view! {
+        <form on:submit=save>
+            <div class="modal-body">
+                <div class="modal-icon"><Icon name="key"/></div>
+                <h3>"Set password"</h3>
+                <p class="muted">"For " <strong>{name}</strong></p>
+                <label class="field"><span class="label">"New password"</span>
+                    <input type="password" autocomplete="new-password" required on:input=move |ev| pw.set(event_target_value(&ev))/></label>
+                <label class="field"><span class="label">"Repeat password"</span>
+                    <input type="password" autocomplete="new-password" required on:input=move |ev| pw2.set(event_target_value(&ev))/></label>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn ghost" on:click=move |_| st.modal.set(None)>"Cancel"</button>
+                <button type="submit" class="btn primary" disabled=move || st.busy.get()>"Save password"</button>
+            </div>
+        </form>
+    }
+    .into_any()
+}
+
+fn payment_view(
+    direction: PaymentDirection,
+    doc_id: u64,
+    number: String,
+    open: f64,
+    base: u64,
+    refresh: Option<RwSignal<Option<Value>>>,
+) -> AnyView {
+    let st = use_app();
+    let amount = RwSignal::new(format!("{open:.2}"));
+    let date = RwSignal::new(api::today());
+    let method = RwSignal::new("Bank transfer".to_string());
+    let reference = RwSignal::new(String::new());
+    let incoming = direction == PaymentDirection::Incoming;
+    let kind = if incoming { EntityKind::Invoice } else { EntityKind::Bill };
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let amt = amount.get_untracked().replace(',', ".").parse::<f64>().unwrap_or(0.0);
+        let cmd = Command::RegisterPayment {
+            direction,
+            doc_id,
+            amount: amt,
+            method: method.get_untracked(),
+            date: date.get_untracked(),
+            reference: reference.get_untracked(),
+        };
+        st.run_from(Some(base), cmd, move |_| {
+            st.modal.set(None);
+            if let Some(r) = refresh {
+                r.set(st.db.with_untracked(|d| d.get_value(kind, doc_id)));
+            }
+        });
+    };
+    let methods = ["Bank transfer", "Card", "Cash", "Direct debit", "PayPal", "Cheque"];
+    view! {
+        <form on:submit=submit>
+            <div class="modal-body">
+                <div class="modal-icon"><Icon name="wallet"/></div>
+                <h3>{if incoming { "Register customer payment" } else { "Pay vendor bill" }}</h3>
+                <p class="muted">{number} " · open " {st.money(open)}</p>
+                <div class="form-grid">
+                    <label class="field"><span class="label">"Amount"</span>
+                        <input type="number" step="0.01" class="num" prop:value=move || amount.get() on:input=move |ev| amount.set(event_target_value(&ev))/></label>
+                    <label class="field"><span class="label">"Date"</span>
+                        <input type="date" prop:value=move || date.get() on:input=move |ev| date.set(event_target_value(&ev))/></label>
+                    <label class="field"><span class="label">"Method"</span>
+                        <select on:change=move |ev| method.set(event_target_value(&ev))>
+                            {methods.into_iter().map(|m| view! { <option value=m>{m}</option> }).collect_view()}
+                        </select></label>
+                    <label class="field"><span class="label">"Reference"</span>
+                        <input type="text" placeholder="Bank reference" on:input=move |ev| reference.set(event_target_value(&ev))/></label>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn ghost" on:click=move |_| st.modal.set(None)>"Cancel"</button>
+                <button type="submit" class="btn primary" disabled=move || st.busy.get()><Icon name="check"/><span>"Record payment"</span></button>
+            </div>
+        </form>
+    }
+    .into_any()
+}
+
+/// Compose a candidate e-mail from a template, open it in the mail app and log it.
+fn email_view(candidate_id: u64, base: u64, refresh: Option<RwSignal<Option<Value>>>) -> AnyView {
+    let st = use_app();
+    let me = st.username();
+    let (to, name, templates, stage) = st.db.with_untracked(|d| {
+        let c = d.get::<jerp_core::Candidate>(candidate_id).cloned().unwrap_or_default();
+        let t: Vec<(u64, String, jerp_core::Stage)> = d.email_templates.iter().map(|t| (t.id, t.name.clone(), t.stage)).collect();
+        (c.email.clone(), c.full_name(), t, c.stage)
+    });
+    let first = templates.iter().find(|t| t.2 == stage).or(templates.first()).map(|t| t.0);
+    let initial = first.map(|t| st.db.with_untracked(|d| d.render_template(t, candidate_id, &me))).unwrap_or_default();
+    let subject = RwSignal::new(initial.0);
+    let body = RwSignal::new(initial.1);
+    let me2 = me.clone();
+    let pick = move |ev: leptos::ev::Event| {
+        if let Ok(t) = event_target_value(&ev).parse::<u64>() {
+            let (s, b) = st.db.with_untracked(|d| d.render_template(t, candidate_id, &me2));
+            subject.set(s);
+            body.set(b);
+        }
+    };
+    let to2 = to.clone();
+    let mailto = move || {
+        format!(
+            "mailto:{}?subject={}&body={}",
+            String::from(js_sys::encode_uri_component(&to2)).replace("%40", "@"),
+            String::from(js_sys::encode_uri_component(&subject.get())),
+            String::from(js_sys::encode_uri_component(&body.get()))
+        )
+    };
+    let log = move |_| {
+        let cmd = Command::EmailCandidate { id: candidate_id, subject: subject.get_untracked(), body: body.get_untracked() };
+        st.run_from(Some(base), cmd, move |_| {
+            st.modal.set(None);
+            if let Some(r) = refresh {
+                r.set(st.db.with_untracked(|d| d.get_value(EntityKind::Candidate, candidate_id)));
+            }
+        });
+    };
+    view! {
+        <div class="modal-body">
+            <div class="modal-icon"><Icon name="mail"/></div>
+            <h3>"E-mail " {name}</h3>
+            <p class="muted">{to}</p>
+            <label class="field">
+                <span class="label">"Template"</span>
+                <select on:change=pick>
+                    {templates.into_iter().map(|(id, n, _)| view! { <option value=id.to_string() prop:selected={Some(id) == first}>{n}</option> }).collect_view()}
+                </select>
+            </label>
+            <label class="field">
+                <span class="label">"Subject"</span>
+                <input type="text" prop:value=move || subject.get() on:input=move |ev| subject.set(event_target_value(&ev))/>
+            </label>
+            <label class="field">
+                <span class="label">"Message"</span>
+                <textarea rows="10" prop:value=move || body.get() on:input=move |ev| body.set(event_target_value(&ev))></textarea>
+            </label>
+            <p class="muted small">"Open in mail app starts your e-mail program with this message. Log as sent keeps a copy in the candidate's comments."</p>
+        </div>
+        <div class="modal-foot">
+            <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Cancel"</button>
+            <a class="btn ghost" href=mailto target="_blank" rel="noopener"><Icon name="send"/><span>"Open in mail app"</span></a>
+            <button class="btn primary" on:click=log disabled=move || st.busy.get()><Icon name="check"/><span>"Log as sent"</span></button>
+        </div>
+    }
+    .into_any()
+}
+
+/// Disqualify a candidate with a reason.
+fn reject_view(candidate_id: u64, name: String, base: u64, refresh: Option<RwSignal<Option<Value>>>) -> AnyView {
+    let st = use_app();
+    let reason = RwSignal::new("NotQualified".to_string());
+    let go = move |_| {
+        st.run_from(Some(base), Command::RejectCandidate { id: candidate_id, reason: reason.get_untracked() }, move |_| {
+            st.modal.set(None);
+            if let Some(r) = refresh {
+                r.set(st.db.with_untracked(|d| d.get_value(EntityKind::Candidate, candidate_id)));
+            }
+        });
+    };
+    let reasons: Vec<&'static str> = jerp_core::RejectReason::ALL.iter().copied().filter(|r| *r != "Unspecified").collect();
+    view! {
+        <div class="modal-body">
+            <div class="modal-icon danger"><Icon name="x"/></div>
+            <h3>"Disqualify " {name}</h3>
+            <p class="muted">"The candidate moves to Rejected and open offers are withdrawn. The reason appears in the recruiting reports."</p>
+            <label class="field">
+                <span class="label">"Reason"</span>
+                <select on:change=move |ev| reason.set(event_target_value(&ev))>
+                    {reasons.into_iter().map(|r| view! { <option value=r prop:selected={r == "NotQualified"}>{fmt::humanize(r)}</option> }).collect_view()}
+                </select>
+            </label>
+        </div>
+        <div class="modal-foot">
+            <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Cancel"</button>
+            <button class="btn danger-solid" on:click=go disabled=move || st.busy.get()>"Disqualify"</button>
+        </div>
+    }
+    .into_any()
+}
+
+/// Printable offer letter.
+fn print_offer(id: u64) -> AnyView {
+    let st = use_app();
+    let data = st.db.with_untracked(|d| {
+        d.get::<jerp_core::Offer>(id).cloned().map(|o| {
+            let c = o.candidate_id.and_then(|c| d.get::<jerp_core::Candidate>(c)).cloned().unwrap_or_default();
+            let job = o.job_id.and_then(|j| d.get::<jerp_core::Job>(j)).cloned().unwrap_or_default();
+            let dept = job.department_id.map(|x| d.title_of(EntityKind::Department, x)).unwrap_or_default();
+            let manager = job.hiring_manager_id.map(|x| d.title_of(EntityKind::Employee, x)).unwrap_or_default();
+            (o, c, job, dept, manager, d.settings.clone())
+        })
+    });
+    let Some((o, c, job, dept, manager, s)) = data else {
+        return view! { <div class="modal-body">"Not found"</div> }.into_any();
+    };
+    let cur = s.currency.clone();
+    let sender = st.user.with_untracked(|u| u.as_ref().map(|u| u.full_name.clone()).unwrap_or_default());
+    let terms: Vec<String> = o.terms.lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect();
+    view! {
+        <div class="print-area doc">
+            <div class="doc-head">
+                <div class="doc-brand">
+                    <Logo size=40/>
+                    <div>
+                        <strong>{s.company_name.clone()}</strong>
+                        <span>{s.address.clone()}</span>
+                        <span>{format!("{} · {}", s.city, s.country)}</span>
+                    </div>
+                </div>
+                <div class="doc-title"><h2>"Offer of employment"</h2><span class="doc-number">{o.number.clone()}</span></div>
+            </div>
+            <div class="doc-meta">
+                <div>
+                    <span class="eyebrow">"For"</span>
+                    <strong>{c.full_name()}</strong>
+                    <span>{c.email.clone()}</span>
+                </div>
+                <div class="doc-dates">
+                    <div><span class="eyebrow">"Date"</span><strong>{fmt::date(&if o.sent_on.is_empty() { api::today() } else { o.sent_on.clone() })}</strong></div>
+                    <div><span class="eyebrow">"Valid until"</span><strong>{fmt::date(&o.expires_on)}</strong></div>
+                </div>
+            </div>
+            <p class="doc-letter-plain">{format!("Dear {},", c.first_name)}</p>
+            <p class="doc-letter-plain">{format!(
+                "We are delighted to offer you the position of {} at {}. We were impressed by your experience and are confident you will be a great addition to the team.",
+                if job.title.is_empty() { "our new team member".to_string() } else { job.title.clone() },
+                s.company_name
+            )}</p>
+            <table class="table doc-lines">
+                <tbody>
+                    <tr><td>"Position"</td><td class="num">{job.title.clone()}</td></tr>
+                    {(!dept.is_empty()).then(|| view! { <tr><td>"Department"</td><td class="num">{dept.clone()}</td></tr> })}
+                    {(!manager.is_empty()).then(|| view! { <tr><td>"Reports to"</td><td class="num">{manager.clone()}</td></tr> })}
+                    <tr><td>"Employment type"</td><td class="num">{fmt::humanize(o.employment_type.as_str())}</td></tr>
+                    <tr><td>"Location"</td><td class="num">{job.location.clone()}</td></tr>
+                    <tr><td>"Start date"</td><td class="num">{fmt::date(&o.start_date)}</td></tr>
+                    <tr><td>"Yearly gross salary"</td><td class="num">{fmt::money(o.salary, &cur)}</td></tr>
+                    {(o.bonus > 0.0).then(|| view! { <tr><td>"Signing bonus"</td><td class="num">{fmt::money(o.bonus, &cur)}</td></tr> })}
+                </tbody>
+            </table>
+            {terms.into_iter().map(|t| view! { <p class="doc-letter-plain small">{t}</p> }).collect_view()}
+            <p class="doc-letter-plain">"Please confirm your acceptance by signing below and returning a copy by the date above. We look forward to welcoming you."</p>
+            <div class="signatures">
+                <div><span class="sig-line"></span><span>{format!("{} · {}", sender, s.company_name)}</span></div>
+                <div><span class="sig-line"></span><span>{format!("{} · accepted on", c.full_name())}</span></div>
+            </div>
+        </div>
+        <div class="modal-foot no-print">
+            <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Close"</button>
+            <button class="btn primary" on:click=move |_| api::print()><Icon name="printer"/><span>"Print / PDF"</span></button>
+        </div>
+    }
+    .into_any()
+}
+
+fn print_doc(kind: EntityKind, id: u64) -> AnyView {
+    let st = use_app();
+    if kind == EntityKind::Offer {
+        return print_offer(id);
+    }
+    let Some(v) = st.db.with_untracked(|d| d.get_value(kind, id)) else {
+        return view! { <div class="modal-body">"Not found"</div> }.into_any();
+    };
+    let (s, partner_label, partner_key, due_label, due_key) = (
+        st.db.with_untracked(|d| d.settings.clone()),
+        if matches!(kind, EntityKind::Invoice | EntityKind::SalesOrder | EntityKind::ReturnOrder) { "Bill to" } else { "Vendor" },
+        if matches!(kind, EntityKind::Invoice | EntityKind::SalesOrder | EntityKind::ReturnOrder) { "customer_id" } else { "vendor_id" },
+        match kind {
+            EntityKind::SalesOrder => "Delivery",
+            EntityKind::PurchaseOrder => "Expected",
+            EntityKind::ReturnOrder => "Reason",
+            _ => "Due date",
+        },
+        match kind {
+            EntityKind::SalesOrder => "delivery_date",
+            EntityKind::PurchaseOrder => "expected_date",
+            EntityKind::ReturnOrder => "reason",
+            _ => "due_date",
+        },
+    );
+    let paid = v.get("paid").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let reminder = if kind == EntityKind::Invoice && matches!(vstr(&v, "status").as_str(), "Posted" | "Partial") {
+        v.get("reminder_level").and_then(|x| x.as_u64()).unwrap_or(0)
+    } else {
+        0
+    };
+    let title = match (kind, vstr(&v, "status").as_str()) {
+        (EntityKind::Invoice, _) if reminder >= 3 => "Final notice",
+        (EntityKind::Invoice, _) if reminder == 2 => "Second reminder",
+        (EntityKind::Invoice, _) if reminder == 1 => "Payment reminder",
+        (EntityKind::ReturnOrder, "Credited") => "Credit note",
+        (EntityKind::ReturnOrder, _) => "Return authorisation",
+        (EntityKind::SalesOrder, "Quotation") => "Quotation",
+        (EntityKind::SalesOrder, _) => "Order confirmation",
+        (EntityKind::PurchaseOrder, _) => "Purchase order",
+        (EntityKind::Bill, _) => "Vendor bill",
+        _ => "Invoice",
+    };
+    let partner = vid(&v, partner_key).and_then(|pid| {
+        st.db.with_untracked(|d| {
+            if partner_key == "customer_id" {
+                d.get::<jerp_core::Customer>(pid).map(|c| (c.name.clone(), c.contact_person.clone(), c.address.clone(), format!("{} {}", c.city, c.country), c.tax_id.clone()))
+            } else {
+                d.get::<jerp_core::Vendor>(pid).map(|c| (c.name.clone(), c.contact_person.clone(), c.address.clone(), format!("{} {}", c.city, c.country), c.tax_id.clone()))
+            }
+        })
+    });
+    let lines: Vec<DocLine> = serde_json::from_value(v.get("lines").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+    // A credit note shows what was booked, which can differ from its lines by a cent.
+    let credited = st.db.with_untracked(|d| {
+        d.get::<jerp_core::ReturnOrder>(id).filter(|r| kind == EntityKind::ReturnOrder && r.status == jerp_core::ReturnStatus::Credited).map(|r| d.credited_amounts(r))
+    });
+    let (sub, tax, total) = credited.unwrap_or_else(|| totals(&lines));
+    let cur = s.currency.clone();
+    // Without this column a discounted line would not add up for the reader.
+    let discounts = lines.iter().any(|l| l.discount_pct != 0.0);
+    let rows = lines
+        .iter()
+        .map(|l| {
+            view! {
+                <tr>
+                    <td>{l.description.clone()}</td>
+                    <td class="num">{fmt::num(l.quantity)}</td>
+                    <td class="num">{fmt::money(l.unit_price, &cur)}</td>
+                    {discounts.then(|| view! { <td class="num">{if l.discount_pct == 0.0 { "—".to_string() } else { format!("{}%", fmt::num(l.discount_pct)) }}</td> })}
+                    <td class="num">{format!("{}%", fmt::num(l.tax_rate))}</td>
+                    <td class="num">{fmt::money(l.subtotal(), &cur)}</td>
+                </tr>
+            }
+        })
+        .collect_view();
+    let notes = vstr(&v, "notes");
+    view! {
+        <div class="print-area doc">
+            <div class="doc-head">
+                <div class="doc-brand">
+                    <Logo size=40/>
+                    <div>
+                        <strong>{s.company_name.clone()}</strong>
+                        <span>{s.address.clone()}</span>
+                        <span>{format!("{} · {}", s.city, s.country)}</span>
+                        <span>{format!("{} · {}", s.email, s.phone)}</span>
+                    </div>
+                </div>
+                <div class="doc-title">
+                    <h2>{title}</h2>
+                    <span class="doc-number">{vstr(&v, "number")}</span>
+                </div>
+            </div>
+            <div class="doc-meta">
+                <div>
+                    <span class="eyebrow">{partner_label}</span>
+                    {partner.map(|(n, c, a, city, tax)| view! {
+                        <strong>{n}</strong>
+                        <span>{c}</span>
+                        <span>{a}</span>
+                        <span>{city}</span>
+                        <span class="muted">{tax}</span>
+                    })}
+                </div>
+                <div class="doc-dates">
+                    <div><span class="eyebrow">"Date"</span><strong>{fmt::date(&vstr(&v, "date"))}</strong></div>
+                    <div><span class="eyebrow">{due_label}</span><strong>{if kind == EntityKind::ReturnOrder { vstr(&v, due_key) } else { fmt::date(&vstr(&v, due_key)) }}</strong></div>
+                </div>
+            </div>
+            {(reminder > 0).then(|| {
+                let open = total - paid;
+                let text = match reminder {
+                    1 => format!("Our records show that the amount below was due on {} and has not been paid yet. Perhaps this has been overlooked — please transfer {} within 7 days. If you have already paid, please ignore this letter.", fmt::date(&vstr(&v, "due_date")), fmt::money(open, &cur)),
+                    2 => format!("Despite our earlier reminder, {} is still outstanding. Please pay within 7 days to avoid further steps.", fmt::money(open, &cur)),
+                    _ => format!("This is our final notice. Unless {} is received within 5 days we will hand the matter over for collection.", fmt::money(open, &cur)),
+                };
+                view! { <p class="doc-letter">{text}</p> }
+            })}
+            <table class="table doc-lines">
+                <thead><tr><th>"Description"</th><th class="num">"Qty"</th><th class="num">"Unit price"</th>{discounts.then(|| view! { <th class="num">"Discount"</th> })}<th class="num">"Tax"</th><th class="num">"Amount"</th></tr></thead>
+                <tbody>{rows}</tbody>
+            </table>
+            <div class="totals doc-totals">
+                <div><span>"Subtotal"</span><span>{fmt::money(sub, &cur)}</span></div>
+                <div><span>"Tax"</span><span>{fmt::money(tax, &cur)}</span></div>
+                <div class="grand"><span>"Total"</span><span>{fmt::money(total, &cur)}</span></div>
+                {(paid > 0.0).then(|| view! {
+                    <div><span>"Paid"</span><span>{fmt::money(paid, &cur)}</span></div>
+                    <div class="grand"><span>"Amount due"</span><span>{fmt::money(total - paid, &cur)}</span></div>
+                })}
+            </div>
+            {(!notes.is_empty()).then(|| view! { <p class="doc-notes">{notes}</p> })}
+            <footer class="doc-foot">{s.invoice_footer.clone()} " · VAT ID " {s.tax_id.clone()}</footer>
+        </div>
+        <div class="modal-foot no-print">
+            <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Close"</button>
+            <button class="btn primary" on:click=move |_| api::print()><Icon name="printer"/><span>"Print / PDF"</span></button>
+        </div>
+    }
+    .into_any()
+}
+
+fn print_payslip(id: u64) -> AnyView {
+    let st = use_app();
+    let data = st.db.with_untracked(|d| {
+        d.get::<jerp_core::Payslip>(id).cloned().map(|p| {
+            let e = p.employee_id.and_then(|e| d.get::<jerp_core::Employee>(e)).cloned().unwrap_or_default();
+            let dept = e.department_id.map(|x| d.title_of(EntityKind::Department, x)).unwrap_or_default();
+            (p, e, dept, d.settings.clone())
+        })
+    });
+    let Some((p, e, dept, s)) = data else {
+        return view! { <div class="modal-body">"Not found"</div> }.into_any();
+    };
+    let cur = s.currency.clone();
+    let m = |x: f64| fmt::money(x, &cur);
+    view! {
+        <div class="print-area doc">
+            <div class="doc-head">
+                <div class="doc-brand">
+                    <Logo size=40/>
+                    <div><strong>{s.company_name.clone()}</strong><span>{s.address.clone()}</span><span>{s.city.clone()}</span></div>
+                </div>
+                <div class="doc-title"><h2>"Payslip"</h2><span class="doc-number">{fmt::period(&p.period)}</span></div>
+            </div>
+            <div class="doc-meta">
+                <div>
+                    <span class="eyebrow">"Employee"</span>
+                    <strong>{e.full_name()}</strong>
+                    <span>{e.job_title.clone()}</span>
+                    <span>{dept}</span>
+                    <span class="muted">{format!("No. {} · IBAN {}", e.employee_no, e.iban)}</span>
+                </div>
+                <div class="doc-dates">
+                    <div><span class="eyebrow">"Pay date"</span><strong>{fmt::date(&p.date)}</strong></div>
+                    <div><span class="eyebrow">"Reference"</span><strong>{p.number.clone()}</strong></div>
+                </div>
+            </div>
+            <table class="table doc-lines">
+                <tbody>
+                    <tr><td>"Gross salary"</td><td class="num">{m(p.gross)}</td></tr>
+                    <tr><td>"Income tax"</td><td class="num">{format!("− {}", m(p.income_tax))}</td></tr>
+                    <tr><td>"Social security"</td><td class="num">{format!("− {}", m(p.social_security))}</td></tr>
+                </tbody>
+            </table>
+            <div class="totals doc-totals">
+                <div class="grand"><span>"Net pay"</span><span>{m(p.net)}</span></div>
+            </div>
+            <footer class="doc-foot">"This payslip was generated by JERP. Please keep it for your records."</footer>
+        </div>
+        <div class="modal-foot no-print">
+            <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Close"</button>
+            <button class="btn primary" on:click=move |_| api::print()><Icon name="printer"/><span>"Print / PDF"</span></button>
+        </div>
+    }
+    .into_any()
+}

@@ -1,0 +1,134 @@
+//! Limits on wrong passwords, so that nobody can try them by the thousand.
+//!
+//! Two counts, each over [`WINDOW`]:
+//!
+//! * one name from one address ([`PER_ADDRESS`]): stops the usual guessing,
+//!   while the person with that name can still sign in from elsewhere;
+//! * one name from anywhere ([`PER_NAME`]): stops guessing spread over many
+//!   addresses, or with made-up ones.
+//!
+//! An attempt counts when it starts (many at once do not slip through), and
+//! a successful sign-in clears the counts. They live in memory: a restart
+//! forgets them.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use axum::http::HeaderMap;
+
+const WINDOW: Duration = Duration::from_secs(15 * 60);
+const PER_ADDRESS: u32 = 10;
+const PER_NAME: u32 = 100;
+/// Most names and addresses remembered at a time.
+const REMEMBERED: usize = 20_000;
+
+/// A name, from one address or (`None`) from anywhere.
+type Key = (String, Option<IpAddr>);
+
+#[derive(Default)]
+pub struct Throttle(Mutex<HashMap<Key, (u32, Instant)>>);
+
+impl Throttle {
+    fn keys(name: &str, from: IpAddr) -> [(Key, u32); 2] {
+        // Like the engine compares names; cut off, as anybody can send any text.
+        let name: String = name.trim().to_lowercase().chars().take(100).collect();
+        [((name.clone(), Some(from)), PER_ADDRESS), ((name, None), PER_NAME)]
+    }
+
+    /// Count an attempt. `Err`: too many, with the time to wait.
+    pub fn attempt(&self, name: &str, from: IpAddr) -> Result<(), Duration> {
+        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() >= REMEMBERED {
+            seen.retain(|_, (_, since)| since.elapsed() < WINDOW);
+            if seen.len() >= REMEMBERED {
+                // A flood of made-up names: keep the counts that matter.
+                seen.retain(|_, (n, _)| *n > 1);
+            }
+        }
+        let keys = Self::keys(name, from);
+        for (key, most) in &keys {
+            if let Some((n, since)) = seen.get(key) {
+                if *n >= *most && since.elapsed() < WINDOW {
+                    return Err(WINDOW.saturating_sub(since.elapsed()));
+                }
+            }
+        }
+        for (key, _) in keys {
+            let count = seen.entry(key).or_insert((0, Instant::now()));
+            if count.1.elapsed() >= WINDOW {
+                *count = (0, Instant::now());
+            }
+            count.0 += 1;
+        }
+        Ok(())
+    }
+
+    /// The password was right: forget the attempts.
+    pub fn succeeded(&self, name: &str, from: IpAddr) {
+        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, _) in Self::keys(name, from) {
+            seen.remove(&key);
+        }
+    }
+}
+
+/// Who is asking. Behind the HTTPS front door (a proxy on a private address)
+/// it is the last address in `X-Forwarded-For`, the one the proxy itself saw;
+/// from anywhere else that header proves nothing and is ignored.
+pub fn client_address(peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
+    let peer = peer.ip().to_canonical();
+    let private = match peer {
+        IpAddr::V4(a) => a.is_private() || a.is_loopback(),
+        IpAddr::V6(a) => a.is_loopback() || a.is_unique_local(),
+    };
+    let forwarded = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse().ok());
+    forwarded.filter(|_| private).unwrap_or(peer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(n: u8) -> IpAddr {
+        IpAddr::from([203, 0, 113, n])
+    }
+
+    #[test]
+    fn guessing_is_stopped_and_others_are_not() {
+        let t = Throttle::default();
+        for _ in 0..PER_ADDRESS {
+            assert!(t.attempt("admin", ip(1)).is_ok());
+        }
+        assert!(t.attempt(" ADMIN ", ip(1)).is_err(), "the same name, written differently");
+        assert!(t.attempt("admin", ip(2)).is_ok(), "from elsewhere");
+        assert!(t.attempt("paul", ip(1)).is_ok(), "another name");
+        t.succeeded("admin", ip(1));
+        assert!(t.attempt("admin", ip(1)).is_ok());
+    }
+
+    #[test]
+    fn guessing_from_many_addresses_is_stopped() {
+        let t = Throttle::default();
+        for i in 0..PER_NAME {
+            assert!(t.attempt("admin", ip((i / 5) as u8)).is_ok());
+        }
+        assert!(t.attempt("admin", ip(250)).is_err());
+    }
+
+    #[test]
+    fn forwarded_addresses_count_only_from_a_proxy() {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", "198.51.100.9, 203.0.113.7".parse().unwrap());
+        assert_eq!(client_address("172.18.0.5:1234".parse().unwrap(), &h), ip(7));
+        assert_eq!(client_address("203.0.113.1:1234".parse().unwrap(), &h), ip(1));
+        assert_eq!(client_address("172.18.0.5:1234".parse().unwrap(), &HeaderMap::new()), IpAddr::from([172, 18, 0, 5]));
+    }
+}

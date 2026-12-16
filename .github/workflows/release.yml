@@ -1,0 +1,524 @@
+name: Build / Release
+
+# Started by hand from the Actions tab: pick the branch, the tag, the platforms, and
+# whether to publish a release or only build the files.
+#
+#   Publish release  tests, builds, then publishes a GitHub release with every file,
+#                    pushes the company server image and updates the web app on
+#                    GitHub Pages. A tag with a suffix (v1.2.0-beta.1) becomes a
+#                    pre-release: no :latest image and no Pages update.
+#   Build only       tests and builds; download the files from the run's Artifacts.
+#                    Without a tag it is a development build.
+#
+# Every run starts with the essential tests (check.yml); nothing is built if one
+# fails, and nothing is published unless every chosen platform built.
+#
+# From a terminal:  gh workflow run release.yml -f tag=v1.2.0
+#                   gh workflow run release.yml -f mode="Build only" -f ios=false
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Version tag, such as v1.2.0 or v1.2.0-beta.1. Needed to publish; without one, Build only makes a development build.
+        type: string
+        default: ''
+      mode:
+        description: What to do with the files
+        type: choice
+        options:
+          - Publish release
+          - Build only
+        default: Publish release
+      windows:
+        description: Windows (.msi, -setup.exe)
+        type: boolean
+        default: true
+      macos:
+        description: macOS (Apple Silicon and Intel .dmg)
+        type: boolean
+        default: true
+      linux:
+        description: Linux (.AppImage, .deb, .rpm)
+        type: boolean
+        default: true
+      android:
+        description: Android (.apk)
+        type: boolean
+        default: true
+      ios:
+        description: iOS (.ipa, needs Apple signing secrets)
+        type: boolean
+        default: false
+      web:
+        description: Web app (static site, GitHub Pages)
+        type: boolean
+        default: true
+      server:
+        description: Company server image (ghcr.io)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  # Test builds may run side by side; releases run one at a time.
+  group: ${{ inputs.mode == 'Build only' && format('build-{0}', github.run_id) || 'release' }}
+  cancel-in-progress: false
+
+jobs:
+  # ── 0. Reads the form: the tag, the version, and the platforms to build.
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Plan the run
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          MODE: ${{ inputs.mode }}
+          PLATFORMS: >-
+            windows=${{ inputs.windows }} macos=${{ inputs.macos }} linux=${{ inputs.linux }}
+            android=${{ inputs.android }} ios=${{ inputs.ios }} web=${{ inputs.web }} server=${{ inputs.server }}
+        run: |
+          tag="${TAG// /}"
+          if [[ -z "$tag" ]]; then
+            if [[ "$MODE" != 'Build only' ]]; then
+              echo '::error::Enter a tag, such as v1.2.0, to publish a release.'
+              exit 1
+            fi
+          else
+            [[ "$tag" == v* ]] || tag="v$tag"
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::$tag is not a version tag. Use the form v1.2.3 or v1.2.3-beta.1."
+              exit 1
+            fi
+          fi
+          if [[ "$PLATFORMS" != *=true* ]]; then
+            echo '::error::Select at least one platform.'
+            exit 1
+          fi
+          if [[ "$MODE" == 'Publish release' ]]; then
+            if [[ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" == false ]]; then
+              echo "::error::$tag is already published. Choose a new tag."
+              exit 1
+            fi
+            # A tag that already exists must point at the commit being built.
+            tagged=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f 1)
+            if [[ -n "$tagged" && "$tagged" != "$GITHUB_SHA" ]]; then
+              echo "::error::$tag already exists on another commit (${tagged::7}). Choose a new tag, or run the workflow from that commit."
+              exit 1
+            fi
+          fi
+          prerelease=false
+          [[ "$tag" == *-* ]] && prerelease=true
+          version="${tag#v}"
+          {
+            echo "tag=$tag"
+            # Installers (Windows MSI, macOS) take numbers only: v1.2.0-beta.1 builds as 1.2.0.
+            echo "version=${version%%-*}"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          chosen=$(tr ' ' '\n' <<< "$PLATFORMS" | sed -n 's/=true$//p' | paste -sd, - | sed 's/,/, /g')
+          {
+            echo "### $MODE: ${tag:-development build}"
+            echo "Commit \`${GITHUB_SHA::7}\` on \`$GITHUB_REF_NAME\`. Platforms: $chosen."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ── 1. The essential tests (check.yml): nothing is built if one fails ────
+  checks:
+    name: Check
+    needs: plan
+    uses: ./.github/workflows/check.yml
+    with:
+      slow: true
+
+  # ── 2. Web (static site, runs fully in the browser) ───────────────────────
+  web:
+    name: Web
+    needs: [plan, checks]
+    if: ${{ inputs.web }}
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set version
+        if: ${{ env.VERSION != '' }}
+        shell: bash
+        run: bash .github/scripts/set-version.sh "$VERSION"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: web
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      - name: Build
+        run: trunk build --release --public-url ./
+      - name: Add SPA fallback
+        run: cp dist/index.html dist/404.html && touch dist/.nojekyll
+      - uses: actions/upload-artifact@v6
+        with:
+          name: jerp-web
+          path: dist
+          if-no-files-found: error
+
+  # ── 3. Desktop (Windows .msi/.exe, macOS .dmg, Linux .deb/.rpm/.AppImage) ─
+  desktop-platforms:
+    name: Choose desktop platforms
+    if: ${{ inputs.windows || inputs.macos || inputs.linux }}
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - id: pick
+        env:
+          WINDOWS: ${{ inputs.windows }}
+          MACOS: ${{ inputs.macos }}
+          LINUX: ${{ inputs.linux }}
+        run: |
+          all='[
+            {"platform":"linux","name":"Linux x64","os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","artifact":"jerp-linux-x64"},
+            {"platform":"windows","name":"Windows x64","os":"windows-latest","target":"x86_64-pc-windows-msvc","artifact":"jerp-windows-x64"},
+            {"platform":"macos","name":"macOS Apple Silicon","os":"macos-latest","target":"aarch64-apple-darwin","artifact":"jerp-macos-arm64"},
+            {"platform":"macos","name":"macOS Intel","os":"macos-latest","target":"x86_64-apple-darwin","artifact":"jerp-macos-x64"}
+          ]'
+          chosen=$(jq -c --arg w "$WINDOWS" --arg m "$MACOS" --arg l "$LINUX" \
+            '[.[] | select((.platform == "windows" and $w == "true") or (.platform == "macos" and $m == "true") or (.platform == "linux" and $l == "true"))]' <<< "$all")
+          echo "matrix=$chosen" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    name: Desktop · ${{ matrix.name }}
+    needs: [plan, checks, desktop-platforms]
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.desktop-platforms.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set version
+        if: ${{ env.VERSION != '' }}
+        shell: bash
+        run: bash .github/scripts/set-version.sh "$VERSION"
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev \
+            librsvg2-dev patchelf libssl-dev libxdo-dev build-essential file
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }},wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Build app bundles
+        shell: bash
+        run: npx --yes @tauri-apps/cli@^2 build --target ${{ matrix.target }}
+      - name: Collect bundles
+        shell: bash
+        run: |
+          mkdir -p out
+          B="target/${{ matrix.target }}/release/bundle"
+          find "$B" -maxdepth 2 -type f \( -name '*.msi' -o -name '*.exe' -o -name '*.dmg' \
+            -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec cp {} out/ \;
+          ls -la out
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.artifact }}
+          path: out/*
+          if-no-files-found: error
+
+  # ── 4. Android (universal APK, signed) ────────────────────────────────────
+  android:
+    name: Android
+    needs: [plan, checks]
+    if: ${{ inputs.android }}
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set version
+        if: ${{ env.VERSION != '' }}
+        shell: bash
+        run: bash .github/scripts/set-version.sh "$VERSION"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v4
+      - name: Install NDK
+        run: |
+          sdkmanager --install "ndk;${NDK_VERSION}" "build-tools;34.0.0" "platforms;android-34"
+          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Generate Android project
+        run: |
+          npx --yes @tauri-apps/cli@^2 android init --ci
+          npx --yes @tauri-apps/cli@^2 icon assets/app-icon.png
+      - name: Build APK
+        run: npx --yes @tauri-apps/cli@^2 android build --apk --ci
+      - name: Sign APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -e
+          APK=$(find src-tauri/gen/android -name '*-release-unsigned.apk' | head -n1)
+          echo "Unsigned APK: $APK"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.jks
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret – signing with a throw-away key (fine for testing, not for Play Store)."
+            KEYSTORE_PASSWORD=jerp-test KEY_PASSWORD=jerp-test KEY_ALIAS=jerp
+            keytool -genkeypair -v -keystore release.jks -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" -dname "CN=JERP Test"
+          fi
+          BT="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          mkdir -p out
+          "$BT/zipalign" -f -p 4 "$APK" aligned.apk
+          "$BT/apksigner" sign --ks release.jks --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" --key-pass "pass:${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
+            --out out/JERP-android-universal.apk aligned.apk
+          "$BT/apksigner" verify out/JERP-android-universal.apk
+          rm -f release.jks
+      - uses: actions/upload-artifact@v6
+        with:
+          name: jerp-android
+          path: out/*.apk
+          if-no-files-found: error
+
+  # ── 5. iOS (optional; needs an Apple developer account) ───────────────────
+  ios:
+    name: iOS
+    needs: [plan, checks]
+    if: ${{ inputs.ios }}
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check signing secrets
+        run: |
+          if [ -z "$APPLE_DEVELOPMENT_TEAM" ]; then
+            echo "::error::Set the APPLE_DEVELOPMENT_TEAM secret (and import a signing certificate) to build for iOS."
+            exit 1
+          fi
+      - name: Set version
+        if: ${{ env.VERSION != '' }}
+        shell: bash
+        run: bash .github/scripts/set-version.sh "$VERSION"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Build IPA
+        run: |
+          npx --yes @tauri-apps/cli@^2 ios init --ci
+          npx --yes @tauri-apps/cli@^2 icon assets/app-icon.png
+          npx --yes @tauri-apps/cli@^2 ios build --ci --export-method app-store-connect
+          mkdir -p out && find src-tauri/gen/apple -name '*.ipa' -exec cp {} out/ \;
+      - uses: actions/upload-artifact@v6
+        with:
+          name: jerp-ios
+          path: out/*.ipa
+          if-no-files-found: error
+
+  # ── 6. Publish: only when nothing above failed or was cancelled ──────────
+  release:
+    needs: [plan, checks, web, desktop-platforms, desktop, android, ios]
+    # Platforms left out are skipped; that must not hold the release back.
+    if: >-
+      always() && inputs.mode != 'Build only' && needs.plan.result == 'success'
+      && needs.checks.result == 'success'
+      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+      - name: Collect the files
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          mkdir -p dist
+          if [[ -d artifacts/jerp-web ]]; then
+            (cd artifacts/jerp-web && zip -qr "../../dist/JERP-web-$VERSION.zip" .)
+          fi
+          find artifacts -mindepth 2 -maxdepth 2 -type f ! -path 'artifacts/jerp-web/*' -exec cp {} dist/ \;
+          if [[ -n "$(ls dist)" ]]; then
+            (cd dist && sha256sum -- * > SHA256SUMS.txt)
+          fi
+          {
+            echo '| File | Size |'
+            echo '| --- | --- |'
+            for file in dist/*; do
+              [[ -e "$file" ]] || continue
+              bytes=$(wc -c < "$file")
+              echo "| $(basename "$file") | $(awk "BEGIN { printf \"%.1f MB\", $bytes / 1048576 }") |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SERVER: ${{ inputs.server }}
+        run: |
+          tag="$TAG"
+          notes="$RUNNER_TEMP/release-notes.md"
+          SERVER="$SERVER" .github/scripts/release-notes.sh "$tag" "$GITHUB_REPOSITORY" dist > "$notes"
+          # Append GitHub's list of changes since the previous release, without the
+          # "New Contributors" section or the "by @user" credit on each change.
+          changes=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+            -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" --jq .body || true)
+          changes=$(.github/scripts/clean-changes.sh <<< "$changes")
+          if [[ -n "$changes" ]]; then
+            printf '\n%s\n' "$changes" >> "$notes"
+          fi
+          repo=(--repo "$GITHUB_REPOSITORY")
+          # Tags with a suffix, such as v1.2.0-beta.1, become pre-releases; others become
+          # the latest release.
+          kind=(--latest)
+          [[ "$tag" == *-* ]] && kind=(--prerelease --latest=false)
+
+          # Remove an unpublished leftover for this tag, such as one from an older run.
+          if gh release view "$tag" "${repo[@]}" >/dev/null 2>&1; then
+            gh release delete "$tag" "${repo[@]}" --yes
+          fi
+          # Tag the built commit, unless the tag already points at it.
+          if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+          files=(dist/*)
+          [[ -e "${files[0]}" ]] || files=()
+          gh release create "$tag" "${files[@]}" "${repo[@]}" --verify-tag \
+            --title "JERP $tag" --notes-file "$notes" "${kind[@]}"
+
+          # gh holds the release back while it uploads the files; make sure it went public.
+          if [[ "$(gh release view "$tag" "${repo[@]}" --json isDraft --jq .isDraft)" == true ]]; then
+            gh release edit "$tag" "${repo[@]}" --draft=false "${kind[@]}"
+          fi
+          read -r unpublished url < <(gh release view "$tag" "${repo[@]}" --json isDraft,url --jq '"\(.isDraft) \(.url)"')
+          if [[ "$unpublished" == true ]]; then
+            echo "::error::GitHub did not publish $tag. Open $url to check it."
+            exit 1
+          fi
+          echo "**Published**: $url" >> "$GITHUB_STEP_SUMMARY"
+
+  # ── 7. The company server image: ghcr.io/<owner>/jerp-server:<version>, plus :latest
+  # for a release without a suffix.
+  server:
+    needs: [plan, release]
+    if: always() && needs.release.result == 'success' && inputs.server
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set version
+        run: bash .github/scripts/set-version.sh "$VERSION"
+      - name: Image tags
+        id: img
+        run: |
+          name="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/jerp-server"
+          {
+            echo "tags<<EOF"
+            echo "$name:${TAG#v}"
+            [[ "$PRERELEASE" == true ]] || echo "$name:latest"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/server.Dockerfile
+          push: true
+          tags: ${{ steps.img.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ── 8. The web app on GitHub Pages (not for pre-releases).
+  pages:
+    needs: [plan, web, release]
+    if: always() && needs.release.result == 'success' && needs.web.result == 'success' && needs.plan.outputs.prerelease != 'true'
+    runs-on: ubuntu-24.04
+    continue-on-error: true # Pages may not be enabled for the repository yet
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: jerp-web
+          path: site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,468 @@
+//! Company settings, data & backup, audit log, fixed assets helper.
+
+use jerp_core::{ApprovalLimit, Command, Database, EntityKind, Role, Settings};
+use leptos::prelude::*;
+
+use crate::api;
+use crate::components::{Kpi, PageHeader};
+use crate::entity::EntityPage;
+use crate::fmt;
+use crate::icons::Icon;
+use crate::state::{use_app, Modal};
+
+#[component]
+pub fn SettingsPage() -> impl IntoView {
+    let st = use_app();
+    let s = RwSignal::new(st.db.with_untracked(|d| d.settings.clone()));
+    // What the form started from, and the data revision it was opened at.
+    let saved = StoredValue::new(s.get_untracked());
+    let base = StoredValue::new(api::rev());
+    st.watch_unsaved(move || s.with_untracked(|s| saved.with_value(|o| s != o)));
+
+    let text = move |label: &'static str, get: fn(&Settings) -> String, put: fn(&mut Settings, String)| {
+        let initial = s.with_untracked(get);
+        view! {
+            <label class="field">
+                <span class="label">{label}</span>
+                <input type="text" prop:value=initial on:input=move |ev| { let v = event_target_value(&ev); s.update(|x| put(x, v)); }/>
+            </label>
+        }
+    };
+    let number = move |label: &'static str, get: fn(&Settings) -> f64, put: fn(&mut Settings, f64)| {
+        let initial = fmt::num(s.with_untracked(get)).replace(',', "");
+        view! {
+            <label class="field">
+                <span class="label">{label}</span>
+                <input type="number" step="0.01" class="num" prop:value=initial
+                    on:input=move |ev| { let v = event_target_value(&ev).parse::<f64>().unwrap_or(0.0); s.update(|x| put(x, v)); }/>
+            </label>
+        }
+    };
+
+    let toggle = move |label: &'static str, hint: &'static str, get: fn(&Settings) -> bool, put: fn(&mut Settings, bool)| {
+        let initial = s.with_untracked(get);
+        view! {
+            <label class="setting-row">
+                <span class="setting-text"><strong>{label}</strong><span class="muted small">{hint}</span></span>
+                <span class="switch">
+                    <input type="checkbox" aria-label=label prop:checked=initial on:change=move |ev| { let v = event_target_checked(&ev); s.update(|x| put(x, v)); }/>
+                    <span class="slider"></span>
+                </span>
+            </label>
+        }
+    };
+
+    let save = move |_| {
+        let settings = s.get_untracked();
+        st.run_from(Some(base.get_value()), Command::UpdateSettings { settings: settings.clone() }, move |_| {
+            // The page may be gone by now.
+            let _ = saved.try_set_value(settings);
+            let _ = base.try_set_value(api::rev());
+        })
+    };
+
+    view! {
+        <div class="page narrow">
+            <PageHeader title="Company settings" icon="settings" subtitle="Your company details, currency, taxes and appearance.">
+                <button class="btn primary" on:click=save disabled=move || st.busy.get()><Icon name="check"/><span>"Save settings"</span></button>
+            </PageHeader>
+            <div class="card">
+                <div class="card-head"><h3>"Company"</h3></div>
+                <div class="form-grid">
+                    {text("Company name", |x| x.company_name.clone(), |x, v| x.company_name = v)}
+                    {text("Tax / VAT ID", |x| x.tax_id.clone(), |x, v| x.tax_id = v)}
+                    {text("Address", |x| x.address.clone(), |x, v| x.address = v)}
+                    {text("Postcode & city", |x| x.city.clone(), |x, v| x.city = v)}
+                    {text("Country", |x| x.country.clone(), |x, v| x.country = v)}
+                    {text("Website", |x| x.website.clone(), |x, v| x.website = v)}
+                    {text("E-mail", |x| x.email.clone(), |x, v| x.email = v)}
+                    {text("Phone", |x| x.phone.clone(), |x, v| x.phone = v)}
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-head"><h3>"Finance & payroll"</h3></div>
+                <div class="form-grid">
+                    {text("Currency (ISO code)", |x| x.currency.clone(), |x, v| x.currency = v)}
+                    {number("Default sales tax / VAT %", |x| x.default_tax_rate, |x, v| x.default_tax_rate = v)}
+                    {number("Payment terms (days)", |x| x.payment_terms_days as f64, |x, v| x.payment_terms_days = v.max(0.0) as u32)}
+                    {number("Income tax withholding %", |x| x.income_tax_rate, |x, v| x.income_tax_rate = v)}
+                    {number("Social security %", |x| x.social_security_rate, |x, v| x.social_security_rate = v)}
+                    {text("Invoice footer", |x| x.invoice_footer.clone(), |x, v| x.invoice_footer = v)}
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-head"><h3>"Recruiting & careers page"</h3></div>
+                <div class="form-grid">
+                    <label class="field wide">
+                        <span class="label">"Introduction shown to applicants"</span>
+                        <textarea rows="3" prop:value={s.with_untracked(|x| x.careers_intro.clone())}
+                            on:input=move |ev| { let v = event_target_value(&ev); s.update(|x| x.careers_intro = v); }></textarea>
+                    </label>
+                    {number("Keep rejected candidates (months, 0 = forever)", |x| x.candidate_retention_months as f64, |x, v| x.candidate_retention_months = v.max(0.0) as u32)}
+                    <label class="field wide">
+                        <span class="label">"Onboarding checklist — one task per line, added for every new hire"</span>
+                        <textarea rows="6" prop:value={s.with_untracked(|x| x.onboarding_checklist.clone())}
+                            on:input=move |ev| { let v = event_target_value(&ev); s.update(|x| x.onboarding_checklist = v); }></textarea>
+                    </label>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-head"><h3>"Approval rules"</h3></div>
+                {toggle("Offers need approval", "A manager or HR approves an offer before it is sent and before the candidate is hired.",
+                    |x| x.require_offer_approval, |x, v| x.require_offer_approval = v)}
+                {toggle("Candidates must accept before they are hired", "Without this, an approved offer is enough.",
+                    |x| x.require_candidate_acceptance, |x, v| x.require_candidate_acceptance = v)}
+                {toggle("Changed offers need approval again", "Changing an approved offer ends its approval.",
+                    |x| x.require_reapproval_on_change, |x, v| x.require_reapproval_on_change = v)}
+                {toggle("People may approve their own requests", "Time off, expenses, purchase requests, hours and offers. Needed when only one person can approve; the audit log points it out.",
+                    |x| x.allow_self_approval, |x, v| x.allow_self_approval = v)}
+                {toggle("Hours need approval", "Only hours approved by the project manager are invoiced.",
+                    |x| x.require_time_approval, |x, v| x.require_time_approval = v)}
+                {toggle("Salaries are paid by a second person", "Whoever runs the payroll of a month cannot pay it too.",
+                    |x| x.payroll_needs_second_person, |x, v| x.payroll_needs_second_person = v)}
+                {toggle("Refunds are paid by a second person", "Whoever issues a credit note cannot refund it too.",
+                    |x| x.refund_needs_second_person, |x, v| x.refund_needs_second_person = v)}
+                {toggle("Project managers create draft invoices", "For the projects they manage. Finance checks and posts them.",
+                    |x| x.project_managers_can_invoice, |x, v| x.project_managers_can_invoice = v)}
+                {toggle("Everyone on projects creates draft invoices", "Every role with access to projects, not only finance and the project manager.",
+                    |x| x.employees_can_invoice_projects, |x, v| x.employees_can_invoice_projects = v)}
+            </div>
+            <ApprovalLimits settings=s/>
+            <div class="card">
+                <div class="card-head"><h3>"Appearance"</h3></div>
+                <div class="theme-row">
+                    <button class=move || if st.dark.get() { "theme-opt" } else { "theme-opt active" } on:click=move |_| st.dark.set(false)>
+                        <Icon name="sun"/><span>"Light"</span>
+                    </button>
+                    <button class=move || if st.dark.get() { "theme-opt active" } else { "theme-opt" } on:click=move |_| st.dark.set(true)>
+                        <Icon name="moon"/><span>"Dark"</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+/// The list of amounts above which expenses and purchase requests need a
+/// certain role, or two people, to approve them.
+#[component]
+fn ApprovalLimits(settings: RwSignal<Settings>) -> impl IntoView {
+    let st = use_app();
+    // Draws the rows again when their number or kind changes, not while typing.
+    let drawn = RwSignal::new(0u32);
+    let redraw = move || drawn.update(|n| *n += 1);
+    let change = move |i: usize, f: &dyn Fn(&mut ApprovalLimit)| {
+        settings.update(|s| {
+            if let Some(l) = s.approval_limits.get_mut(i) {
+                f(l);
+            }
+        })
+    };
+    let add = move |_| {
+        settings.update(|s| {
+            let above = s.approval_limits.iter().map(|l| l.above).fold(0.0, f64::max) + 1000.0;
+            s.approval_limits.push(ApprovalLimit { kind: EntityKind::ExpenseClaim, above, approver: Role::Manager, two_people: false });
+        });
+        redraw();
+    };
+    let rows = move || {
+        drawn.track();
+        let limits = settings.with_untracked(|s| s.approval_limits.clone());
+        limits
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let kinds = [(EntityKind::ExpenseClaim, "Expenses"), (EntityKind::Requisition, "Purchase requests")]
+                    .map(|(k, name)| view! { <option value=k.as_str() prop:selected={l.kind == k}>{name}</option> })
+                    .collect_view();
+                let roles = Role::ALL
+                    .iter()
+                    .filter_map(|r| Role::parse(r))
+                    .filter(|r| r.can_approve(l.kind))
+                    .map(|r| view! { <option value=r.as_str() prop:selected={l.approver == r}>{fmt::humanize(r.as_str())}</option> })
+                    .collect_view();
+                view! {
+                    <div class="limit-row">
+                        <label class="field">
+                            <span class="label">"For"</span>
+                            <select on:change=move |ev| {
+                                let kind = EntityKind::parse(&event_target_value(&ev)).unwrap_or(EntityKind::ExpenseClaim);
+                                change(i, &|l| {
+                                    l.kind = kind;
+                                    if !l.approver.can_approve(kind) {
+                                        l.approver = Role::Manager;
+                                    }
+                                });
+                                redraw();
+                            }>{kinds}</select>
+                        </label>
+                        <label class="field">
+                            <span class="label">{move || format!("Above ({})", st.currency())}</span>
+                            <input type="number" min="0" step="0.01" class="num" prop:value=l.above.to_string()
+                                on:input=move |ev| { let v = event_target_value(&ev).parse::<f64>().unwrap_or(0.0); change(i, &|l| l.above = v); }/>
+                        </label>
+                        <label class="field">
+                            <span class="label">"Approved by"</span>
+                            <select on:change=move |ev| {
+                                if let Some(role) = Role::parse(&event_target_value(&ev)) {
+                                    change(i, &|l| l.approver = role);
+                                }
+                            }>{roles}</select>
+                        </label>
+                        <label class="check">
+                            <input type="checkbox" prop:checked=l.two_people on:change=move |ev| { let v = event_target_checked(&ev); change(i, &|l| l.two_people = v); }/>
+                            "and a second person"
+                        </label>
+                        <button class="icon-btn" title="Remove this limit" aria-label="Remove this limit" on:click=move |_| {
+                            settings.update(|s| { s.approval_limits.remove(i); });
+                            redraw();
+                        }><Icon name="trash"/></button>
+                    </div>
+                }
+            })
+            .collect_view()
+    };
+    view! {
+        <div class="card">
+            <div class="card-head"><h3>"Approval limits"</h3>
+                <button class="btn ghost sm" on:click=add><Icon name="plus"/><span>"Add limit"</span></button>
+            </div>
+            <p class="muted small">"Stricter rules for large expenses and purchase requests (total with tax). The highest limit below the amount counts. Administrators can always stand in. Without a limit, everyone who may approve can approve any amount."</p>
+            {rows}
+        </div>
+    }
+}
+
+#[component]
+pub fn DataPage() -> impl IntoView {
+    let st = use_app();
+    let location = RwSignal::new(String::from("…"));
+    let server = RwSignal::new(String::new());
+    leptos::task::spawn_local(async move {
+        location.set(api::data_location().await);
+        server.set(api::server_address().await);
+    });
+    let connecting = RwSignal::new(false);
+    let connect = move |_| {
+        let address = server.get_untracked();
+        connecting.set(true);
+        leptos::task::spawn_local(async move {
+            // On success the window switches to the server.
+            if let Err(e) = api::connect_server(&address).await {
+                st.toast(false, e);
+            }
+            connecting.set(false);
+        });
+    };
+
+    let export = move |_| {
+        let name = format!("jerp-backup-{}.json", api::today());
+        leptos::task::spawn_local(async move {
+            let db = st.db.get_untracked();
+            match api::export_backup(&db).await {
+                Ok(json) => st.save_file(name, json, "application/json"),
+                Err(e) => st.toast(false, e),
+            }
+        });
+    };
+
+    let import = move |ev: leptos::ev::Event| {
+        let input: web_sys::HtmlInputElement = event_target(&ev);
+        let Some(file) = input.files().and_then(|f| f.get(0)) else { return };
+        input.set_value("");
+        leptos::task::spawn_local(async move {
+            match api::read_file(file).await {
+                Ok(text) => match Database::from_json(&text) {
+                    Ok(db) => st.modal.set(Some(Modal::Confirm {
+                        title: "Replace all data with this backup?".into(),
+                        message: format!(
+                            "The backup contains {} customers, {} invoices and {} employees. Everything currently stored will be replaced.",
+                            db.customers.len(),
+                            db.invoices.len(),
+                            db.employees.len()
+                        ),
+                        confirm: "Import backup".into(),
+                        cmd: Command::Import { data: Box::new(db) },
+                        base: api::rev(),
+                        danger: true,
+                        then: None,
+                    })),
+                    Err(e) => st.toast(false, e),
+                },
+                Err(e) => st.toast(false, e),
+            }
+        });
+    };
+
+    let confirm = move |title: &'static str, message: &'static str, label: &'static str, cmd: Command| {
+        st.modal.set(Some(Modal::Confirm {
+            title: title.into(),
+            message: message.into(),
+            confirm: label.into(),
+            cmd,
+            base: api::rev(),
+            danger: true,
+            then: None,
+        }));
+    };
+
+    let stats = move || {
+        st.db.with(|d| {
+            [
+                ("Customers", d.customers.len(), "building"),
+                ("Products", d.products.len(), "box"),
+                ("Invoices", d.invoices.len(), "receipt"),
+                ("Journal entries", d.journal_entries.len(), "journal"),
+                ("Employees", d.employees.len(), "users"),
+                ("Candidates", d.candidates.len(), "user-plus"),
+                ("Projects", d.projects.len(), "folder"),
+                ("Audit events", d.audit_log.len(), "history"),
+            ]
+        })
+        .into_iter()
+        .map(|(l, n, i)| view! { <Kpi label=l value=n.to_string() icon=i tone="violet"/> })
+        .collect_view()
+    };
+
+    view! {
+        <div class="page narrow">
+            <PageHeader title="Data & backup" icon="database" subtitle=if api::is_server() {
+                "Your team's data is kept on the company server. Export a backup before big changes."
+            } else {
+                "Your data stays on your device. Export regular backups."
+            }/>
+            <div class="card">
+                <div class="card-head"><h3>"Storage"</h3></div>
+                <p class="muted pad"><Icon name="lock"/>" " {move || location.get()}</p>
+                <div class="kpi-grid compact">{stats}</div>
+            </div>
+            <div class="card">
+                <div class="card-head"><h3>"Backup & restore"</h3></div>
+                <div class="action-tiles">
+                    <button class="tile" on:click=export>
+                        <Icon name="download"/>
+                        <strong>"Export backup"</strong>
+                        <span class="muted">"Save everything as a single JSON file."</span>
+                    </button>
+                    <label class="tile">
+                        <Icon name="upload"/>
+                        <strong>"Import backup"</strong>
+                        <span class="muted">"Restore from a JERP JSON backup."</span>
+                        <input type="file" accept=".json,application/json" class="hidden" on:change=import/>
+                    </label>
+                </div>
+            </div>
+            {api::is_tauri().then(|| view! {
+                <div class="card">
+                    <div class="card-head"><h3>"Company server"</h3></div>
+                    <div class="pad">
+                        <p class="muted">"Work on your team's shared data instead of this device's: enter the address of your JERP company server. Your own data stays on this device and you can come back to it at any time."</p>
+                        <div class="inline-form">
+                            <input type="url" aria-label="Company server address" placeholder="http://jerp.company.local:8080" prop:value=move || server.get()
+                                on:input=move |ev| server.set(event_target_value(&ev))/>
+                            <button class="btn primary" disabled=move || connecting.get() on:click=connect>
+                                <Icon name="globe"/>" Connect"
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            })}
+            <div class="card danger-zone">
+                <div class="card-head"><h3>"Danger zone"</h3></div>
+                <div class="action-tiles">
+                    <button class="tile" on:click=move |_| confirm(
+                        "Reset to demo data?",
+                        "All data is replaced with the Aurora Lighting demo company. Export a backup first if you need it.",
+                        "Reset demo",
+                        Command::ResetDemo,
+                    )>
+                        <Icon name="refresh"/>
+                        <strong>"Reset demo company"</strong>
+                        <span class="muted">"Start over with realistic sample data."</span>
+                    </button>
+                    <button class="tile" on:click=move |_| confirm(
+                        "Start with an empty company?",
+                        "All business data is deleted. Users, roles and settings are kept.",
+                        "Clear data",
+                        Command::ClearAll,
+                    )>
+                        <Icon name="trash"/>
+                        <strong>"Start fresh"</strong>
+                        <span class="muted">"Remove demo data and enter your own."</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+pub fn AuditPage() -> impl IntoView {
+    let st = use_app();
+    let query = RwSignal::new(String::new());
+    let rows = move || {
+        let q = query.get().to_lowercase();
+        st.db.with(|d| {
+            d.audit_log
+                .iter()
+                .rev()
+                .filter(|a| {
+                    q.is_empty()
+                        || a.action.to_lowercase().contains(&q)
+                        || a.user.to_lowercase().contains(&q)
+                        || a.details.to_lowercase().contains(&q)
+                })
+                .take(300)
+                .map(|a| {
+                    view! {
+                        <tr>
+                            <td class="mono small">{a.at.replace('T', " ")}</td>
+                            <td><strong>{a.user.clone()}</strong></td>
+                            <td>{a.action.clone()}</td>
+                            <td>{a.details.clone()}</td>
+                        </tr>
+                    }
+                })
+                .collect_view()
+        })
+    };
+    view! {
+        <div class="page">
+            <PageHeader title="Audit log" icon="history" subtitle="Every change, who made it and when."/>
+            <div class="card table-card">
+                <div class="toolbar">
+                    <div class="search"><Icon name="search"/>
+                        <input type="search" aria-label="Search the audit log" placeholder="Search the log…" on:input=move |ev| query.set(event_target_value(&ev))/>
+                    </div>
+                </div>
+                <div class="table-wrap">
+                    <table class="table">
+                        <thead><tr><th>"When"</th><th>"User"</th><th>"Action"</th><th>"Details"</th></tr></thead>
+                        <tbody>{rows}</tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+pub fn AssetsPage() -> impl IntoView {
+    let st = use_app();
+    let today = api::today();
+    let period = RwSignal::new(jerp_core::util::period_of(&jerp_core::util::add_months(&today, -1)));
+    let run = move |_| {
+        let p = period.get_untracked();
+        st.run(Command::RunDepreciation { period: p }, |_| ());
+    };
+    view! {
+        <div class="page">
+            <PageHeader title="Fixed assets" icon="monitor" subtitle="Equipment, machinery and vehicles with straight-line depreciation.">
+                <input type="month" class="month-input" aria-label="Depreciation period" max=api::today()[..7].to_string() prop:value=move || period.get() on:input=move |ev| period.set(event_target_value(&ev))/>
+                <button class="btn ghost" on:click=run disabled=move || st.busy.get()><Icon name="play"/><span>"Run depreciation"</span></button>
+                <button class="btn primary" on:click=move |_| st.open(EntityKind::Asset, 0)><Icon name="plus"/><span>"New asset"</span></button>
+            </PageHeader>
+            <EntityPage kind=EntityKind::Asset hide_header=true/>
+        </div>
+    }
+}

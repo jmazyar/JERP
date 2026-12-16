@@ -1,0 +1,13 @@
+# Trunk builds the Leptos UI (ui/) to WebAssembly.
+# Used by `trunk serve` (web dev), `trunk build --release` (web build)
+# and automatically by `cargo tauri dev|build`.
+[build]
+target = "index.html"
+dist = "dist"
+
+[watch]
+ignore = ["./src-tauri", "./target", "./docs", "./.github"]
+
+[serve]
+port = 1420
+open = false

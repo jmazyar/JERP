@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="150" height="36" viewBox="0 0 150 36" role="img" aria-label="Server guide (this page)">
+  <title>Server guide (this page)</title>
+  <rect x="0.5" y="0.5" width="149" height="35" rx="17.5" fill="#5b4ce8"/>
+  <g transform="translate(18.0 10.0) scale(0.6667)" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/></g>
+  <text x="87.0" y="18.0" dominant-baseline="central" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#ffffff">Server guide</text>
+</svg>

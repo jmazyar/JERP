@@ -1,0 +1,1695 @@
+//! The [`Database`] aggregate and the command processor.
+//!
+//! Every change goes through [`Database::execute`], which
+//! 1. checks the acting user's role,
+//! 2. applies the command atomically (all or nothing),
+//! 3. writes an audit log entry.
+//!
+//! The UI never mutates data directly; it sends a [`Command`] and receives a
+//! fresh snapshot. This keeps desktop, mobile and web perfectly consistent.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::model::*;
+use crate::records::{with_type, Hooks, Record};
+use crate::store::kinds;
+use crate::table::{position, Before, Journal, Was};
+pub use crate::table::Table;
+use crate::util::*;
+use crate::money::SumExact;
+
+/// The version of the data format, stored in every data file and backup.
+/// Files from a newer version are refused. Older data is not upgraded yet
+/// (nobody runs an older version); when the format changes once JERP is in
+/// use, raise this and upgrade older data in [`Database::from_value`].
+pub const SCHEMA_VERSION: u32 = 6;
+
+/// The newest audit entries kept in memory (and on screen).
+pub const AUDIT_KEPT: usize = 5000;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Database {
+    pub schema_version: u32,
+    pub settings: Settings,
+    /// Last id handed out per record type, so ids of deleted records are never reused.
+    pub next_ids: std::collections::BTreeMap<String, Id>,
+    pub users: Table<User>,
+    pub audit_log: Vec<AuditEntry>,
+    // finance
+    pub accounts: Table<Account>,
+    pub cost_centers: Table<CostCenter>,
+    pub journal_entries: Table<JournalEntry>,
+    pub invoices: Table<Invoice>,
+    pub bills: Table<Bill>,
+    pub payments: Table<Payment>,
+    pub bank_transactions: Table<BankTransaction>,
+    pub budgets: Table<Budget>,
+    pub assets: Table<Asset>,
+    // sales & purchasing
+    pub customers: Table<Customer>,
+    pub sales_orders: Table<SalesOrder>,
+    pub vendors: Table<Vendor>,
+    pub purchase_orders: Table<PurchaseOrder>,
+    pub requisitions: Table<Requisition>,
+    pub price_lists: Table<PriceList>,
+    pub return_orders: Table<ReturnOrder>,
+    pub contracts: Table<Contract>,
+    pub quotas: Table<Quota>,
+    // inventory & manufacturing
+    pub products: Table<Product>,
+    pub warehouses: Table<Warehouse>,
+    pub stock_moves: Table<StockMove>,
+    pub boms: Table<Bom>,
+    pub work_orders: Table<WorkOrder>,
+    pub inspections: Table<Inspection>,
+    pub equipment: Table<Equipment>,
+    pub maintenance_orders: Table<MaintenanceOrder>,
+    // people
+    pub departments: Table<Department>,
+    pub employees: Table<Employee>,
+    pub leave_requests: Table<LeaveRequest>,
+    pub expense_claims: Table<ExpenseClaim>,
+    pub payslips: Table<Payslip>,
+    pub reviews: Table<Review>,
+    pub jobs: Table<Job>,
+    pub candidates: Table<Candidate>,
+    pub interviews: Table<Interview>,
+    pub offers: Table<Offer>,
+    pub email_templates: Table<EmailTemplate>,
+    // CRM & service
+    pub leads: Table<Lead>,
+    pub contacts: Table<Contact>,
+    pub opportunities: Table<Opportunity>,
+    pub activities: Table<Activity>,
+    pub cases: Table<Case>,
+    pub campaigns: Table<Campaign>,
+    pub articles: Table<Article>,
+    pub comments: Table<Comment>,
+    // projects
+    pub projects: Table<Project>,
+    pub tasks: Table<Task>,
+    pub time_entries: Table<TimeEntry>,
+}
+
+/// Who is acting, and when.
+#[derive(Debug, Clone)]
+pub struct Ctx {
+    pub user: String,
+    pub now: String,
+    pub today: String,
+}
+
+impl Ctx {
+    pub fn new(user: &str, now: &str) -> Self {
+        Ctx {
+            user: user.to_string(),
+            now: now.to_string(),
+            today: now.get(..10).unwrap_or("1970-01-01").to_string(),
+        }
+    }
+}
+
+/// A command plus the acting user and timestamp (`YYYY-MM-DDTHH:MM:SS`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Envelope {
+    pub user: String,
+    pub now: String,
+    pub cmd: Command,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Outcome {
+    pub message: String,
+    pub entity: Option<EntityKind>,
+    pub id: Option<Id>,
+}
+
+impl Outcome {
+    pub fn new(message: impl Into<String>, entity: Option<EntityKind>, id: Option<Id>) -> Self {
+        Outcome { message: message.into(), entity, id }
+    }
+}
+
+/// What the backend returns after a command: the result and the new state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecResult {
+    pub outcome: Outcome,
+    pub db: Database,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum Command {
+    // generic
+    Save { kind: EntityKind, record: Value },
+    Delete { kind: EntityKind, id: Id },
+    SetStage { kind: EntityKind, id: Id, stage: String },
+    Cancel { kind: EntityKind, id: Id },
+    // sales
+    ConfirmSalesOrder { id: Id },
+    DeliverSalesOrder { id: Id },
+    InvoiceSalesOrder { id: Id },
+    ConvertLead { id: Id },
+    QuoteOpportunity { id: Id },
+    // purchasing
+    OrderPurchase { id: Id },
+    ReceivePurchase { id: Id },
+    BillPurchase { id: Id },
+    // finance
+    PostInvoice { id: Id },
+    PostBill { id: Id },
+    PostJournal { id: Id },
+    RegisterPayment {
+        direction: PaymentDirection,
+        doc_id: Id,
+        amount: f64,
+        method: String,
+        date: String,
+        reference: String,
+    },
+    RunDepreciation { period: String },
+    /// Close the books up to a date (an earlier date reopens: administrators only).
+    CloseBooks { until: String },
+    ImportBank { csv: String },
+    AutoReconcile,
+    MatchBank { id: Id, payment_id: Id },
+    BookBank { id: Id, account_id: Id },
+    UnmatchBank { id: Id },
+    RemindInvoice { id: Id },
+    // sales additions
+    ReceiveReturn { id: Id },
+    CreditReturn { id: Id },
+    /// Pay a return's customer credit back from the bank (managers and administrators).
+    RefundReturn { id: Id },
+    BillContracts { date: String },
+    RenewContract { id: Id },
+    // purchasing additions
+    SubmitRequisition { id: Id },
+    DecideRequisition { id: Id, approve: bool },
+    OrderRequisition { id: Id },
+    // planning, quality & maintenance
+    RunMrp,
+    PlanMaintenance { days: u32 },
+    CompleteMaintenance { id: Id },
+    // projects
+    InvoiceProject { id: Id },
+    /// Approve hours, or return them to the employee (also approved ones that
+    /// are not invoiced yet).
+    DecideTime { id: Id, approve: bool },
+    /// Approve all hours waiting on a project: `hours` in total, as the user
+    /// saw them (if they changed since, it is refused).
+    ApproveProjectTime { id: Id, hours: f64 },
+    // recruiting
+    RejectCandidate { id: Id, reason: String },
+    SubmitOffer { id: Id },
+    DecideOffer { id: Id, approve: bool },
+    /// Take an approved or sent offer back to draft, to change it.
+    ReviseOffer { id: Id },
+    SendOffer { id: Id },
+    RespondOffer { id: Id, accept: bool },
+    EmailCandidate { id: Id, subject: String, body: String },
+    AnonymizeCandidate { id: Id },
+    PurgeCandidates { months: u32 },
+    // manufacturing
+    StartWorkOrder { id: Id },
+    CompleteWorkOrder { id: Id },
+    // people
+    DecideLeave { id: Id, approve: bool },
+    DecideExpense { id: Id, approve: bool },
+    RunPayroll { period: String },
+    PayPayroll { period: String },
+    HireCandidate { id: Id },
+    Apply {
+        job_id: Id,
+        first_name: String,
+        last_name: String,
+        email: String,
+        phone: String,
+        linkedin: String,
+        notes: String,
+        #[serde(default)]
+        cover_letter: String,
+        #[serde(default)]
+        answers: Vec<QuestionAnswer>,
+        #[serde(default)]
+        consent: bool,
+    },
+    // admin
+    SetPassword { user_id: Id, password: String },
+    UpdateSettings { settings: Settings },
+    ResetDemo,
+    ClearAll,
+    /// A backup (one from a newer version is refused).
+    Import {
+        #[serde(deserialize_with = "checked_backup")]
+        data: Box<Database>,
+    },
+}
+
+/// Read the backup in [`Command::Import`] through [`Database::from_value`], so
+/// a backup from a newer version is refused whoever sends it.
+fn checked_backup<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Box<Database>, D::Error> {
+    Database::from_value(Value::deserialize(d)?).map(Box::new).map_err(serde::de::Error::custom)
+}
+
+/// How to take back a command, from [`Database::execute_undoable`].
+pub struct Undo {
+    before: Before,
+    /// The newest audit entry before the command: newer ones are taken back.
+    audit_last: Id,
+    /// Old entries the command's own entry pushed out of the kept log.
+    audit_dropped: Vec<AuditEntry>,
+    replaced_log: Option<Vec<AuditEntry>>,
+}
+
+impl Undo {
+    /// The data before the command, without its audit log (for
+    /// [`crate::store::Snapshot::diff_since`]).
+    pub fn before(&self) -> &Before {
+        &self.before
+    }
+}
+
+impl Command {
+    /// The existing record this command works on, if it works on one record.
+    /// A shared server uses it to refuse acting on a record that someone else
+    /// changed after the user opened it.
+    pub fn target(&self) -> Option<(EntityKind, Id)> {
+        use Command as C;
+        use EntityKind as K;
+        let t = match self {
+            C::Save { kind, record } => (*kind, record.get("id").and_then(|v| v.as_u64()).filter(|id| *id != 0)?),
+            C::Delete { kind, id } | C::SetStage { kind, id, .. } | C::Cancel { kind, id } => (*kind, *id),
+            C::ConfirmSalesOrder { id } | C::DeliverSalesOrder { id } | C::InvoiceSalesOrder { id } => (K::SalesOrder, *id),
+            C::ConvertLead { id } => (K::Lead, *id),
+            C::QuoteOpportunity { id } => (K::Opportunity, *id),
+            C::OrderPurchase { id } | C::ReceivePurchase { id } | C::BillPurchase { id } => (K::PurchaseOrder, *id),
+            C::PostInvoice { id } | C::RemindInvoice { id } => (K::Invoice, *id),
+            C::PostBill { id } => (K::Bill, *id),
+            C::PostJournal { id } => (K::JournalEntry, *id),
+            C::RegisterPayment { direction: PaymentDirection::Incoming, doc_id, .. } => (K::Invoice, *doc_id),
+            C::RegisterPayment { direction: PaymentDirection::Outgoing, doc_id, .. } => (K::Bill, *doc_id),
+            C::MatchBank { id, .. } | C::BookBank { id, .. } | C::UnmatchBank { id } => (K::BankTransaction, *id),
+            C::ReceiveReturn { id } | C::CreditReturn { id } | C::RefundReturn { id } => (K::ReturnOrder, *id),
+            C::RenewContract { id } => (K::Contract, *id),
+            C::SubmitRequisition { id } | C::DecideRequisition { id, .. } | C::OrderRequisition { id } => (K::Requisition, *id),
+            C::CompleteMaintenance { id } => (K::MaintenanceOrder, *id),
+            C::InvoiceProject { id } | C::ApproveProjectTime { id, .. } => (K::Project, *id),
+            C::DecideTime { id, .. } => (K::TimeEntry, *id),
+            C::RejectCandidate { id, .. }
+            | C::EmailCandidate { id, .. }
+            | C::AnonymizeCandidate { id }
+            | C::HireCandidate { id } => (K::Candidate, *id),
+            C::SubmitOffer { id } | C::DecideOffer { id, .. } | C::ReviseOffer { id } | C::SendOffer { id } | C::RespondOffer { id, .. } => (K::Offer, *id),
+            C::StartWorkOrder { id } | C::CompleteWorkOrder { id } => (K::WorkOrder, *id),
+            C::DecideLeave { id, .. } => (K::LeaveRequest, *id),
+            C::DecideExpense { id, .. } => (K::ExpenseClaim, *id),
+            C::SetPassword { user_id, .. } => (K::User, *user_id),
+            C::RunDepreciation { .. }
+            | C::CloseBooks { .. }
+            | C::ImportBank { .. }
+            | C::AutoReconcile
+            | C::BillContracts { .. }
+            | C::RunMrp
+            | C::PlanMaintenance { .. }
+            | C::PurgeCandidates { .. }
+            | C::RunPayroll { .. }
+            | C::PayPayroll { .. }
+            | C::Apply { .. }
+            | C::UpdateSettings { .. }
+            | C::ResetDemo
+            | C::ClearAll
+            | C::Import { .. } => return None,
+        };
+        Some(t)
+    }
+
+    pub fn label(&self) -> String {
+        use Command as C;
+        match self {
+            C::Save { kind, record } => {
+                let new = record.get("id").and_then(|v| v.as_u64()).unwrap_or(0) == 0;
+                format!("{} {}", if new { "Create" } else { "Update" }, kind)
+            }
+            C::Delete { kind, .. } => format!("Delete {kind}"),
+            C::SetStage { kind, stage, .. } => format!("Move {kind} to {stage}"),
+            C::Cancel { kind, .. } => format!("Cancel {kind}"),
+            C::ConfirmSalesOrder { .. } => "Confirm sales order".into(),
+            C::DeliverSalesOrder { .. } => "Deliver sales order".into(),
+            C::InvoiceSalesOrder { .. } => "Invoice sales order".into(),
+            C::ConvertLead { .. } => "Convert lead".into(),
+            C::QuoteOpportunity { .. } => "Create quote".into(),
+            C::OrderPurchase { .. } => "Send purchase order".into(),
+            C::ReceivePurchase { .. } => "Receive goods".into(),
+            C::BillPurchase { .. } => "Bill purchase order".into(),
+            C::PostInvoice { .. } => "Post invoice".into(),
+            C::PostBill { .. } => "Post bill".into(),
+            C::PostJournal { .. } => "Post journal entry".into(),
+            C::RegisterPayment { .. } => "Register payment".into(),
+            C::RunDepreciation { .. } => "Run depreciation".into(),
+            C::CloseBooks { .. } => "Close books".into(),
+            C::ImportBank { .. } => "Import bank statement".into(),
+            C::AutoReconcile => "Reconcile bank automatically".into(),
+            C::MatchBank { .. } => "Match bank line".into(),
+            C::BookBank { .. } => "Book bank line".into(),
+            C::UnmatchBank { .. } => "Undo bank match".into(),
+            C::RemindInvoice { .. } => "Send payment reminder".into(),
+            C::ReceiveReturn { .. } => "Receive return".into(),
+            C::CreditReturn { .. } => "Credit return".into(),
+            C::RefundReturn { .. } => "Refund to customer".into(),
+            C::BillContracts { .. } => "Bill contracts".into(),
+            C::RenewContract { .. } => "Renew contract".into(),
+            C::SubmitRequisition { .. } => "Submit requisition".into(),
+            C::DecideRequisition { approve, .. } => (if *approve { "Approve requisition" } else { "Reject requisition" }).into(),
+            C::OrderRequisition { .. } => "Order requisition".into(),
+            C::RunMrp => "Run material planning".into(),
+            C::PlanMaintenance { .. } => "Plan maintenance".into(),
+            C::CompleteMaintenance { .. } => "Complete maintenance".into(),
+            C::InvoiceProject { .. } => "Invoice project time".into(),
+            C::DecideTime { approve, .. } => (if *approve { "Approve hours" } else { "Return hours" }).into(),
+            C::ApproveProjectTime { .. } => "Approve project hours".into(),
+            C::RejectCandidate { .. } => "Disqualify candidate".into(),
+            C::SubmitOffer { .. } => "Submit offer".into(),
+            C::DecideOffer { approve, .. } => (if *approve { "Approve offer" } else { "Return offer" }).into(),
+            C::ReviseOffer { .. } => "Change offer".into(),
+            C::SendOffer { .. } => "Send offer".into(),
+            C::RespondOffer { accept, .. } => (if *accept { "Offer accepted" } else { "Offer declined" }).into(),
+            C::EmailCandidate { .. } => "E-mail candidate".into(),
+            C::AnonymizeCandidate { .. } => "Anonymize candidate".into(),
+            C::PurgeCandidates { .. } => "Anonymize old candidates".into(),
+            C::StartWorkOrder { .. } => "Start work order".into(),
+            C::CompleteWorkOrder { .. } => "Complete work order".into(),
+            C::DecideLeave { approve, .. } => (if *approve { "Approve leave" } else { "Reject leave" }).into(),
+            C::DecideExpense { approve, .. } => (if *approve { "Approve expense" } else { "Reject expense" }).into(),
+            C::RunPayroll { .. } => "Run payroll".into(),
+            C::PayPayroll { .. } => "Pay salaries".into(),
+            C::HireCandidate { .. } => "Hire candidate".into(),
+            C::Apply { .. } => "Job application".into(),
+            C::SetPassword { .. } => "Set password".into(),
+            C::UpdateSettings { .. } => "Update settings".into(),
+            C::ResetDemo => "Reset demo data".into(),
+            C::ClearAll => "Clear all data".into(),
+            C::Import { .. } => "Import backup".into(),
+        }
+    }
+
+    /// The request this command decides about, and whether it approves it.
+    fn decision(&self) -> Option<(EntityKind, Id, bool)> {
+        match self {
+            Command::DecideLeave { id, approve } => Some((EntityKind::LeaveRequest, *id, *approve)),
+            Command::DecideExpense { id, approve } => Some((EntityKind::ExpenseClaim, *id, *approve)),
+            Command::DecideRequisition { id, approve } => Some((EntityKind::Requisition, *id, *approve)),
+            Command::DecideOffer { id, approve } => Some((EntityKind::Offer, *id, *approve)),
+            Command::DecideTime { id, approve } => Some((EntityKind::TimeEntry, *id, *approve)),
+            _ => None,
+        }
+    }
+
+    /// The module whose permission is needed. `None` = handled specially.
+    pub fn module(&self) -> Option<Module> {
+        use Command as C;
+        Some(match self {
+            C::Save { kind, .. } | C::Delete { kind, .. } | C::SetStage { kind, .. } | C::Cancel { kind, .. } => {
+                kind.module()
+            }
+            C::ConfirmSalesOrder { .. }
+            | C::DeliverSalesOrder { .. }
+            | C::InvoiceSalesOrder { .. }
+            | C::ConvertLead { .. }
+            | C::QuoteOpportunity { .. } => Module::Sales,
+            C::OrderPurchase { .. } | C::ReceivePurchase { .. } | C::BillPurchase { .. } => Module::Purchasing,
+            C::PostInvoice { .. } | C::PostBill { .. } | C::PostJournal { .. } | C::RegisterPayment { .. } => {
+                Module::Finance
+            }
+            C::RunDepreciation { .. } => Module::Assets,
+            C::CloseBooks { .. } => Module::Finance,
+            C::ImportBank { .. }
+            | C::AutoReconcile
+            | C::MatchBank { .. }
+            | C::BookBank { .. }
+            | C::UnmatchBank { .. }
+            | C::RemindInvoice { .. } => Module::Finance,
+            C::ReceiveReturn { .. } | C::CreditReturn { .. } | C::RefundReturn { .. } | C::BillContracts { .. } | C::RenewContract { .. } => {
+                Module::Sales
+            }
+            C::SubmitRequisition { .. } => Module::Dashboard,
+            C::DecideRequisition { .. } | C::OrderRequisition { .. } => Module::Purchasing,
+            C::RunMrp | C::PlanMaintenance { .. } | C::CompleteMaintenance { .. } => Module::Manufacturing,
+            C::InvoiceProject { .. } | C::DecideTime { .. } | C::ApproveProjectTime { .. } => Module::Projects,
+            C::StartWorkOrder { .. } | C::CompleteWorkOrder { .. } => Module::Manufacturing,
+            C::DecideLeave { .. } | C::DecideExpense { .. } => Module::Hr,
+            C::RunPayroll { .. } | C::PayPayroll { .. } => Module::Payroll,
+            C::HireCandidate { .. }
+            | C::RejectCandidate { .. }
+            | C::SubmitOffer { .. }
+            | C::DecideOffer { .. }
+            | C::ReviseOffer { .. }
+            | C::SendOffer { .. }
+            | C::RespondOffer { .. }
+            | C::EmailCandidate { .. }
+            | C::AnonymizeCandidate { .. }
+            | C::PurgeCandidates { .. } => Module::Recruiting,
+            C::UpdateSettings { .. } | C::ResetDemo | C::ClearAll | C::Import { .. } => Module::Admin,
+            C::SetPassword { .. } | C::Apply { .. } => return None,
+        })
+    }
+}
+
+/// Suggested hourly rate of a new project.
+const NEW_PROJECT_RATE: f64 = 95.0;
+
+/// Does a field of `r` (its lines included) refer to the record?
+fn refers_to<T: Record>(r: &T, kind: EntityKind, id: Id) -> bool {
+    let mut found = false;
+    let v = serde_json::to_value(r).unwrap_or(Value::Null);
+    crate::validation::references(&v, &mut |_, k, i| found |= k == kind && i == id);
+    found
+}
+
+/// What to do with a record that is in use, for the error message.
+fn instead_of_deleting(kind: EntityKind) -> &'static str {
+    match kind {
+        EntityKind::Employee => ". Set the status to Terminated instead",
+        EntityKind::User | EntityKind::Product => ". Untick Active instead",
+        EntityKind::Candidate => ". Use Disqualify or Anonymize instead",
+        EntityKind::Invoice | EntityKind::Bill | EntityKind::PurchaseOrder => ". Cancel it instead",
+        _ => "",
+    }
+}
+
+impl Database {
+    // ───────────────────────── generic access ─────────────────────────
+
+    pub fn get<T: Record>(&self, id: Id) -> Option<&T> {
+        position(T::coll(self), id).map(|i| &T::coll(self)[i])
+    }
+
+    pub fn get_mut<T: Record>(&mut self, id: Id) -> Option<&mut T> {
+        position(T::coll(self), id).map(|i| T::coll_mut(self).at_mut(i))
+    }
+
+    /// Put every list in id order and note the highest id in use, so that new
+    /// records get an id of their own. Refuses records that share an id (only
+    /// one of them could be stored) or have none.
+    pub(crate) fn settle_ids(&mut self) -> Result<(), String> {
+        for kind in kinds() {
+            with_type!(kind, T => {
+                if !T::coll(self).windows(2).all(|w| w[0].id() < w[1].id()) {
+                    T::coll_mut(self).sort_by_key(|r| r.id());
+                }
+                let list = T::coll(self);
+                let name = crate::schema::meta(kind).singular.to_lowercase();
+                if let Some(w) = list.windows(2).find(|w| w[0].id() == w[1].id()) {
+                    return Err(format!("The data file is damaged: more than one {name} has the number {}", w[0].id()));
+                }
+                if list.first().is_some_and(|r| r.id() == 0) {
+                    return Err(format!("The data file is damaged: a {name} has no number"));
+                }
+                if let Some(max) = list.last().map(|r| r.id()) {
+                    let last = self.next_ids.entry(format!("{kind:?}")).or_insert(0);
+                    *last = (*last).max(max);
+                }
+            });
+        }
+        if !self.audit_log.windows(2).all(|w| w[0].id < w[1].id) {
+            return Err("The data file is damaged: the audit log is not in order".into());
+        }
+        Ok(())
+    }
+
+    /// Append a record without validation (used by workflows).
+    pub fn add<T: Record>(&mut self, mut rec: T) -> Id {
+        let key = format!("{:?}", T::KIND);
+        // The last id given out is never below an id in use (see `settle_ids`),
+        // so the list is only searched before the first one is given out.
+        let used = match self.next_ids.contains_key(&key) {
+            true => T::coll(self).last().map(|r| r.id()),
+            false => T::coll(self).iter().map(|r| r.id()).max(),
+        };
+        let last = self.next_ids.entry(key).or_insert(0);
+        *last = (*last).max(used.unwrap_or(0)) + 1;
+        let id = *last;
+        rec.set_id(id);
+        rec.assign_number(id);
+        T::coll_mut(self).push(rec);
+        id
+    }
+
+    /// Validate and append a new record.
+    pub fn insert<T: Record>(&mut self, mut rec: T) -> Result<Id, String> {
+        rec.set_id(0);
+        rec.guard(None);
+        rec.check(self)?;
+        Ok(self.add(rec))
+    }
+
+    /// Create or update a record from JSON (generic forms).
+    pub fn save<T: Record>(&mut self, value: Value) -> Result<Id, String> {
+        let mut rec: T = serde_json::from_value(value).map_err(|e| format!("Invalid data: {e}"))?;
+        let id = rec.id();
+        if id == 0 {
+            rec.guard(None);
+            rec.check(self)?;
+            return Ok(self.add(rec));
+        }
+        let old = self
+            .get::<T>(id)
+            .cloned()
+            .ok_or_else(|| format!("{} #{id} no longer exists", T::KIND))?;
+        if old.locked() {
+            return Err("This record has been processed and is locked. Cancel or reverse it instead.".into());
+        }
+        rec.guard(Some(&old));
+        rec.check(self)?;
+        if let Some(slot) = self.get_mut::<T>(id) {
+            *slot = rec;
+        }
+        Ok(id)
+    }
+
+    /// Delete a record, with its activities and comments. An error can leave
+    /// it half done: the command is then taken back as a whole.
+    pub(crate) fn delete<T: Record>(&mut self, id: Id) -> Result<String, String> {
+        let rec = self.get::<T>(id).ok_or("Record not found")?;
+        if rec.locked() {
+            return Err("Processed records cannot be deleted. Cancel or reverse them instead.".into());
+        }
+        let title = rec.title();
+        let refused = |reason: String| Err(format!("'{title}' cannot be deleted because {reason}"));
+        if let Some(reason) = self.kept_because(T::KIND, id) {
+            return refused(reason);
+        }
+        T::coll_mut(self).retain(|r| r.id() != id);
+        self.drop_activities(T::KIND, id);
+        self.on_delete_ops(T::KIND, id);
+        // Whatever still points to the record now would point to nothing.
+        if let Some(users) = self.used_by(T::KIND, id) {
+            return refused(format!("it is used by {users}{}", instead_of_deleting(T::KIND)));
+        }
+        Ok(title)
+    }
+
+    /// Why a record must stay although no other record refers to it.
+    fn kept_because(&self, kind: EntityKind, id: Id) -> Option<String> {
+        match kind {
+            EntityKind::Account => {
+                let code = &self.get::<Account>(id)?.code;
+                crate::seed::ENGINE_ACCOUNTS.contains(&code.as_str()).then(|| "JERP posts to it automatically".into())
+            }
+            EntityKind::Candidate => self.get::<Candidate>(id)?.employee_id.map(|_| "the candidate has been hired".into()),
+            _ => None,
+        }
+    }
+
+    /// The records that refer to a record, as text: "2 invoices (INV-0001,
+    /// INV-0002) and 1 contract (…)".
+    fn used_by(&self, kind: EntityKind, id: Id) -> Option<String> {
+        /// Titles listed per kind of record.
+        const NAMED: usize = 3;
+        let mut parts: Vec<String> = Vec::new();
+        for k in kinds() {
+            with_type!(k, T => {
+                let users: Vec<&T> = T::coll(self).iter().filter(|r| refers_to(*r, kind, id)).collect();
+                if !users.is_empty() {
+                    let m = crate::schema::meta(k);
+                    let mut names = users.iter().take(NAMED).map(|r| r.title()).collect::<Vec<_>>().join(", ");
+                    if users.len() > NAMED {
+                        names.push_str(", …");
+                    }
+                    let what = if users.len() == 1 { m.singular } else { m.plural };
+                    parts.push(format!("{} {} ({names})", users.len(), what.to_lowercase()));
+                }
+            });
+        }
+        let last = parts.pop()?;
+        Some(if parts.is_empty() { last } else { format!("{} and {last}", parts.join(", ")) })
+    }
+
+    /// All records of a kind as JSON objects (for generic tables).
+    pub fn list_values(&self, kind: EntityKind) -> Vec<Value> {
+        with_type!(kind, T => T::coll(self).iter().filter_map(|r| serde_json::to_value(r).ok()).collect())
+    }
+
+    pub fn get_value(&self, kind: EntityKind, id: Id) -> Option<Value> {
+        with_type!(kind, T => self.get::<T>(id).and_then(|r| serde_json::to_value(r).ok()))
+    }
+
+    pub fn title_of(&self, kind: EntityKind, id: Id) -> String {
+        with_type!(kind, T => self.get::<T>(id).map(|r| r.title()).unwrap_or_default())
+    }
+
+    pub fn is_locked(&self, kind: EntityKind, id: Id) -> bool {
+        with_type!(kind, T => self.get::<T>(id).map(|r| r.locked()).unwrap_or(false))
+    }
+
+    /// Fields of a record (`None`: a new one) that `user` cannot change right
+    /// now, so that forms can show them as read-only. The checks are in
+    /// `records.rs` and [`authorize_own`](Self::authorize_own).
+    pub fn fixed_fields(&self, user: &User, kind: EntityKind, id: Option<Id>) -> Vec<&'static str> {
+        match (kind, id) {
+            (EntityKind::Product, Some(id)) if self.on_hand(id, None) != 0.0 => vec!["cost_price"],
+            (EntityKind::Account, Some(id)) if self.kept_because(kind, id).is_some() => vec!["code", "kind"],
+            (EntityKind::Project, _) => self.fixed_project_fields(user, id),
+            _ => Vec::new(),
+        }
+    }
+
+    /// `(id, title)` pairs for dropdowns, sorted by title.
+    pub fn options(&self, kind: EntityKind) -> Vec<(Id, String)> {
+        let mut v: Vec<(Id, String)> =
+            with_type!(kind, T => T::coll(self).iter().map(|r| (r.id(), r.title())).collect());
+        v.sort_by_key(|a| a.1.to_lowercase());
+        v
+    }
+
+    /// A blank record with sensible defaults, ready for a "New" form.
+    pub fn new_record(&self, kind: EntityKind, today: &str) -> Value {
+        use EntityKind as E;
+        let mut v = with_type!(kind, T => serde_json::to_value(T::default()).unwrap_or(Value::Null));
+        let tax = self.settings.default_tax_rate;
+        let terms = self.settings.payment_terms_days as i64;
+        let wh = self.warehouses.first().map(|w| w.id);
+        let line = json!({"product_id": null, "description": "", "quantity": 1.0, "unit_price": 0.0, "discount_pct": 0.0, "tax_rate": tax});
+        match kind {
+            E::SalesOrder => {
+                v["date"] = today.into();
+                v["delivery_date"] = add_days(today, 7).into();
+                v["warehouse_id"] = json!(wh);
+                v["lines"] = json!([line]);
+            }
+            E::PurchaseOrder => {
+                v["date"] = today.into();
+                v["expected_date"] = add_days(today, 14).into();
+                v["warehouse_id"] = json!(wh);
+                v["lines"] = json!([line]);
+            }
+            E::Invoice | E::Bill => {
+                v["date"] = today.into();
+                v["due_date"] = add_days(today, terms).into();
+                v["lines"] = json!([line]);
+            }
+            E::JournalEntry => {
+                v["date"] = today.into();
+                let l = json!({"account_id": null, "description": "", "debit": 0.0, "credit": 0.0, "cost_center_id": null});
+                v["lines"] = json!([l.clone(), l]);
+            }
+            E::Product => {
+                v["active"] = true.into();
+                v["unit"] = "pcs".into();
+                v["tax_rate"] = tax.into();
+            }
+            E::Customer | E::Vendor => v["payment_terms_days"] = terms.into(),
+            E::Article => v["category"] = "General".into(),
+            E::Employee => {
+                v["hire_date"] = today.into();
+                v["annual_leave_days"] = 25.0.into();
+            }
+            E::Candidate => v["applied_on"] = today.into(),
+            E::Interview => {
+                v["date"] = add_days(today, 1).into();
+                v["time"] = "10:00".into();
+            }
+            E::LeaveRequest => {
+                v["start_date"] = add_days(today, 7).into();
+                v["end_date"] = add_days(today, 7).into();
+            }
+            E::ExpenseClaim => v["date"] = today.into(),
+            E::Asset => {
+                v["purchase_date"] = today.into();
+                v["useful_life_months"] = 36.into();
+            }
+            E::Project => {
+                v["start_date"] = today.into();
+                v["hourly_rate"] = NEW_PROJECT_RATE.into();
+            }
+            E::Task => v["due_date"] = add_days(today, 7).into(),
+            E::TimeEntry => {
+                v["date"] = today.into();
+                v["hours"] = 8.0.into();
+                v["billable"] = true.into();
+            }
+            E::StockMove => {
+                v["date"] = today.into();
+                v["warehouse_id"] = json!(wh);
+            }
+            E::WorkOrder => {
+                v["planned_date"] = today.into();
+                v["quantity"] = 1.0.into();
+                v["warehouse_id"] = json!(wh);
+            }
+            E::Bom => {
+                v["quantity"] = 1.0.into();
+                v["components"] = json!([{"product_id": null, "quantity": 1.0}]);
+            }
+            E::User => v["active"] = true.into(),
+            E::Opportunity => {
+                v["close_date"] = add_days(today, 30).into();
+                v["probability"] = 10.0.into();
+            }
+            E::Activity => v["date"] = today.into(),
+            E::Case => v["opened_on"] = today.into(),
+            E::Campaign => {
+                v["start_date"] = today.into();
+                v["end_date"] = add_days(today, 30).into();
+            }
+            E::BankTransaction => v["date"] = today.into(),
+            E::Budget => v["year"] = today.get(..4).unwrap_or("2026").into(),
+            E::PriceList => {
+                v["active"] = true.into();
+                v["valid_from"] = today.into();
+                v["lines"] = json!([{"product_id": null, "unit_price": 0.0, "discount_pct": 0.0, "min_qty": 1.0}]);
+            }
+            E::ReturnOrder => {
+                v["date"] = today.into();
+                v["warehouse_id"] = json!(wh);
+                v["restock"] = true.into();
+                v["lines"] = json!([line]);
+            }
+            E::Contract => {
+                v["start_date"] = today.into();
+                v["term_months"] = 12.into();
+                v["auto_renew"] = true.into();
+                v["tax_rate"] = tax.into();
+            }
+            E::Quota => {
+                v["year"] = today.get(..4).unwrap_or("2026").into();
+                let month: u32 = today.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(1);
+                v["quarter"] = ((month - 1) / 3 + 1).into();
+            }
+            E::Requisition => {
+                v["date"] = today.into();
+                v["needed_by"] = add_days(today, 14).into();
+                v["lines"] = json!([line]);
+            }
+            E::Inspection => {
+                v["date"] = today.into();
+                v["sample_size"] = 10.0.into();
+            }
+            E::Equipment => {
+                v["interval_days"] = 90.into();
+                v["last_service"] = today.into();
+            }
+            E::MaintenanceOrder => v["planned_date"] = add_days(today, 1).into(),
+            E::Review => {
+                v["period"] = today.get(..4).unwrap_or("2026").into();
+                v["due_date"] = add_days(today, 30).into();
+            }
+            E::Offer => {
+                v["start_date"] = add_days(today, 30).into();
+                v["expires_on"] = add_days(today, 10).into();
+                v["terms"] = "This offer is subject to the signature of an employment contract. \
+Probation period: 6 months. Vacation: 30 days per year."
+                    .into();
+            }
+            E::Job => {
+                v["created"] = today.into();
+                v["openings"] = 1.into();
+                v["scorecard"] = "Skills and experience\nCommunication\nTeamwork\nMotivation".into();
+            }
+            _ => {}
+        }
+        v
+    }
+
+    // ───────────────────────── lookups ─────────────────────────
+
+    /// The account with `code` from the standard chart, added first if this
+    /// company's chart (from an imported file) lacks it.
+    pub(crate) fn standard_acct(&mut self, code: &str) -> Result<Id, String> {
+        if let Ok(id) = self.acct(code) {
+            return Ok(id);
+        }
+        let a = crate::seed::default_accounts().into_iter().find(|a| a.code == code).ok_or_else(|| format!("Unknown account {code}"))?;
+        Ok(self.add(a))
+    }
+
+    pub fn acct(&self, code: &str) -> Result<Id, String> {
+        self.accounts
+            .iter()
+            .find(|a| a.code == code)
+            .map(|a| a.id)
+            .ok_or_else(|| format!("Account {code} is missing from the chart of accounts"))
+    }
+
+    pub fn user_by_name(&self, username: &str) -> Option<&User> {
+        let u = username.trim().to_lowercase();
+        self.users.iter().find(|x| x.username == u)
+    }
+
+    /// Stock on hand of a product, in one warehouse or all of them.
+    pub fn on_hand(&self, product_id: Id, warehouse: Option<Id>) -> f64 {
+        let q: f64 = self
+            .stock_moves
+            .iter()
+            .filter(|m| m.product_id == Some(product_id) && (warehouse.is_none() || m.warehouse_id == warehouse))
+            .map(|m| m.quantity)
+            .sum_exact();
+        (q * 10_000.0).round() / 10_000.0
+    }
+
+    /// Approved vacation days of an employee in a year (`YYYY`). Leave over
+    /// New Year counts in both years (see [`LeaveRequest::days_by_year`]).
+    pub fn leave_taken(&self, employee_id: Id, year: &str) -> f64 {
+        self.leave_requests
+            .iter()
+            .filter(|l| l.employee_id == Some(employee_id) && l.status == Approval::Approved && l.kind == LeaveKind::Vacation)
+            .flat_map(|l| l.days_by_year())
+            .filter(|(y, _)| y == year)
+            .map(|(_, d)| d)
+            .sum_exact()
+    }
+
+    // ───────────────────────── command processing ─────────────────────────
+
+    /// Authorise, apply atomically and audit a command.
+    pub fn execute(&mut self, env: Envelope) -> Result<Outcome, String> {
+        self.execute_undoable(env).map(|(out, _)| out)
+    }
+
+    /// Like [`execute`](Self::execute), and also return how to take the
+    /// command back (when it could not be saved): see [`undo`](Self::undo).
+    pub fn execute_undoable(&mut self, env: Envelope) -> Result<(Outcome, Undo), String> {
+        let ctx = Ctx::new(&env.user, &env.now);
+        self.authorize(&ctx, &env.cmd)?;
+        let own = self.approves_own(&ctx, &env.cmd);
+        let label = env.cmd.label();
+        let audit_last = self.audit_log.last().map_or(0, |a| a.id);
+        // Replacing the whole data set (an admin action, audited and done after
+        // a checkpoint on the server) validates the new data as a whole: posted
+        // documents may go, as long as what is left is consistent.
+        if matches!(env.cmd, Command::Import { .. } | Command::ClearAll | Command::ResetDemo) {
+            // A backup import replaces the audit log too.
+            let replaced_log = matches!(env.cmd, Command::Import { .. }).then(|| self.audit_log.clone());
+            // The copy shares the records (see [`Table`]); the audit log is
+            // only appended to, so it is kept out.
+            let log = std::mem::take(&mut self.audit_log);
+            let backup = self.clone();
+            self.audit_log = log;
+            let result = self.apply(&ctx, env.cmd).and_then(|out| self.validate_changes(&Database::default()).map(|_| out));
+            return match result {
+                Ok(out) => {
+                    let audit_dropped = self.audit(&ctx, label, &out);
+                    Ok((out, Undo { before: Before(Was::All(Box::new(backup))), audit_last, audit_dropped, replaced_log }))
+                }
+                Err(e) => {
+                    // An import that was refused leaves the company's own log.
+                    let log = std::mem::take(&mut self.audit_log);
+                    *self = backup;
+                    self.audit_log = replaced_log.unwrap_or(log);
+                    Err(e)
+                }
+            };
+        }
+        // Every other command changes the data in place: the tables keep a
+        // journal of what it changed, to validate, store and take back just
+        // that.
+        let journal = Journal::begin(self);
+        let result = self.apply(&ctx, env.cmd);
+        let journal = journal.finish(self);
+        // Every write passes central validation, or the command is taken back.
+        match result.and_then(|out| self.validate_since(&journal).map(|_| out)) {
+            Ok(mut out) => {
+                if own {
+                    out.message += " (own request)";
+                }
+                let audit_dropped = self.audit(&ctx, label, &out);
+                Ok((out, Undo { before: Before(Was::Changed(Box::new(journal))), audit_last, audit_dropped, replaced_log: None }))
+            }
+            Err(e) => {
+                journal.restore(self);
+                Err(e)
+            }
+        }
+    }
+
+    /// Take back the command that returned `undo` (nothing may have run since).
+    pub fn undo(&mut self, undo: Undo) {
+        let mut log = std::mem::take(&mut self.audit_log);
+        match undo.before.0 {
+            Was::All(before) => *self = *before,
+            Was::Changed(journal) => (*journal).restore(self),
+        }
+        match undo.replaced_log {
+            Some(old) => log = old,
+            None => {
+                // By id, not by length: at the cap the log is as long before as after.
+                log.retain(|a| a.id <= undo.audit_last);
+                if !undo.audit_dropped.is_empty() {
+                    log.splice(0..0, undo.audit_dropped);
+                }
+            }
+        }
+        self.audit_log = log;
+    }
+
+    fn authorize(&self, ctx: &Ctx, cmd: &Command) -> Result<(), String> {
+        if matches!(cmd, Command::Apply { .. }) {
+            return Ok(()); // public careers page
+        }
+        let user = self
+            .user_by_name(&ctx.user)
+            .filter(|u| u.active)
+            .ok_or("Please sign in again")?;
+        match cmd {
+            Command::SetPassword { user_id, .. } => {
+                if user.role == Role::Admin || user.id == *user_id {
+                    Ok(())
+                } else {
+                    Err("Only administrators can change other users' passwords".into())
+                }
+            }
+            _ if cmd.decision().is_some() => self.check_decision(user, cmd).map(|_| ()),
+            Command::ApproveProjectTime { id, .. } if !self.leads_project(user, *id) => {
+                Err("Only the project's manager, managers and administrators can approve these hours".into())
+            }
+            Command::InvoiceProject { id } if user.role.can(Module::Projects) && !self.may_invoice_project(user, *id) => {
+                Err("Only finance and the manager of this project can create its invoices".into())
+            }
+            // Employees use the HR module for their own time off and expenses,
+            // but only managers and HR maintain people records.
+            Command::Save { kind: EntityKind::Employee | EntityKind::Department | EntityKind::Review, .. }
+            | Command::Delete { kind: EntityKind::Employee | EntityKind::Department | EntityKind::Review, .. }
+                if !user.role.manages_people() =>
+            {
+                Err("Only managers and HR can change employee records".into())
+            }
+            Command::Delete { kind: EntityKind::Comment, id }
+                if user.role != Role::Admin
+                    && self.get::<Comment>(*id).map(|c| c.author != user.username).unwrap_or(false) =>
+            {
+                Err("You can only delete your own comments".into())
+            }
+            _ => match cmd.module() {
+                Some(m) if !user.role.can(m) => Err(format!(
+                    "Your role ({}) has no access to {}",
+                    user.role,
+                    crate::schema::module_label(m)
+                )),
+                _ => self.authorize_own(user, cmd),
+            },
+        }
+    }
+
+    /// Who may decide about a request; true when it is the user's own.
+    fn check_decision(&self, user: &User, cmd: &Command) -> Result<bool, String> {
+        match (cmd.decision(), cmd.module()) {
+            (Some(_), Some(m)) if !user.role.can(m) => {
+                Err(format!("Your role ({}) has no access to {}", user.role, crate::schema::module_label(m)))
+            }
+            (Some((kind, id, approve)), _) => self.check_approval(user, kind, id, approve),
+            (None, _) => Ok(false),
+        }
+    }
+
+    /// Does this command approve a request of the user who sends it? (Allowed
+    /// by the company settings: the audit log points it out.)
+    fn approves_own(&self, ctx: &Ctx, cmd: &Command) -> bool {
+        self.user_by_name(&ctx.user).is_some_and(|u| self.check_decision(u, cmd).unwrap_or(false))
+    }
+
+    /// Records that belong to one person: everybody may keep their own, only
+    /// some roles those of others.
+    fn authorize_own(&self, user: &User, cmd: &Command) -> Result<(), String> {
+        use EntityKind as E;
+        // The record as stored and as sent (one that cannot be read is refused
+        // when it is saved).
+        fn versions<T: Record>(db: &Database, cmd: &Command) -> Vec<T> {
+            let (id, sent) = match cmd {
+                Command::Save { record, .. } => (record.get("id").and_then(Value::as_u64), T::deserialize(record).ok()),
+                Command::Delete { id, .. } | Command::Cancel { id, .. } | Command::SubmitRequisition { id } => (Some(*id), None),
+                _ => (None, None),
+            };
+            id.and_then(|id| db.get::<T>(id)).cloned().into_iter().chain(sent).collect()
+        }
+        let me = |employee: Option<Id>| employee.is_some() && employee == user.employee_id;
+        match cmd {
+            Command::Save { kind: E::LeaveRequest, .. } | Command::Delete { kind: E::LeaveRequest, .. }
+                if !user.role.manages_people() && !versions::<LeaveRequest>(self, cmd).iter().all(|l| me(l.employee_id)) =>
+            {
+                Err("You can only enter and change your own time off".into())
+            }
+            Command::Save { kind: E::ExpenseClaim, .. } | Command::Delete { kind: E::ExpenseClaim, .. }
+                if !user.role.manages_people() && !versions::<ExpenseClaim>(self, cmd).iter().all(|c| me(c.employee_id)) =>
+            {
+                Err("You can only enter and change your own expense claims".into())
+            }
+            Command::PayPayroll { period } => self.check_pays_salaries(user, period),
+            // Who may refund at all is checked with the refund.
+            Command::RefundReturn { id } if matches!(user.role, Role::Admin | Role::Manager) && !self.may_refund(user, *id) => {
+                Err("You issued this credit note, so someone else has to refund it. An administrator can change this in Company settings".into())
+            }
+            Command::Save { kind: E::TimeEntry, .. } | Command::Delete { kind: E::TimeEntry, .. }
+                if !user.role.names_project_managers() && !versions::<TimeEntry>(self, cmd).iter().all(|t| me(t.employee_id)) =>
+            {
+                Err("You can only enter and change your own hours".into())
+            }
+            // Approvers too: they could approve a request in another name.
+            Command::Save { kind: E::Requisition, record }
+                if record.get("id").and_then(Value::as_u64).unwrap_or(0) == 0
+                    && versions::<Requisition>(self, cmd).iter().any(|r| r.requested_by.is_some_and(|u| u != user.id)) =>
+            {
+                Err("You can only enter purchase requests in your own name".into())
+            }
+            Command::Save { kind: E::Requisition, .. }
+            | Command::Delete { kind: E::Requisition, .. }
+            | Command::Cancel { kind: E::Requisition, .. }
+            | Command::SubmitRequisition { .. }
+                if !user.role.can_approve(E::Requisition) =>
+            {
+                // A new request without a name gets the user's.
+                let is_new = matches!(cmd, Command::Save { record, .. } if record.get("id").and_then(Value::as_u64).unwrap_or(0) == 0);
+                let mine = |r: &Requisition| r.requested_by == Some(user.id) || (is_new && r.requested_by.is_none());
+                match versions::<Requisition>(self, cmd).iter().all(mine) {
+                    true => Ok(()),
+                    false => Err("You can only enter and change your own purchase requests".into()),
+                }
+            }
+            Command::Save { kind: E::Project, record } => {
+                let id = record.get("id").and_then(Value::as_u64).filter(|id| *id != 0);
+                let Ok(sent) = Project::deserialize(record) else { return Ok(()) };
+                let old = match id {
+                    Some(id) => self.get::<Project>(id).cloned().unwrap_or_default(),
+                    // The form suggests a rate.
+                    None => Project { hourly_rate: if sent.hourly_rate == NEW_PROJECT_RATE { NEW_PROJECT_RATE } else { 0.0 }, ..Default::default() },
+                };
+                for field in self.fixed_project_fields(user, id) {
+                    let (same, what, who) = match field {
+                        "manager_id" => (sent.manager_id == old.manager_id, "project manager", "Only managers and administrators"),
+                        "budget" => (sent.budget == old.budget, "budget", "Only managers and finance"),
+                        "customer_id" => (sent.customer_id == old.customer_id, "customer", "Only the project's manager and finance"),
+                        _ => (sent.hourly_rate == old.hourly_rate, "hourly rate", "Only the project's manager and finance"),
+                    };
+                    if !same {
+                        return Err(format!("{who} can change the {what} of a project"));
+                    }
+                }
+                Ok(())
+            }
+            Command::Save { kind: E::Comment, .. } => {
+                let versions = versions::<Comment>(self, cmd);
+                let Some(c) = versions.first() else { return Ok(()) };
+                // With an id, the first version is the stored one.
+                if c.id != 0 && c.author != user.username && user.role != Role::Admin {
+                    return Err("You can only edit your own comments".into());
+                }
+                if !user.role.sees(c.record_kind) {
+                    return Err(format!("Your role ({}) cannot see the record you comment on", user.role));
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Log a command; returns the oldest entries that no longer fit.
+    fn audit(&mut self, ctx: &Ctx, action: String, out: &Outcome) -> Vec<AuditEntry> {
+        let id = self.audit_log.last().map(|a| a.id).unwrap_or(0) + 1;
+        self.audit_log.push(AuditEntry {
+            id,
+            at: ctx.now.clone(),
+            user: ctx.user.clone(),
+            action,
+            entity: out.entity.map(|k| k.to_string()).unwrap_or_default(),
+            entity_id: out.id,
+            details: out.message.clone(),
+        });
+        let len = self.audit_log.len();
+        if len > AUDIT_KEPT {
+            return self.audit_log.drain(..len - AUDIT_KEPT).collect();
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn apply(&mut self, ctx: &Ctx, cmd: Command) -> Result<Outcome, String> {
+        use Command as C;
+        match cmd {
+            C::Save { kind, mut record } => {
+                let is_new = record.get("id").and_then(|v| v.as_u64()).unwrap_or(0) == 0;
+                // Business dates are stored as plain YYYY-MM-DD (a time of day is dropped).
+                normalize_dates(&mut record);
+                let id = with_type!(kind, T => self.save::<T>(record))?;
+                if is_new && kind == EntityKind::StockMove {
+                    self.post_adjustment(id)?;
+                }
+                self.after_save(ctx, kind, id);
+                self.after_save_ops(ctx, kind, id, is_new);
+                self.after_save_hiring(ctx, kind, id, is_new);
+                if is_new && kind == EntityKind::User {
+                    return Ok(Outcome::new(
+                        "User created. Choose Set password, so that they can sign in",
+                        Some(kind),
+                        Some(id),
+                    ));
+                }
+                let verb = if is_new { "created" } else { "saved" };
+                Ok(Outcome::new(
+                    format!("{} {verb}", crate::schema::meta(kind).singular),
+                    Some(kind),
+                    Some(id),
+                ))
+            }
+            C::Delete { kind, id } => {
+                let title = with_type!(kind, T => self.delete::<T>(id))?;
+                // The audit log is kept for good, so it never names a candidate
+                // (they can be anonymized) or repeats a comment.
+                let what = match kind {
+                    EntityKind::Candidate => format!("candidate #{id}"),
+                    EntityKind::Comment => format!("comment #{id}"),
+                    _ => title,
+                };
+                Ok(Outcome::new(format!("Deleted {what}"), Some(kind), Some(id)))
+            }
+            C::SetStage { kind, id, stage } => self.set_stage(ctx, kind, id, &stage),
+            C::Cancel { kind, id } => self.cancel(ctx, kind, id),
+            C::ConfirmSalesOrder { id } => self.confirm_so(ctx, id),
+            C::DeliverSalesOrder { id } => self.deliver_so(ctx, id),
+            C::InvoiceSalesOrder { id } => self.invoice_so(ctx, id),
+            C::ConvertLead { id } => self.convert_lead(ctx, id),
+            C::QuoteOpportunity { id } => self.quote_opportunity(ctx, id),
+            C::OrderPurchase { id } => self.order_po(id),
+            C::ReceivePurchase { id } => self.receive_po(ctx, id),
+            C::BillPurchase { id } => self.bill_po(ctx, id),
+            C::PostInvoice { id } => self.post_invoice(id),
+            C::PostBill { id } => self.post_bill(id),
+            C::PostJournal { id } => self.post_journal(id),
+            C::RegisterPayment { direction, doc_id, amount, method, date, reference } => {
+                self.register_payment(ctx, direction, doc_id, amount, method, date, reference)
+            }
+            C::RunDepreciation { period } => self.run_depreciation(ctx, &period),
+            C::CloseBooks { until } => self.close_books(ctx, &until),
+            C::ImportBank { csv } => self.import_bank(ctx, &csv),
+            C::AutoReconcile => self.auto_reconcile(),
+            C::MatchBank { id, payment_id } => self.match_bank(id, payment_id),
+            C::BookBank { id, account_id } => self.book_bank(id, account_id),
+            C::UnmatchBank { id } => self.unmatch_bank(id),
+            C::RemindInvoice { id } => self.remind_invoice(ctx, id),
+            C::ReceiveReturn { id } => self.receive_return(ctx, id),
+            C::CreditReturn { id } => self.credit_return(ctx, id),
+            C::RefundReturn { id } => self.refund_return(ctx, id),
+            C::BillContracts { date } => self.bill_contracts(ctx, &date),
+            C::RenewContract { id } => self.renew_contract(id),
+            C::SubmitRequisition { id } => self.submit_requisition(id),
+            C::DecideRequisition { id, approve } => self.decide_requisition(ctx, id, approve),
+            C::OrderRequisition { id } => self.order_requisition(ctx, id),
+            C::RunMrp => self.run_mrp(ctx),
+            C::PlanMaintenance { days } => self.plan_maintenance(ctx, days),
+            C::CompleteMaintenance { id } => self.complete_maintenance(ctx, id),
+            C::InvoiceProject { id } => self.invoice_project(ctx, id),
+            C::DecideTime { id, approve } => self.decide_time(ctx, id, approve),
+            C::ApproveProjectTime { id, hours } => self.approve_project_time(ctx, id, hours),
+            C::RejectCandidate { id, reason } => self.reject_candidate(ctx, id, &reason),
+            C::SubmitOffer { id } => self.submit_offer(id),
+            C::DecideOffer { id, approve } => self.decide_offer(ctx, id, approve),
+            C::ReviseOffer { id } => self.revise_offer(id),
+            C::SendOffer { id } => self.send_offer(ctx, id),
+            C::RespondOffer { id, accept } => self.respond_offer(ctx, id, accept),
+            C::EmailCandidate { id, subject, body } => self.email_candidate(ctx, id, &subject, &body),
+            C::AnonymizeCandidate { id } => self.anonymize_candidate(id),
+            C::PurgeCandidates { months } => self.purge_candidates(ctx, months),
+            C::StartWorkOrder { id } => self.start_wo(id),
+            C::CompleteWorkOrder { id } => self.complete_wo(ctx, id),
+            C::DecideLeave { id, approve } => self.decide_leave(id, approve),
+            C::DecideExpense { id, approve } => self.decide_expense(ctx, id, approve),
+            C::RunPayroll { period } => self.run_payroll(ctx, &period),
+            C::PayPayroll { period } => self.pay_payroll(&period),
+            C::HireCandidate { id } => self.hire_candidate(ctx, id),
+            C::Apply { job_id, first_name, last_name, email, phone, linkedin, notes, cover_letter, answers, consent } => {
+                if !consent {
+                    return Err("Please agree to the privacy notice to apply".into());
+                }
+                self.apply_for_job(ctx, job_id, first_name, last_name, email, phone, linkedin, notes, cover_letter, answers)
+            }
+            C::SetPassword { user_id, password } => {
+                self.set_password(ctx, user_id, &password)?;
+                Ok(Outcome::new("Password updated", Some(EntityKind::User), Some(user_id)))
+            }
+            C::UpdateSettings { settings } => {
+                if settings.company_name.trim().is_empty() {
+                    return Err("Company name is required".into());
+                }
+                let mut s = settings;
+                s.currency = s.currency.trim().to_uppercase();
+                // Only "Close books" moves the closing date.
+                s.books_closed_until = self.settings.books_closed_until.clone();
+                self.settings = s;
+                Ok(Outcome::new("Settings saved", None, None))
+            }
+            C::ResetDemo => {
+                let log = std::mem::take(&mut self.audit_log);
+                *self = Database::demo(&ctx.today);
+                self.audit_log = log;
+                Ok(Outcome::new("Demo data restored", None, None))
+            }
+            C::ClearAll => {
+                let fresh = Database::fresh(&ctx.today);
+                let mut users = std::mem::take(&mut self.users);
+                // The employees they were linked to are gone with the rest.
+                for u in &mut users {
+                    u.employee_id = None;
+                }
+                let settings = self.settings.clone();
+                let log = std::mem::take(&mut self.audit_log);
+                *self = fresh;
+                self.users = users;
+                self.settings = settings;
+                self.audit_log = log;
+                Ok(Outcome::new("All business data cleared. Users and settings were kept.", None, None))
+            }
+            C::Import { data } => {
+                let mut data = *data;
+                data.settle_ids()?;
+                if data.users.is_empty() {
+                    return Err("This backup contains no users and cannot be imported".into());
+                }
+                if data.users.iter().all(|u| u.password_hash.is_empty()) {
+                    return Err("This backup contains no passwords, so nobody could sign in. Use a backup made with Export backup".into());
+                }
+                // Already checked on the way in (see `checked_backup`).
+                *self = data;
+                Ok(Outcome::new("Backup imported", None, None))
+            }
+        }
+    }
+
+    fn set_stage(&mut self, ctx: &Ctx, kind: EntityKind, id: Id, stage: &str) -> Result<Outcome, String> {
+        match kind {
+            EntityKind::Lead | EntityKind::Opportunity | EntityKind::Case | EntityKind::Activity => {
+                self.set_crm_stage(ctx, kind, id, stage)
+            }
+            EntityKind::Candidate => {
+                let s = Stage::parse(stage).ok_or("Unknown stage")?;
+                let c = self.get::<Candidate>(id).cloned().ok_or("Candidate not found")?;
+                if c.employee_id.is_some() {
+                    return Err(format!("{} has already been hired", c.full_name()));
+                }
+                if c.anonymized {
+                    return Err("This candidate has been anonymized".into());
+                }
+                if s == Stage::Hired {
+                    return self.hire_candidate(ctx, id);
+                }
+                if s == Stage::Rejected {
+                    return self.reject_candidate(ctx, id, "Unspecified");
+                }
+                self.move_candidate(ctx, id, s, RejectReason::Unspecified);
+                Ok(Outcome::new(format!("Candidate #{id} moved to {s}"), Some(kind), Some(id)))
+            }
+            EntityKind::Task => {
+                let s = TaskStatus::parse(stage).ok_or("Unknown status")?;
+                let t = self.get_mut::<Task>(id).ok_or("Task not found")?;
+                t.status = s;
+                Ok(Outcome::new(format!("'{}' moved to {}", t.title, crate::schema::humanize(s.as_str())), Some(kind), Some(id)))
+            }
+            _ => self.set_ops_stage(ctx, kind, id, stage),
+        }
+    }
+
+    /// Why an entry that JERP posted itself cannot be cancelled, and what to do instead.
+    fn how_to_undo(&self, je: &JournalEntry) -> String {
+        let open = |s: InvoiceStatus, j: Option<Id>| s == InvoiceStatus::Posted && j == Some(je.id);
+        let invoice = self.invoices.iter().find(|i| open(i.status, i.journal_id)).map(|i| format!("invoice {}", i.number));
+        let document = invoice.or_else(|| self.bills.iter().find(|b| open(b.status, b.journal_id)).map(|b| format!("bill {}", b.number)));
+        let todo = if let Some(d) = document {
+            format!("Cancel {d} instead.")
+        } else if self.bank_transactions.iter().any(|t| t.journal_id == Some(je.id)) {
+            "Open its line in Bank reconciliation and click Undo instead.".into()
+        } else {
+            "To correct it, post a new journal entry with debit and credit swapped.".into()
+        };
+        format!("{} was posted automatically ({}) and cannot be cancelled here. {todo}", je.number, je.source)
+    }
+
+    fn cancel(&mut self, ctx: &Ctx, kind: EntityKind, id: Id) -> Result<Outcome, String> {
+        use EntityKind as E;
+        let done = |s: &str| -> Result<Outcome, String> { Ok(Outcome::new(format!("{s} cancelled"), Some(kind), Some(id))) };
+        match kind {
+            E::SalesOrder => {
+                let o = self.get_mut::<SalesOrder>(id).ok_or("Order not found")?;
+                if !matches!(o.status, OrderStatus::Quotation | OrderStatus::Confirmed) {
+                    return Err("Delivered or invoiced orders cannot be cancelled".into());
+                }
+                o.status = OrderStatus::Cancelled;
+                let n = o.number.clone();
+                done(&n)
+            }
+            E::PurchaseOrder => {
+                let o = self.get_mut::<PurchaseOrder>(id).ok_or("Order not found")?;
+                if !matches!(o.status, PoStatus::Draft | PoStatus::Ordered) {
+                    return Err("Received purchase orders cannot be cancelled".into());
+                }
+                o.status = PoStatus::Cancelled;
+                let n = o.number.clone();
+                done(&n)
+            }
+            E::Invoice => {
+                let inv = self.get::<Invoice>(id).cloned().ok_or("Invoice not found")?;
+                self.check_no_returns(id)?;
+                match inv.status {
+                    InvoiceStatus::Draft => {}
+                    InvoiceStatus::Posted => {
+                        self.reverse_je(inv.journal_id, &ctx.today, &format!("Credit note for {}", inv.number))?
+                    }
+                    _ => return Err("Invoices with payments cannot be cancelled".into()),
+                }
+                if let Some(i) = self.get_mut::<Invoice>(id) {
+                    i.status = InvoiceStatus::Cancelled;
+                }
+                self.release_time(id);
+                // What was billed can be billed again.
+                let orders: Vec<Id> = self.sales_orders.iter().filter(|o| o.invoice_id == Some(id)).map(|o| o.id).collect();
+                for so in orders {
+                    let goods = self.get::<SalesOrder>(so).is_some_and(|o| !self.stock_needs(&o.lines).is_empty());
+                    if let Some(o) = self.get_mut::<SalesOrder>(so) {
+                        o.status = if goods { OrderStatus::Delivered } else { OrderStatus::Confirmed };
+                        o.invoice_id = None;
+                    }
+                }
+                let note = self.release_contract_period(&inv);
+                done(&inv.number).map(|o| Outcome { message: o.message + &note, ..o })
+            }
+            E::Bill => {
+                let bill = self.get::<Bill>(id).cloned().ok_or("Bill not found")?;
+                match bill.status {
+                    InvoiceStatus::Draft => {}
+                    InvoiceStatus::Posted => {
+                        self.reverse_je(bill.journal_id, &ctx.today, &format!("Reversal of {}", bill.number))?
+                    }
+                    _ => return Err("Bills with payments cannot be cancelled".into()),
+                }
+                if let Some(b) = self.get_mut::<Bill>(id) {
+                    b.status = InvoiceStatus::Cancelled;
+                }
+                // The goods are still received: the order can be billed again.
+                let orders: Vec<Id> = self.purchase_orders.iter().filter(|o| o.bill_id == Some(id)).map(|o| o.id).collect();
+                for po in orders {
+                    if let Some(o) = self.get_mut::<PurchaseOrder>(po) {
+                        o.status = PoStatus::Received;
+                        o.bill_id = None;
+                    }
+                }
+                done(&bill.number)
+            }
+            E::JournalEntry => {
+                let je = self.get::<JournalEntry>(id).cloned().ok_or("Entry not found")?;
+                match je.status {
+                    DocStatus::Draft => {}
+                    DocStatus::Posted if je.source == "Manual" => {
+                        self.reverse_je(Some(id), &ctx.today, &format!("Reversal of {}", je.number))?
+                    }
+                    DocStatus::Posted => {
+                        return Err(self.how_to_undo(&je))
+                    }
+                    DocStatus::Cancelled => return Err("Already cancelled".into()),
+                }
+                if let Some(j) = self.get_mut::<JournalEntry>(id) {
+                    j.status = DocStatus::Cancelled;
+                }
+                done(&je.number)
+            }
+            E::WorkOrder => {
+                let w = self.get_mut::<WorkOrder>(id).ok_or("Work order not found")?;
+                if w.status == WoStatus::Done {
+                    return Err("Completed work orders cannot be cancelled".into());
+                }
+                w.status = WoStatus::Cancelled;
+                let n = w.number.clone();
+                done(&n)
+            }
+            _ => self.cancel_ops(kind, id),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(cmd: Command) -> Envelope {
+        Envelope { user: "admin".into(), now: "2026-12-13T10:00:00".into(), cmd }
+    }
+
+    fn balanced(db: &Database) -> bool {
+        let tb = db.trial_balance(None, None);
+        let d: f64 = tb.iter().map(|r| r.debit).sum_exact();
+        let c: f64 = tb.iter().map(|r| r.credit).sum_exact();
+        same_amount(d, c)
+    }
+
+    #[test]
+    fn demo_is_consistent() {
+        let db = Database::demo("2026-12-13");
+        assert!(!db.customers.is_empty());
+        assert!(!db.journal_entries.is_empty());
+        assert!(balanced(&db));
+        assert!(db.authenticate("admin", "admin").is_some());
+        for p in &db.products {
+            assert!(db.on_hand(p.id, None) >= -0.0001, "negative stock for {}", p.name);
+        }
+    }
+
+    #[test]
+    fn order_to_cash() {
+        let mut db = Database::demo("2026-12-13");
+        let product = db.products.iter().find(|p| p.kind == ProductKind::Stockable && db.on_hand(p.id, None) > 2.0).unwrap().clone();
+        let customer = db.customers[0].id;
+        let mut so = db.new_record(EntityKind::SalesOrder, "2026-12-13");
+        so["customer_id"] = json!(customer);
+        so["lines"] = json!([{"product_id": product.id, "quantity": 2.0, "unit_price": 100.0, "tax_rate": 19.0}]);
+        let out = db.execute(env(Command::Save { kind: EntityKind::SalesOrder, record: so })).unwrap();
+        let id = out.id.unwrap();
+        db.execute(env(Command::ConfirmSalesOrder { id })).unwrap();
+        db.execute(env(Command::DeliverSalesOrder { id })).unwrap();
+        let inv = db.execute(env(Command::InvoiceSalesOrder { id })).unwrap().id.unwrap();
+        let total = db.get::<Invoice>(inv).unwrap().total();
+        assert!(same_amount(total, 238.0));
+        db.execute(env(Command::RegisterPayment {
+            direction: PaymentDirection::Incoming,
+            doc_id: inv,
+            amount: total,
+            method: "Bank".into(),
+            date: String::new(),
+            reference: String::new(),
+        }))
+        .unwrap();
+        assert_eq!(db.get::<Invoice>(inv).unwrap().status, InvoiceStatus::Paid);
+        assert!(balanced(&db));
+    }
+
+    #[test]
+    fn failed_command_rolls_back() {
+        let mut db = Database::demo("2026-12-13");
+        let before = db.journal_entries.len();
+        let err = db.execute(env(Command::RunPayroll { period: "bad".into() }));
+        assert!(err.is_err());
+        assert_eq!(before, db.journal_entries.len());
+    }
+
+    #[test]
+    fn posted_documents_are_locked() {
+        let mut db = Database::demo("2026-12-13");
+        let inv = db.invoices.iter().find(|i| i.status != InvoiceStatus::Draft).unwrap().clone();
+        let v = serde_json::to_value(&inv).unwrap();
+        assert!(db.execute(env(Command::Save { kind: EntityKind::Invoice, record: v })).is_err());
+    }
+
+    #[test]
+    fn hire_creates_employee() {
+        let mut db = Database::demo("2026-12-13");
+        let c = db
+            .candidates
+            .iter()
+            .find(|c| c.employee_id.is_none() && !c.anonymized && c.stage != Stage::Rejected)
+            .unwrap()
+            .id;
+        let n = db.employees.len();
+        db.settings.require_offer_approval = false;
+        db.settings.require_candidate_acceptance = false;
+        db.execute(env(Command::HireCandidate { id: c })).unwrap();
+        assert_eq!(db.employees.len(), n + 1);
+    }
+
+    #[test]
+    fn view_hides_secrets_by_role() {
+        let db = Database::demo("2026-12-13");
+        let public = db.view_for(None);
+        assert!(public.users.is_empty() && public.employees.is_empty() && public.candidates.is_empty());
+        assert!(public.jobs.iter().all(|j| j.questions.iter().all(|q| q.must_be.is_empty())));
+        let sales = db.users.iter().find(|u| u.role == Role::Sales).unwrap();
+        let v = db.view_for(Some(sales));
+        assert!(v.users.iter().all(|u| u.password_hash.is_empty() && u.salt.is_empty()));
+        assert!(v.payslips.is_empty() && v.employees.iter().all(|e| e.salary == 0.0));
+        assert!(v.candidates.is_empty() && v.audit_log.is_empty());
+        let admin = db.users.iter().find(|u| u.role == Role::Admin).unwrap();
+        assert_eq!(db.view_for(Some(admin)).payslips.len(), db.payslips.len());
+    }
+
+    #[test]
+    fn closed_books_refuse_postings_and_only_admins_reopen() {
+        let mut db = Database::demo("2026-12-13");
+        let run = |db: &mut Database, user: &str, cmd| db.execute(Envelope { user: user.into(), now: "2026-12-20T10:00:00".into(), cmd });
+        // Drafts in the period block closing.
+        let draft = db.invoices.iter().find(|i| i.status == InvoiceStatus::Draft).map(|i| (i.id, i.date.clone()));
+        if let Some((id, date)) = draft {
+            let err = run(&mut db, "emma", Command::CloseBooks { until: date.clone() }).unwrap_err();
+            assert!(err.contains("draft"), "{err}");
+            db.get_mut::<Invoice>(id).unwrap().date = "2026-12-13".into();
+        }
+        for j in db.journal_entries.iter_mut().filter(|j| j.status == DocStatus::Draft) {
+            j.date = "2026-12-13".into();
+        }
+        for b in db.bills.iter_mut().filter(|b| b.status == InvoiceStatus::Draft) {
+            b.date = "2026-12-13".into();
+        }
+        run(&mut db, "emma", Command::CloseBooks { until: "2026-11-30".into() }).unwrap();
+        assert!(run(&mut db, "emma", Command::CloseBooks { until: "2026-12-31".into() }).is_err(), "not after today");
+
+        // A payment dated in the closed period is refused; one after it works.
+        let inv = db.invoices.iter().find(|i| i.open_amount() > 1.0).unwrap().id;
+        let pay = |date: &str| Command::RegisterPayment {
+            direction: PaymentDirection::Incoming,
+            doc_id: inv,
+            amount: 1.0,
+            method: "Bank transfer".into(),
+            date: date.into(),
+            reference: String::new(),
+        };
+        let err = run(&mut db, "emma", pay("2026-11-15")).unwrap_err();
+        assert!(err.contains("closed up to 2026-11-30"), "{err}");
+        run(&mut db, "emma", pay("2026-12-01")).unwrap();
+        // Settings changes keep the closing date.
+        let mut s = db.settings.clone();
+        s.books_closed_until.clear();
+        run(&mut db, "admin", Command::UpdateSettings { settings: s }).unwrap();
+        assert_eq!(db.settings.books_closed_until, "2026-11-30");
+        // Reopening needs an administrator.
+        let err = run(&mut db, "emma", Command::CloseBooks { until: "2026-10-31".into() }).unwrap_err();
+        assert!(err.contains("administrator"), "{err}");
+        run(&mut db, "admin", Command::CloseBooks { until: "2026-10-31".into() }).unwrap();
+        run(&mut db, "emma", pay("2026-11-15")).unwrap();
+    }
+
+    #[test]
+    fn undo_restores_the_state_before_a_command() {
+        let mut db = Database::demo("2026-12-13");
+        let env = |cmd| Envelope { user: "admin".into(), now: "2026-12-13T10:00:00".into(), cmd };
+        db.execute(env(Command::RunMrp)).ok();
+        let before = serde_json::to_string(&db).unwrap();
+        let cid = db.customers[0].id;
+        let mut c = db.get_value(EntityKind::Customer, cid).unwrap();
+        c["notes"] = Value::String("changed".into());
+        let (_, undo) = db.execute_undoable(env(Command::Save { kind: EntityKind::Customer, record: c })).unwrap();
+        assert_ne!(serde_json::to_string(&db).unwrap(), before);
+        db.undo(undo);
+        assert_eq!(serde_json::to_string(&db).unwrap(), before, "a normal command");
+
+        let mut other = Database::demo("2026-12-13");
+        other.audit_log.clear();
+        let (_, undo) = db.execute_undoable(env(Command::Import { data: Box::new(other) })).unwrap();
+        db.undo(undo);
+        assert_eq!(serde_json::to_string(&db).unwrap(), before, "a backup import, which replaces the audit log");
+
+        let u = db.users[0].clone();
+        let key = u.session_key();
+        db.execute(env(Command::SetPassword { user_id: u.id, password: "a-new-password".into() })).unwrap();
+        assert_ne!(db.users[0].session_key(), key, "a new password ends sessions");
+    }
+
+    #[test]
+    fn leave_over_new_year_uses_both_allowances() {
+        let mut db = Database::demo("2026-12-13");
+        let emp = db.add(Employee {
+            first_name: "Nia".into(),
+            last_name: "Newyear".into(),
+            annual_leave_days: 30.0,
+            hire_date: "2020-01-01".into(),
+            ..Default::default()
+        });
+        let leave = |db: &mut Database, start: &str, end: &str, days: f64, status| {
+            db.add(LeaveRequest {
+                employee_id: Some(emp),
+                kind: LeaveKind::Vacation,
+                start_date: start.into(),
+                end_date: end.into(),
+                days,
+                status,
+                ..Default::default()
+            })
+        };
+        // Tue 29 Dec 2026 – Wed 6 Jan 2027: 3 working days in 2026, 4 in 2027.
+        let req = leave(&mut db, "2026-12-29", "2027-01-06", 7.0, Approval::Pending);
+        let parts = db.get::<LeaveRequest>(req).unwrap().days_by_year();
+        assert_eq!(parts, vec![("2026".to_string(), 3.0), ("2027".to_string(), 4.0)]);
+        let half = LeaveRequest { start_date: "2026-12-31".into(), end_date: "2027-01-04".into(), days: 1.0, ..Default::default() };
+        assert_eq!(half.days_by_year().iter().map(|p| p.1).sum::<f64>(), 1.0, "parts add up");
+
+        let decide = |db: &mut Database| {
+            db.execute(Envelope { user: "admin".into(), now: "2026-12-13T10:00:00".into(), cmd: Command::DecideLeave { id: req, approve: true } })
+        };
+        leave(&mut db, "2026-03-02", "2026-04-07", 28.0, Approval::Approved);
+        let err = decide(&mut db).unwrap_err();
+        assert!(err.contains("2 vacation days left in 2026"), "{err}");
+
+        db.get_mut::<LeaveRequest>(db.leave_requests.last().unwrap().id).unwrap().days = 27.0;
+        decide(&mut db).unwrap();
+        assert_eq!(db.leave_taken(emp, "2026"), 30.0);
+        assert_eq!(db.leave_taken(emp, "2027"), 4.0);
+    }
+
+    #[test]
+    fn payroll_prorates_joiners_and_pays_leavers_until_exit() {
+        let mut db = Database::demo("2026-12-13");
+        db.payslips.clear();
+        let joiner = db.add(Employee {
+            first_name: "June".into(),
+            last_name: "Joiner".into(),
+            salary: 36_000.0,
+            hire_date: "2027-01-31".into(),
+            ..Default::default()
+        });
+        let leaver = db.add(Employee {
+            first_name: "Lee".into(),
+            last_name: "Leaver".into(),
+            salary: 36_000.0,
+            hire_date: "2020-01-01".into(),
+            exit_date: "2027-01-15".into(),
+            status: EmployeeStatus::Terminated,
+            ..Default::default()
+        });
+        db.execute(Envelope { now: "2027-02-28T10:00:00".into(), ..env(Command::RunPayroll { period: "2027-01".into() }) }).unwrap();
+        let gross = |id: Id| db.payslips.iter().find(|p| p.employee_id == Some(id)).map(|p| p.gross);
+        assert_eq!(gross(joiner), Some(round2(3000.0 / 31.0)), "one day of January");
+        assert_eq!(gross(leaver), Some(round2(3000.0 * 15.0 / 31.0)), "paid until the exit date");
+        db.execute(Envelope { now: "2027-02-28T10:00:00".into(), ..env(Command::RunPayroll { period: "2027-02".into() }) }).unwrap();
+        assert!(db.payslips.iter().all(|p| !(p.period == "2027-02" && p.employee_id == Some(leaver))));
+    }
+
+    #[test]
+    fn lost_opportunity_cancels_and_blocks_its_quote() {
+        let mut db = Database::demo("2026-12-13");
+        let q = db.sales_orders.iter().find(|q| q.status == OrderStatus::Quotation && q.opportunity_id.is_some()).cloned();
+        let Some(q) = q else { return };
+        let opp = q.opportunity_id.unwrap();
+        // Confirming is refused while the deal is lost …
+        if let Some(o) = db.get_mut::<Opportunity>(opp) {
+            o.stage = OppStage::ClosedLost;
+        }
+        assert!(db.execute(env(Command::ConfirmSalesOrder { id: q.id })).is_err());
+        // … and marking it lost cancels its open quotes.
+        if let Some(o) = db.get_mut::<Opportunity>(opp) {
+            o.stage = OppStage::Negotiation;
+        }
+        db.execute(env(Command::SetStage { kind: EntityKind::Opportunity, id: opp, stage: "ClosedLost".into() })).unwrap();
+        assert_eq!(db.get::<SalesOrder>(q.id).unwrap().status, OrderStatus::Cancelled);
+    }
+
+    #[test]
+    fn ids_are_never_reused() {
+        let mut db = Database::demo("2026-12-13");
+        let last = db.candidates.iter().map(|c| c.id).max().unwrap();
+        db.candidates.retain(|c| c.id != last);
+        let id = db.add(Candidate { first_name: "New".into(), ..Default::default() });
+        assert!(id > last);
+    }
+}

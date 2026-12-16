@@ -1,0 +1,14 @@
+{
+  "name": "JERP",
+  "short_name": "JERP",
+  "description": "Finance, sales, inventory, manufacturing, HR, payroll and recruiting in one app.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f5f6fb",
+  "theme_color": "#6d5dfc",
+  "icons": [
+    { "src": "icon-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

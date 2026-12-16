@@ -1,0 +1,58 @@
+<div align="center">
+
+<img src="icons/logo-128.png" width="72" alt="JERP" />
+
+# JERP user guide
+
+Step-by-step help for everyday tasks. Try each step with the demo company before you use your own data.
+
+<p>
+<a href="../README.md"><img src="buttons/tab-overview.svg" height="36" alt="Overview"/></a>&nbsp;
+<a href="GUIDE.md"><img src="buttons/tab-user-guide-active.svg" height="36" alt="User guide (this page)"/></a>&nbsp;
+<a href="SERVER.md"><img src="buttons/tab-server-guide.svg" height="36" alt="Server guide"/></a>
+</p>
+
+</div>
+
+## Contents
+
+| Page | What it covers |
+|---|---|
+| **[Getting started](guide/getting-started.md)** | Getting around, Tips & keyboard shortcuts |
+| **[Sales and CRM](guide/sales-and-crm.md)** | CRM: from lead to won deal, Sales orders: from quote to cash, Customer service |
+| **[Purchasing, inventory and manufacturing](guide/purchasing-inventory-manufacturing.md)** | Purchasing: from order to payment, Inventory, Manufacturing |
+| **[Finance and accounting](guide/finance.md)** | Everyday finance, Bank reconciliation, Payment reminders (dunning), Budgets, Reports, Period closing |
+| **[People and recruiting](guide/people-and-recruiting.md)** | People & payroll, Recruiting |
+| **[Projects, calendar and approvals](guide/projects-and-tools.md)** | Projects, Calendar, approvals, report builder & comments |
+| **[Administration](guide/administration.md)** | Users & roles, Company settings, Data & backup, Audit log, Data integrity, Server console |
+| **[Troubleshooting](guide/troubleshooting.md)** | Messages you may see, and what to do about them |
+
+**Find a feature quickly**
+
+| I want to… | Go to |
+|---|---|
+| reconcile the bank account | [Finance → Bank reconciliation](guide/finance.md#bank-reconciliation) |
+| send a payment reminder | [Finance → Payment reminders](guide/finance.md#payment-reminders-dunning) |
+| plan a budget, file VAT | [Finance → Budgets](guide/finance.md#budgets) · [Finance → Reports](guide/finance.md#reports) |
+| give a customer special prices | [Sales → Price lists](guide/sales-and-crm.md#price-lists) |
+| take goods back, credit or refund them | [Sales → Returns and credit notes](guide/sales-and-crm.md#returns-and-credit-notes) |
+| bill a subscription or service contract | [Sales → Contracts and subscriptions](guide/sales-and-crm.md#contracts-and-subscriptions) |
+| set sales targets | [Sales → Sales quotas](guide/sales-and-crm.md#sales-quotas) |
+| write help articles for support | [Sales → Knowledge base](guide/sales-and-crm.md#knowledge-base) |
+| ask for something to be bought | [Operations → Purchase requests](guide/purchasing-inventory-manufacturing.md#purchase-requests-and-approval) |
+| find out what to buy or make | [Operations → Material planning](guide/purchasing-inventory-manufacturing.md#material-planning-mrp) |
+| record a quality check | [Operations → Quality inspections](guide/purchasing-inventory-manufacturing.md#quality-inspections) |
+| service machines | [Operations → Plant maintenance](guide/purchasing-inventory-manufacturing.md#plant-maintenance) |
+| review an employee | [People → Performance reviews](guide/people-and-recruiting.md#performance-reviews) |
+| ask applicants screening questions | [People → Screening questions](guide/people-and-recruiting.md#screening-questions) |
+| rate interviews with a scorecard | [People → Interviews and scorecards](guide/people-and-recruiting.md#interviews-and-scorecards) |
+| make and approve a job offer | [People → Offers](guide/people-and-recruiting.md#offers) |
+| e-mail a candidate from a template | [People → E-mail templates](guide/people-and-recruiting.md#e-mail-templates) |
+| delete old applicant data | [People → Candidate privacy](guide/people-and-recruiting.md#candidate-privacy) |
+| see time to hire and best sources | [People → Recruiting reports](guide/people-and-recruiting.md#recruiting-reports) |
+| invoice project hours | [Tools → Invoice project time](guide/projects-and-tools.md#invoice-project-time) |
+| back up my data, or get it back after an import or reset | [Administration → Data & backup](guide/administration.md#data--backup) |
+| check that the books and records add up | [Administration → Data integrity](guide/administration.md#data-integrity) |
+| see who is signed in, make or restore a server backup | [Administration → Server console](guide/administration.md#server-console) |
+
+> The pictures in this guide are taken from the app with the demo company. Your screen may differ slightly depending on window size, theme and role.

@@ -1,0 +1,13 @@
+/target
+/dist
+/src-tauri/gen/schemas
+/src-tauri/gen/android
+/src-tauri/gen/apple
+*.jks
+*.keystore
+.DS_Store
+*.bak
+.env
+/backups
+/test.env
+__pycache__/

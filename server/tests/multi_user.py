@@ -1,0 +1,536 @@
+#!/usr/bin/env python3
+"""Multi-user tests of a running JERP company server (Python standard library only).
+
+    python3 server/tests/multi_user.py http://localhost:8080
+
+The server must run with JERP_MODE=development JERP_START=demo on an empty
+database. Optional shell commands enable more tests:
+
+    RESTART_CMD        restarts the server (revisions survive, sessions end)
+    DB_STOP_CMD and DB_START_CMD
+                       stop and start PostgreSQL (no unsaved data is shown,
+                       the server recovers by itself)
+    SECOND_SERVER_CMD  starts a second server on the same database (must fail)
+    IDLE_SECONDS       the server's JERP_SESSION_MINUTES in seconds (idle sign-out)
+    PSQL_CMD           runs psql on the company database, SQL on stdin (another
+                       writer while the server's connection is lost: the server
+                       reads the data again instead of writing over it)
+
+The server's backup folder (JERP_BACKUP_DIR) must be writable.
+"""
+
+import http.client
+import http.cookiejar
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+SCREEN = object()  # "the revision of the data on this screen", like the web app sends
+NEW_ID = object()  # a new request id for each command, like the web app sends
+BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8080").rstrip("/") + "/api/"
+FAILURES = []
+
+
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what)
+    if not ok:
+        FAILURES.append(what)
+
+
+class Client:
+    """One browser: its own cookies (session)."""
+
+    def __init__(self):
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+        self.rev = 0  # revision of the data this "screen" shows
+        self.audit = 0  # newest audit entry on this screen
+
+    def call(self, cmd, content_type="application/json", **args):
+        req = urllib.request.Request(
+            BASE + cmd, data=json.dumps(args).encode(), headers={"content-type": content_type}, method="POST"
+        )
+        try:
+            r = self.opener.open(req, timeout=30)
+            status, headers, body = r.status, r.headers, r.read().decode()
+        except urllib.error.HTTPError as e:
+            status, headers, body = e.code, e.headers, e.read().decode()
+        return status, int(headers.get("x-jerp-rev") or 0), body
+
+    def login(self, user, password):
+        status, rev, body = self.call("login", username=user, password=password)
+        assert status == 200, f"login {user}: {status} {body}"
+        self.rev = rev
+        db = json.loads(body)["db"]
+        self.audit = max([a["id"] for a in db["audit_log"]], default=0)
+        return db
+
+    def load(self):
+        status, rev, body = self.call("load")
+        self.rev = rev
+        return json.loads(body)
+
+    def changes(self):
+        """What changed since the data on this screen, as the web app asks."""
+        status, rev, body = self.call("changes", background="1", since=str(self.rev), audit_after=str(self.audit))
+        if status == 200:
+            self.seen(rev, json.loads(body))
+        return status
+
+    def seen(self, rev, delta):
+        self.rev = max(self.rev, rev)
+        self.audit = max([self.audit] + [a["id"] for a in delta["db"]["audit_log"]])
+
+    def run(self, cmd, base=SCREEN, request_id=NEW_ID, sync=False):
+        """Run a command; `base` is the revision the screen was opened at
+        (None: send none). `request_id`: a new one by default (None: send
+        none). `sync`: ask for the changes only, like the web app."""
+        if request_id is NEW_ID:
+            request_id = str(uuid.uuid4())
+        args = {"req": json.dumps({"user": "", "now": "", "cmd": cmd})}
+        if base is SCREEN:
+            base = self.rev
+        if base is not None:
+            args["rev"] = str(base)
+        if request_id:
+            args["request_id"] = request_id
+        if sync:
+            args.update(since=str(self.rev), audit_after=str(self.audit))
+        status, rev, body = self.call("execute", **args)
+        if status == 200:
+            body = json.loads(body)
+            if sync:
+                self.seen(rev, body["delta"])
+            self.rev = rev
+        return status, body
+
+
+def ready():
+    try:
+        return urllib.request.urlopen(BASE.replace("/api/", "/health/ready"), timeout=5).status == 200
+    except Exception:
+        return False
+
+
+def metrics():
+    """/metrics as {name{labels}: value}."""
+    text = urllib.request.urlopen(BASE.replace("/api/", "/metrics"), timeout=5).read().decode()
+    return {k: float(v) for k, v in (l.rsplit(" ", 1) for l in text.splitlines() if l and not l.startswith("#"))}
+
+
+def wait_until_up(seconds=90):
+    for _ in range(seconds):
+        if ready():
+            return
+        time.sleep(1)
+    sys.exit("The server did not become ready")
+
+
+def main():
+    wait_until_up()
+
+    print("Sign-in and what each role sees")
+    anon = Client()
+    public = anon.load()
+    check(not public["users"] and not public["customers"], "signed-out visitors see no users or customers")
+    check(any(j for j in public["jobs"]), "signed-out visitors see published jobs (careers page)")
+    check(anon.call("load", content_type="text/plain")[0] == 415, "non-JSON requests are refused")
+    check(anon.call("login", username="admin", password="wrong")[0] == 401, "a wrong password is refused")
+    tries = [anon.call("login", username="amira", password="wrong")[0] for _ in range(11)]
+    check(tries == [401] * 10 + [429], f"after ten wrong passwords that name has to wait ({tries[-2:]})")
+    check(anon.call("execute", req="x" * 2_000_000)[0] == 413, "strangers cannot send large requests")
+    admin, hannah, paul = Client(), Client(), Client()
+    db = admin.login("admin", "admin")
+    hannah.login("hannah", "demo")
+    paul_db = paul.login("paul", "demo")
+    check(all(not u["password_hash"] for u in db["users"]), "password hashes never leave the server")
+    check(not paul_db["payslips"] and not paul_db["candidates"], "an employee sees no payroll or candidates")
+    check(paul.call("export_backup")[0] == 403, "only administrators export backups")
+    status, _, backup = admin.call("export_backup")
+    check(status == 200 and all(u["password_hash"] for u in json.loads(backup)["users"]), "the admin backup keeps passwords")
+
+    print("Two people edit the same record")
+    customer = db["customers"][0]
+    opened_admin, opened_hannah = admin.rev, hannah.rev
+    status, _ = hannah.run({"type": "Save", "kind": "Customer", "record": dict(customer, notes="Hannah: call first")}, opened_hannah)
+    check(status == 200, "the first save goes through")
+    status, body = admin.run({"type": "Save", "kind": "Customer", "record": dict(customer, notes="Admin: e-mail only")}, opened_admin)
+    check(status == 409 and "Someone else changed" in body, "saving an older copy is refused (409)")
+    fresh = next(c for c in admin.load()["customers"] if c["id"] == customer["id"])
+    check(fresh["notes"] == "Hannah: call first", "the colleague's change was kept")
+    status, _ = admin.run({"type": "Save", "kind": "Customer", "record": dict(fresh, notes="Admin: e-mail only")}, admin.rev)
+    check(status == 200, "after reopening, the save goes through")
+    other = db["customers"][1]
+    status, _ = hannah.run({"type": "Save", "kind": "Customer", "record": dict(other, notes="Different record")}, opened_hannah)
+    check(status == 200, "an older screen can still save a record nobody else changed")
+
+    print("Workflow actions on a changed record")
+    leave = next((l for l in admin.load()["leave_requests"] if l["status"] == "Pending"), None)
+    if leave is None:
+        status, out = admin.run({"type": "Save", "kind": "LeaveRequest", "record": {
+            "id": 0, "employee_id": db["employees"][0]["id"], "kind": "Sick",
+            "start_date": "2027-02-01", "end_date": "2027-02-01", "days": 1}}, admin.rev)
+        leave = next(l for l in admin.load()["leave_requests"] if l["id"] == out["outcome"]["id"])
+    opened = hannah.load() and hannah.rev
+    status, _ = admin.run({"type": "Save", "kind": "LeaveRequest", "record": dict(leave, reason="Changed by admin")}, admin.rev)
+    check(status == 200, "a colleague edits the pending leave request")
+    status, body = hannah.run({"type": "DecideLeave", "id": leave["id"], "approve": True}, opened)
+    check(status == 409, "approving the older version is refused (409)")
+    hannah.load()
+    status, out = hannah.run({"type": "DecideLeave", "id": leave["id"], "approve": True}, hannah.rev)
+    check(status == 200, "after reloading, approving works")
+
+    print("Noticing colleagues' changes")
+    before = paul.rev
+    status, latest, _ = paul.call("rev")
+    check(latest > before, "the server revision moved on after colleagues' changes")
+    check(paul.rev == before, "asking for the revision does not change the screen's revision")
+    settings = admin.load()["settings"]
+    rev_before = admin.rev
+    status, _ = admin.run({"type": "UpdateSettings", "settings": dict(settings, company_name=settings["company_name"] + " AG")})
+    check(status == 200 and admin.rev > rev_before, "a settings-only change raises the revision")
+
+    print("Signed-out commands and missing revisions")
+    status, body = Client().run({"type": "Save", "kind": "Customer", "record": fresh})
+    check(status == 401 and "sign in" in body, "commands without a session are refused (401)")
+    status, body = admin.run({"type": "Save", "kind": "Customer", "record": fresh}, base=None)
+    check(status == 428, "changing a record without saying which version the screen showed is refused (428)")
+    other_admin = Client()
+    other_admin.login("admin", "admin")
+    old = admin.rev
+    settings = admin.load()["settings"]
+    admin.run({"type": "UpdateSettings", "settings": dict(settings, payment_terms_days=21)})
+    status, _ = other_admin.run({"type": "UpdateSettings", "settings": dict(settings, payment_terms_days=45)}, old)
+    check(status == 409, "company settings changed by someone else are not overwritten (409)")
+
+    print("A payment sent twice (the first reply was lost)")
+    db = admin.load()
+    invoice = next(i for i in db["invoices"] if i["status"] in ("Posted", "Partial"))
+    payments = len(db["payments"])
+    rid = str(uuid.uuid4())
+    pay = {"type": "RegisterPayment", "direction": "Incoming", "doc_id": invoice["id"], "amount": 1.0,
+           "method": "Bank transfer", "date": invoice["date"], "reference": "retry test"}
+    first = admin.run(pay, request_id=rid)
+    second = admin.run(pay, request_id=rid)
+    db = admin.load()
+    check(first[0] == 200 and second[0] == 200, "both tries get an answer")
+    check(len(db["payments"]) == payments + 1, "exactly one payment was recorded")
+    check(hannah.run(pay, request_id=rid)[0] == 409, "another user cannot reuse the request id")
+    admin.load()
+    status, body = admin.run(dict(pay, amount=2.0), request_id=rid)
+    check(status == 409 and "different command" in body, "the same request id with another command is refused (409)")
+    status, body = admin.run(pay, request_id=None)
+    check(status == 428 and "request id" in body, "a payment without a request id is refused (428)")
+    status, body = admin.run(pay, request_id="x" * 101)
+    check(status == 400, "an over-long request id is refused (400)")
+    check(len(admin.load()["payments"]) == payments + 1, "neither refused try recorded a payment")
+
+    print("Two managers approve the same expense")
+    claim = next((c for c in db["expense_claims"] if c["status"] == "Pending"), None)
+    if claim is None:
+        # An employee enters expenses for themselves only.
+        me = next(u["employee_id"] for u in db["users"] if u["username"] == "paul")
+        status, out = paul.run({"type": "Save", "kind": "ExpenseClaim", "record": {
+            "id": 0, "employee_id": me, "date": invoice["date"],
+            "category": "Travel", "amount": 42.0, "description": "Taxi"}})
+        claim = {"id": out["outcome"]["id"]}
+    a, b = Client(), Client()
+    a.login("admin", "admin")
+    b.login("hannah", "demo")
+    results = [c.run({"type": "DecideExpense", "id": claim["id"], "approve": True}) for c in (a, b)]
+    check(sorted(r[0] for r in results) == [200, 409], "exactly one approval succeeds")
+
+    print("Sending only what changed")
+    watcher = Client()
+    wdb = watcher.login("admin", "admin")
+    target = wdb["customers"][1]
+    hannah.load()
+    hannah.run({"type": "Save", "kind": "Customer", "record": dict(target, notes="Seen as a change")})
+    status, rev, body = watcher.call("changes", background="1", since=str(watcher.rev), audit_after=str(watcher.audit))
+    delta = json.loads(body)
+    check(status == 200 and not delta["full"] and [c["id"] for c in delta["db"]["customers"]] == [target["id"]]
+          and delta["db"]["customers"][0]["notes"] == "Seen as a change" and not delta["db"]["invoices"],
+          "a refresh gets only the changed record")
+    status, _, body = paul.call("changes", background="1", since=str(watcher.rev), audit_after="0")
+    check(not json.loads(body)["db"]["payslips"] and not json.loads(body)["db"]["audit_log"], "changes are filtered by role like a full download")
+    status, body = watcher.run({"type": "Save", "kind": "Customer", "record": {"name": "Sync Test Customer"}}, None, sync=True)
+    new_ids = [c["id"] for c in body["delta"]["db"]["customers"]] if status == 200 else []
+    check(status == 200 and not body["delta"]["full"] and len(new_ids) >= 1 and not body["delta"]["db"]["invoices"],
+          "a save replies with the changes only")
+    status, _ = watcher.run({"type": "Delete", "kind": "Customer", "id": max(new_ids)}, sync=True) if new_ids else (0, None)
+    status, _, body = paul.call("changes", background="1", since=str(watcher.rev - 1), audit_after="0")
+    check(["Customer", max(new_ids or [0])] in json.loads(body)["deleted"], "deleted records are reported as deleted")
+    status, _, body = watcher.call("changes", background="1", since="1", audit_after="0")
+    check(json.loads(body)["full"], "a screen older than the server's memory gets everything")
+    paul.load()
+    me = next(u for u in watcher.load()["users"] if u["username"] == "paul")
+    status, _ = watcher.run({"type": "Save", "kind": "User", "record": dict(me, role="Accountant")})
+    status2, _, body = paul.call("changes", background="1", since=str(paul.rev), audit_after="0")
+    d = json.loads(body)
+    check(status == 200 and d["full"] and d["db"]["journal_entries"], "after a role change, the screen gets everything the new role may see")
+    watcher.load()
+    watcher.run({"type": "Save", "kind": "User", "record": dict(me, role="Employee")})
+
+    print("Files of the web app")
+    site = BASE.replace("/api/", "/")
+    page = urllib.request.urlopen(site, timeout=5)
+    check(page.headers["cache-control"] == "no-cache", "browsers check for an updated web app before using an old one")
+    check(page.headers["x-frame-options"] == "DENY", "other sites cannot show JERP in a frame")
+    try:
+        status = urllib.request.urlopen(site + "jerp-ui-old.js", timeout=5).status
+    except urllib.error.HTTPError as e:
+        status = e.code
+    check(status == 404, f"a file that is gone is a 404, not the start page ({status})")
+
+    print("Monitoring")
+    m = metrics()
+    check(m.get("jerp_up") == 1 and m.get("jerp_database_reachable") == 1, "/metrics reports the server up")
+    check(m.get('jerp_commands_total{result="ok"}', 0) >= 5 and m.get('jerp_commands_total{result="conflict"}', 0) >= 3,
+          "/metrics counts saved and conflicting commands")
+    check(m.get("jerp_failed_sign_ins_total", 0) >= 1 and m.get("jerp_replayed_requests_total", 0) >= 1 and m.get("jerp_sessions", 0) >= 2,
+          "/metrics counts failed sign-ins, repeated requests and sessions")
+
+    idle = float(os.environ.get("IDLE_SECONDS") or 0)
+    if idle:
+        print("Unattended screens")
+        quiet = Client()
+        quiet.login("emma", "demo")
+        console = Client()  # an administrator's open Server console
+        console.login("admin", "admin")
+        deadline = time.time() + idle + 3
+        while time.time() < deadline:
+            quiet.call("rev")  # the background check of an open screen
+            console.call("admin_status", background="1")  # the console's own refresh
+            time.sleep(2)
+        status, _, body = quiet.call("rev")
+        check(body.endswith(":0"), "a session ends after the idle time, even while the screen checks for news")
+        check(quiet.call("session")[2] == "null", "the server no longer knows the session")
+        check(console.call("admin_status", background="1")[0] == 401,
+              "an unattended Server console signs out too: its refresh does not count as activity")
+
+    print("Server administration")
+    # The idle test above may have outlasted these sessions: sign in again.
+    for client, name, password in ((admin, "admin", "admin"), (paul, "paul", "demo"), (hannah, "hannah", "demo")):
+        client.login(name, password)
+    check(Client().call("admin_status")[0] == 401, "signed out: no server status (401)")
+    check(paul.call("admin_status")[0] == 403 and hannah.call("admin_backups")[0] == 403, "only administrators manage the server (403)")
+    status, _, body = admin.call("admin_status")
+    st = json.loads(body) if status == 200 else {}
+    check(status == 200 and st["records"] > 0 and st["database"]["reachable"] and st["database"]["maintenance"] is None
+          and st["commands"]["ok"] >= 5 and st["sessions"] >= 2 and st["schema_version"] >= 1, "the status reports data, database, sessions and commands")
+    names = [x["name"] for x in st.get("settings", [])]
+    check("JERP_SESSION_MINUTES" in names and not any("PASSWORD" in n or "DATABASE_URL" in n for n in names)
+          and "postgres://" not in body, "the status shows settings but never passwords or the database address")
+    paul.login("paul", "demo")
+    status, _, body = admin.call("admin_sessions")
+    sessions = json.loads(body) if status == 200 else []
+    check(status == 200 and sum(1 for x in sessions if x["current"]) == 1 and all(len(x["id"]) == 8 for x in sessions)
+          and not any(len(x["id"]) > 8 for x in sessions), "sessions are listed by a short fingerprint, the own one marked")
+    pauls = [x["id"] for x in sessions if x["username"] == "paul"]
+    check(bool(pauls) and all(admin.call("admin_end_session", id=i)[2] == "1" for i in pauls), "an administrator ends a session")
+    check(paul.call("session")[2] == "null", "the ended session is signed out")
+    check(admin.call("admin_end_session", id="00000000")[0] == 404, "ending an unknown session: 404")
+    paul.login("paul", "demo")
+    status, _, body = Client().call("integrity")
+    check(status == 401, "signed out: no integrity check (401)")
+    check(paul.call("integrity")[0] == 403, "an employee cannot run the integrity check (403)")
+    emma = Client()
+    emma.login("emma", "demo")
+    status, _, body = emma.call("integrity")
+    check(status == 200 and "areas" in json.loads(body) and "checked_at" in json.loads(body), "finance can run the integrity check")
+    status, _, body = admin.call("admin_backup_create", note="Manual")
+    made = json.loads(body) if status == 200 else {}
+    check(status == 200 and made.get("kind") == "export" and made["name"].endswith(".json.gz") and made["size"] > 0,
+          f"an administrator writes a backup ({status} {body[:200] if status != 200 else ''})")
+    status, _, body = admin.call("admin_backups")
+    listed = json.loads(body) if status == 200 else []
+    check(any(b["name"] == made.get("name") and b["note"] == "Manual" for b in listed), "the backup is listed")
+    status, _, body = admin.call("admin_backup_verify", name=made.get("name", ""))
+    verified = json.loads(body) if status == 200 else {}
+    check(status == 200 and verified.get("ok") and verified.get("records") == st.get("records"), "the backup is verified in isolation")
+    status, _, body = admin.call("admin_backups")
+    check(any(b["name"] == made.get("name") and (b["verified"] or {}).get("ok") for b in json.loads(body)), "the verification is remembered")
+    status, _, body = admin.call("admin_backup_download", name=made.get("name", ""))
+    check(status == 200 and json.loads(body)["customers"] and all(u["password_hash"] for u in json.loads(body)["users"]),
+          "the backup downloads as JERP data")
+    check(admin.call("admin_backup_download", name="../../etc/passwd")[0] == 404, "only backups in the backup folder can be read")
+    check(admin.call("admin_backup_verify", name="missing.json.gz")[0] == 404, "verifying an unknown backup: 404")
+    m = metrics()
+    check("jerp_last_backup_age_seconds" in m and 'jerp_integrity_findings{severity="critical"}' in m,
+          "/metrics reports the backup age and integrity findings")
+    # Changed after the backup: the restore takes it back.
+    db = admin.load()
+    changed = db["customers"][4]
+    admin.run({"type": "Save", "kind": "Customer", "record": dict(changed, notes="After the backup")})
+    status, _, body = admin.call("admin_backup_restore", name=made.get("name", ""))
+    restored = json.loads(body) if status == 200 else {}
+    check(status == 200 and restored.get("checkpoint", "").endswith(".json.gz"), "a backup is restored after a safety backup")
+    check(admin.call("session")[2] == "null" and hannah.call("session")[2] == "null", "everybody has to sign in again after the restore")
+    admin.login("admin", "admin")
+    back = next(c for c in admin.load()["customers"] if c["id"] == changed["id"])
+    check(back["notes"] == changed["notes"], "the restored data is served")
+    status, _, body = admin.call("admin_backups")
+    check(any(b["name"] == restored.get("checkpoint") and b["note"] == "Before restore" for b in json.loads(body)),
+          "the safety backup is listed")
+    status, _, body = admin.call("admin_events")
+    events = json.loads(body) if status == 200 else []
+    texts = " ".join(e["message"] for e in events)
+    check(status == 200 and "restored" in texts and "sign-in failed" in texts and "ended a session" in texts
+          and "Admin:" not in texts, "events record restores, failed sign-ins and ended sessions (no business data)")
+    check(all(e["level"] in ("INFO", "WARN", "ERROR") for e in events), "events have a level")
+    hannah.login("hannah", "demo")
+
+    print("Restoring a backup")
+    watcher = Client()
+    watcher.login("hannah", "demo")
+    restorer = Client()
+    restorer.login("admin", "admin")
+    status, _, backup = restorer.call("export_backup")
+    def safety_backups():
+        status, _, body = restorer.call("admin_backups")
+        return [b["name"] for b in json.loads(body) if b["note"] == "Before import"] if status == 200 else []
+    before_import = safety_backups()
+    status, body = watcher.run({"type": "Import", "data": json.loads(backup)})
+    check(status == 400 and safety_backups() == before_import, f"only an administrator can import, and no safety backup is written ({status})")
+    status, body = restorer.run({"type": "Import", "data": json.loads(backup)})
+    check(status == 200, "the backup is restored")
+    check(watcher.call("session")[2] == "null" and restorer.call("session")[2] == "null", "everybody has to sign in again")
+    restorer.login("admin", "admin")
+    made_now = [n for n in safety_backups() if n not in before_import]
+    message = body.get("outcome", {}).get("message", "") if status == 200 else ""
+    check(len(made_now) == 1 and made_now[0] in message,
+          f"importing in the app first writes a safety backup, named in the reply ({made_now} / {message!r})")
+    admin.login("admin", "admin")
+    hannah.login("hannah", "demo")
+
+    second = os.environ.get("SECOND_SERVER_CMD")
+    if second:
+        print("A second server on the same database")
+        p = subprocess.run(second, shell=True, capture_output=True, text=True, timeout=120)
+        check(p.returncode != 0 and "Another JERP server" in (p.stdout + p.stderr), "the second server refuses to start")
+
+    stop, start = os.environ.get("DB_STOP_CMD"), os.environ.get("DB_START_CMD")
+    if stop and start:
+        print("The database stops during a save")
+        db = admin.load()
+        target = db["customers"][2]
+        subprocess.run(stop, shell=True, check=True)
+        # With a request id the server cannot even look the id up: it refuses
+        # before writing anything, so nothing is uncertain and it keeps serving.
+        status, body = admin.run({"type": "Save", "kind": "Customer", "record": dict(target, notes="Never saved")})
+        check(status == 503 and "Nothing was changed" in body, f"a command whose request id cannot be checked is refused unwritten ({status})")
+        # Without one (a plain customer save needs none) the write itself
+        # fails: whether it was saved is unknown, so the server pauses.
+        status, body = admin.run({"type": "Save", "kind": "Customer", "record": dict(target, notes="Never saved")}, request_id=None)
+        check(status in (500, 503), f"the save is refused ({status})")
+        status, _, body = Client().call("load")
+        check(status == 503, "no data is served while it is unknown what was saved")
+        check(not ready(), "the server reports itself not ready")
+        check(metrics().get("jerp_up") == 0, "/metrics reports the pause")
+        subprocess.run(start, shell=True, check=True)
+        wait_until_up()
+        after = next(c for c in admin.load()["customers"] if c["id"] == target["id"])
+        check(after["notes"] != "Never saved", "the unsaved change is not shown")
+        status, _ = admin.run({"type": "Save", "kind": "Customer", "record": dict(after, notes="Saved after recovery")})
+        check(status == 200, "after recovery, saving works again (and the session survived)")
+
+    psql = os.environ.get("PSQL_CMD")
+    if psql:
+        print("The browser leaves while a change is being saved")
+        db = admin.load()
+        target = db["customers"][1]
+        # Hold the records table so the save waits in the middle of writing.
+        holder = subprocess.Popen(psql, shell=True, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+        holder.stdin.write("BEGIN; LOCK TABLE records IN EXCLUSIVE MODE; SELECT pg_sleep(4); COMMIT;\n")
+        holder.stdin.close()
+        time.sleep(1.5)
+        # Send the save, then close the connection while it waits.
+        host, port = BASE.split("//", 1)[1].split("/", 1)[0].split(":")
+        args = {"req": json.dumps({"user": "", "now": "", "cmd": {"type": "Save", "kind": "Customer", "record": dict(target, notes="Saved after the browser left")}}),
+                "rev": str(admin.rev), "request_id": str(uuid.uuid4())}
+        cookies = "; ".join(f"{c.name}={c.value}" for c in admin.jar)
+        conn = http.client.HTTPConnection(host, int(port), timeout=5)
+        conn.request("POST", "/api/execute", body=json.dumps(args), headers={"content-type": "application/json", "cookie": cookies})
+        time.sleep(0.5)
+        conn.close()
+        holder.wait(timeout=30)
+        time.sleep(1)
+        shown = next(c for c in admin.load()["customers"] if c["id"] == target["id"])["notes"]
+        stored = subprocess.run(psql, shell=True, text=True, capture_output=True,
+                                input=f"COPY (SELECT data::jsonb->>'notes' FROM records WHERE kind = 'Customer' AND id = {target['id']}) TO STDOUT;\n").stdout.strip()
+        check(shown == stored == "Saved after the browser left",
+              f"the change is saved to its end, and the server shows what the database holds ({shown!r} / {stored!r})")
+
+        print("The database stops answering for longer than the server waits")
+        target = admin.load()["customers"][2]
+        holder = subprocess.Popen(psql, shell=True, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+        holder.stdin.write("BEGIN; LOCK TABLE records IN EXCLUSIVE MODE; SELECT pg_sleep(23); COMMIT;\n")
+        holder.stdin.close()
+        time.sleep(1.5)
+        status, _ = admin.run({"type": "Save", "kind": "Customer", "record": dict(target, notes="During the stall")})
+        check(status == 503, f"the save is given up ({status})")
+        holder.wait(timeout=60)
+        wait_until_up()
+        admin.login("admin", "admin")  # the wait may have been longer than a session
+        shown = next(c for c in admin.load()["customers"] if c["id"] == target["id"])
+        check(shown["notes"] != "During the stall", "the server connects again by itself and shows what the database holds")
+        status, _ = admin.run({"type": "Save", "kind": "Customer", "record": dict(shown, notes="After the stall")})
+        check(status == 200, "saving works again")
+
+        print("Another writer while the connection was lost")
+        db = admin.load()
+        target, opened = db["customers"][3], admin.rev
+        # Drop the server's connection and write while holding its lock, like
+        # another server would; the server can only connect again afterwards.
+        sql = f"""
+            SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+             WHERE datname = current_database() AND pid <> pg_backend_pid();
+            SELECT pg_advisory_lock({0x4A455250});
+            UPDATE records SET data = jsonb_set(data::jsonb, '{{notes}}', '"Written elsewhere"')::text,
+                   rev = (SELECT value::bigint + 1000 FROM meta WHERE key = 'rev')
+             WHERE kind = 'Customer' AND id = {target["id"]};
+            UPDATE meta SET value = (value::bigint + 1000)::text WHERE key = 'rev';
+            SELECT pg_sleep(2);
+        """
+        subprocess.run(psql, shell=True, input=sql, text=True, check=True, capture_output=True)
+        time.sleep(1)
+        wait_until_up()
+        after = next(c for c in admin.load()["customers"] if c["id"] == target["id"])
+        check(after["notes"] == "Written elsewhere", "the server read the newer data instead of keeping its older copy")
+        status, _ = admin.run({"type": "Save", "kind": "Customer", "record": dict(target, notes="Older copy")}, opened)
+        check(status == 409, "a screen opened before the other writer cannot overwrite its change (409)")
+        status, _ = admin.run({"type": "Save", "kind": "Customer", "record": dict(after, notes="Saved after reading again")})
+        check(status == 200, "saving works again (and the session survived)")
+        status, _, body = admin.call("admin_events")
+        check("Maintenance" in body, "the reload is recorded as an event")
+
+    restart = os.environ.get("RESTART_CMD")
+    if restart:
+        print("After a restart")
+        stale = hannah.rev
+        admin.run({"type": "Save", "kind": "Customer", "record": dict(fresh, notes="Before restart")})
+        subprocess.run(restart, shell=True, check=True)
+        wait_until_up()
+        admin2 = Client()
+        db2 = admin2.login("admin", "admin")
+        kept = next(c for c in db2["customers"] if c["id"] == fresh["id"])
+        check(kept["notes"] == "Before restart", "changes are still there")
+        hannah2 = Client()
+        hannah2.login("hannah", "demo")
+        status, _ = hannah2.run({"type": "Save", "kind": "Customer", "record": dict(kept, notes="Stale")}, stale)
+        check(status == 409, "an older copy is still refused after the restart")
+        check(hannah.call("session")[2] == "null", "sessions end with a restart")
+
+    print()
+    if FAILURES:
+        sys.exit(f"{len(FAILURES)} check(s) failed")
+    print("All multi-user checks passed")
+
+
+if __name__ == "__main__":
+    main()

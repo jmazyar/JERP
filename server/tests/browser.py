@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Browser tests of the web app on a running JERP company server (Playwright).
+
+    python3 server/tests/browser.py http://localhost:8080
+
+Runs in the official Playwright image, so nothing has to be installed:
+
+    docker run --rm --network <compose network> -v "$PWD/server/tests:/tests:ro" \\
+        mcr.microsoft.com/playwright/python:v1.49.1-noble sh -c \\
+        "pip install -q --break-system-packages playwright==1.49.1 && python3 /tests/browser.py http://app:8080"
+
+The server must run with JERP_MODE=development JERP_START=demo.
+"""
+
+import re
+import socket
+import sys
+import time
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+URL = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8080").rstrip("/") + "/"
+FAILURES = []
+PANICS = []
+
+
+def watch(page, who):
+    """Collect app crashes (Rust panics) printed to the browser console."""
+    page.on("console", lambda m: m.type == "error" and "panicked" in m.text and PANICS.append(f"{who}: {m.text.splitlines()[0][:200]}"))
+    page.on("pageerror", lambda e: PANICS.append(f"{who}: {str(e)[:200]}"))
+    return page
+
+
+def step(what, fn):
+    try:
+        fn()
+        print("  ok   " + what)
+    except Exception as e:  # noqa: BLE001 - report every failure and go on
+        print(f"  FAIL {what}: {str(e).splitlines()[0][:200]}")
+        FAILURES.append(what)
+
+
+def login(page, user, password, url=URL):
+    page.goto(url)
+    card = page.locator(".login-card")
+    expect(card).to_be_visible(timeout=30_000)
+    expect(page.get_by_text("Company server")).to_be_visible()
+    card.locator("input").first.fill(user)
+    card.locator("input[type=password]").fill(password)
+    card.get_by_role("button", name="Sign in").click()
+    expect(page.locator(".sidebar")).to_be_visible(timeout=15_000)
+
+
+def open_first_customer(page):
+    """Both users see the list in the same order, so this is the same record."""
+    page.goto(URL + "#customers")
+    page.locator("tr.clickable").first.click()
+    expect(page.locator(".drawer")).to_be_visible()
+
+
+def notes(page):
+    return page.locator(".drawer .field", has=page.locator(".label", has_text="Notes")).locator("textarea")
+
+
+def save(page):
+    page.locator(".drawer").get_by_role("button", name="Save").click()
+
+
+def toast(page, text, timeout=10_000):
+    expect(page.locator(".toast", has_text=text).first).to_be_visible(timeout=timeout)
+
+
+def advance_until(page, selector, seconds):
+    """Move the page's fake clock a second at a time until selector shows
+    (toasts close by themselves after a few seconds, so don't overshoot)."""
+    for _ in range(seconds):
+        page.clock.run_for(1000)
+        if page.locator(selector).count():
+            return
+    expect(page.locator(selector)).to_be_visible(timeout=1)
+
+
+def main():
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        admin = watch(browser.new_context().new_page(), "admin")
+        hannah = watch(browser.new_context().new_page(), "hannah")
+
+        print("Signing in")
+        step("the login page offers no demo shortcuts on a company server",
+             lambda: (admin.goto(URL), expect(admin.locator(".demo-users")).to_have_count(0, timeout=30_000)))
+        step("a wrong password shows an error", lambda: (
+            admin.locator(".login-card input").first.fill("admin"),
+            admin.locator(".login-card input[type=password]").fill("wrong"),
+            admin.get_by_role("button", name="Sign in").click(),
+            expect(admin.locator(".form-error")).to_contain_text("Wrong username or password", timeout=10_000)))
+        step("admin signs in", lambda: login(admin, "admin", "admin"))
+        step("hannah signs in", lambda: login(hannah, "hannah", "demo"))
+
+        print("Editing and conflicts")
+        changed = f"Changed by admin in the browser at {time.time()}"
+        step("hannah opens a customer", lambda: (open_first_customer(hannah), expect(notes(hannah)).to_be_visible()))
+        step("admin changes and saves the same customer", lambda: (
+            open_first_customer(admin), notes(admin).fill(changed), save(admin), toast(admin, "saved")))
+        step("hannah's older copy is refused with a clear message", lambda: (
+            notes(hannah).fill("Changed by hannah"), save(hannah), toast(hannah, "Someone else changed")))
+        step("after reopening, hannah sees admin's change", lambda: (
+            hannah.keyboard.press("Escape"), hannah.get_by_role("button", name="Discard", exact=True).click(),
+            open_first_customer(hannah),
+            expect(notes(hannah)).to_have_value(changed)))
+        hannah.keyboard.press("Escape")
+
+        print("Colleagues' changes appear by themselves")
+        new_name = f"Browser Test {int(time.time())}"
+        step("admin creates a customer", lambda: (
+            admin.keyboard.press("Escape"), admin.goto(URL + "#customers"),
+            admin.get_by_role("button", name=re.compile("^New")).first.click(),
+            admin.locator(".drawer .field", has=admin.locator(".label", has_text="Name")).locator("input").first.fill(new_name),
+            admin.locator(".drawer").get_by_role("button", name="Create").click(), toast(admin, "created")))
+        step("hannah's open list shows it within 20 seconds", lambda: (
+            hannah.goto(URL + "#customers"),
+            expect(hannah.locator("tr.clickable", has_text=new_name)).to_be_visible(timeout=25_000)))
+
+        print("Period closing")
+        step("admin closes the books up to the end of last month", lambda: (
+            admin.goto(URL + "#reports"), admin.get_by_role("button", name="Close books up to this date").click(),
+            toast(admin, re.compile("Books closed up to|already closed up to"))))
+
+        print("Server console")
+        console = admin.locator(".page", has=admin.locator("h1", has_text="Server console"))
+        step("admin opens the server console and sees the database reachable", lambda: (
+            admin.keyboard.press("Escape"), admin.goto(URL + "#server"),
+            expect(console.locator(".health-item", has_text="Database").locator(".badge")).to_have_text("Reachable", timeout=15_000)))
+        step("the signed-in users table lists hannah", lambda: expect(
+            console.locator("table.sessions tbody tr", has_text="hannah")).to_be_visible(timeout=15_000))
+        backups_before = []
+        step("admin creates a backup and it appears in the list", lambda: (
+            expect(console.locator("table.backups tbody")).not_to_contain_text("Loading", timeout=15_000),
+            backups_before.append(console.locator("table.backups tbody tr", has_text="Manual", has_not_text="Manual restore").count()),
+            console.get_by_role("button", name="Create backup now").click(),
+            toast(admin, "Backup created", timeout=30_000),
+            expect(console.locator("table.backups tbody tr", has_text="Manual", has_not_text="Manual restore")).to_have_count(backups_before[0] + 1, timeout=15_000)))
+
+        print("Data integrity")
+        step("admin runs a full integrity check and sees the areas", lambda: (
+            admin.goto(URL + "#integrity"),
+            admin.get_by_role("button", name="Run full check").click(),
+            expect(admin.get_by_text(re.compile("Last full check"))).to_be_visible(timeout=30_000),
+            expect(admin.locator(".area-grid .area-card").first).to_be_visible(timeout=30_000)))
+
+        print("Approving hours")
+        line = hannah.locator(".approval", has_text=re.compile("hours ·")).first
+        step("hannah approves a project's hours", lambda: (
+            hannah.goto(URL + "#approvals"), expect(line).to_be_visible(timeout=15_000),
+            line.get_by_role("button", name="Approve").click(), toast(hannah, "approved")))
+
+        print("Approval limits")
+        limit = admin.locator(".limit-row")
+        step("admin adds a limit, and it is still there after a reload", lambda: (
+            admin.goto(URL + "#settings"), admin.get_by_role("button", name="Add limit").click(),
+            limit.locator("select").first.select_option(label="Purchase requests"),
+            limit.locator("select").nth(1).select_option(label="Accountant"),
+            limit.locator("input[type=number]").fill("2500"), limit.locator("input[type=checkbox]").check(),
+            admin.get_by_role("button", name="Save settings").click(), toast(admin, "Settings saved"),
+            admin.reload(), expect(limit).to_have_count(1, timeout=30_000),
+            expect(limit.locator("input[type=number]")).to_have_value("2500"), expect(limit.locator("input[type=checkbox]")).to_be_checked(),
+            expect(limit.locator("select").nth(1)).to_have_value("Accountant"),
+            admin.screenshot(path="/tmp/limits.png", full_page=True)))
+
+        print("Unattended screen")
+        idle = browser.new_context()
+        page = watch(idle.new_page(), "emma")
+        page.clock.install()
+        step("an idle screen signs itself out after 30 minutes and hides the data", lambda: (
+            login(page, "emma", "demo"),
+            page.clock.fast_forward("31:00"),
+            advance_until(page, ".login-card", 20),
+            expect(page.locator(".toast", has_text="30 minutes")).to_be_visible()))
+        step("the signed-out screen shows no company data",
+             lambda: expect(page.locator(".sidebar")).to_have_count(0))
+
+        print("On an iPhone (Safari's engine)")
+        # By its IP address: ".app" is a real internet ending, and Safari keeps
+        # no cookies for a server called just "app" (its name in the test).
+        host = urlsplit(URL).hostname
+        phone_url = URL.replace(host, socket.gethostbyname(host), 1)
+        safari = p.webkit.launch()
+        context = safari.new_context(**p.devices["iPhone 14"])
+        phone = watch(context.new_page(), "phone")
+
+        def fits():
+            width = phone.evaluate("[document.documentElement.scrollWidth, window.innerWidth]")
+            assert width[0] <= width[1], f"the page is wider than the screen: {width}"
+
+        step("the app can be put on the home screen", lambda: (
+            phone.goto(phone_url), expect(phone.locator(".login-card")).to_be_visible(timeout=30_000),
+            [(_ for _ in ()).throw(AssertionError(f"{path}: {r.status} {r.headers.get('content-type')}"))
+             for path, kind in (("manifest.webmanifest", "json"), ("icon-180.png", "image/png"), ("icon-512.png", "image/png"))
+             for r in [phone.request.get(phone_url.rstrip("/") + "/" + path)] if r.status != 200 or kind not in r.headers.get("content-type", "")]))
+        step("paul signs in", lambda: login(phone, "paul", "demo", phone_url))
+        for page_name in ("dashboard", "leave", "expenses", "timesheets", "tasks", "calendar", "approvals", "projects"):
+            step(f"{page_name} fits the screen", lambda: (
+                phone.goto(phone_url + "#" + page_name), expect(phone.locator(".page").first).to_be_visible(), phone.wait_for_timeout(300), fits()))
+        step("paul logs time, in fields Safari does not zoom into", lambda: (
+            phone.goto(phone_url + "#timesheets"), phone.get_by_role("button", name=re.compile("^New")).first.tap(),
+            expect(phone.locator(".drawer")).to_be_visible(), fits(),
+            expect(phone.locator(".drawer input").first).to_have_css("font-size", "16px"),
+            phone.locator(".drawer .field", has=phone.locator(".label", has_text="Project")).locator("select").first.select_option(index=1),
+            phone.locator(".drawer").get_by_role("button", name="Create").tap(), toast(phone, "created")))
+        step("his session survives closing and reopening the app", lambda: (
+            phone.reload(), expect(phone.locator(".sidebar")).to_have_count(1, timeout=30_000)))
+        safari.close()
+
+        print("Sign out")
+        step("signing out shows the login page again", lambda: (
+            admin.goto(URL), admin.locator(".user-chip").click(), admin.get_by_role("button", name="Sign out").click(),
+            expect(admin.locator(".login-card")).to_be_visible()))
+        step("the app did not crash in any browser", lambda: (_ for _ in ()).throw(AssertionError("; ".join(PANICS))) if PANICS else None)
+        browser.close()
+
+    print()
+    if FAILURES:
+        sys.exit(f"{len(FAILURES)} browser check(s) failed")
+    print("All browser checks passed")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,19 @@
+[package]
+name = "jerp-core"
+description = "JERP domain model, business rules, reports and demo data (shared by desktop, mobile and web)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+sha2 = "0.10"
+# Password hashing (pure Rust, also runs in WebAssembly).
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+# Exact decimal arithmetic for money (pure Rust, also runs in WebAssembly).
+rust_decimal = { version = "1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

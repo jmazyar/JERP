@@ -1,0 +1,20 @@
+//! JERP — one Rust codebase for desktop, mobile and web.
+
+mod actions;
+mod admin_api;
+mod api;
+mod app;
+mod charts;
+mod components;
+mod entity;
+mod fmt;
+mod focus;
+mod icons;
+mod modals;
+mod pages;
+mod state;
+
+fn main() {
+    console_error_panic_hook::set_once();
+    leptos::mount::mount_to_body(app::App);
+}

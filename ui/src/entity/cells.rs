@@ -1,0 +1,285 @@
+//! What a list shows for each record: cells, sort keys and computed columns.
+
+use std::collections::HashMap;
+
+use jerp_core::money::{add, SumExact};
+use jerp_core::{totals, Bill, Database, DocLine, EntityKind, Field, FieldKind, Id, Invoice};
+use leptos::prelude::*;
+use serde_json::Value;
+
+use crate::fmt;
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum SortKey {
+    Num(f64),
+    Text(String),
+}
+
+impl SortKey {
+    pub(super) fn cmp_key(&self, other: &SortKey) -> std::cmp::Ordering {
+        match (self, other) {
+            (SortKey::Num(a), SortKey::Num(b)) => a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal),
+            (SortKey::Text(a), SortKey::Text(b)) => a.cmp(b),
+            (SortKey::Num(_), SortKey::Text(_)) => std::cmp::Ordering::Less,
+            (SortKey::Text(_), SortKey::Num(_)) => std::cmp::Ordering::Greater,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Cell {
+    pub text: String,
+    pub raw: String,
+    pub sort: SortKey,
+    pub numeric: bool,
+}
+
+impl Cell {
+    fn text(t: String) -> Cell {
+        Cell { raw: t.clone(), sort: SortKey::Text(t.to_lowercase()), text: t, numeric: false }
+    }
+    fn num(t: String, x: f64) -> Cell {
+        Cell { raw: t.clone(), text: t, sort: SortKey::Num(x), numeric: true }
+    }
+    /// A number that this record does not have; sorts before all others.
+    fn none() -> Cell {
+        Cell::num("—".into(), f64::MIN)
+    }
+    /// The number behind the text, when there is one.
+    pub fn number(&self) -> Option<f64> {
+        match self.sort {
+            SortKey::Num(x) if x.is_finite() && x > f64::MIN => Some(x),
+            _ => None,
+        }
+    }
+    /// The cell in a CSV file: numbers and dates in plain form, not as shown.
+    pub(super) fn csv(&self, f: &Field) -> String {
+        match (self.numeric, &f.kind) {
+            (true, _) => self.number().map(fmt::csv_num).unwrap_or_default(),
+            (false, FieldKind::Date) => fmt::csv_text(&self.raw),
+            _ => fmt::csv_text(&self.text),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Row {
+    pub id: Id,
+    pub value: Value,
+    pub cells: Vec<Cell>,
+}
+
+pub fn vstr(v: &Value, key: &str) -> String {
+    match v.get(key) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn vnum(v: &Value, key: &str) -> f64 {
+    v.get(key).and_then(|x| x.as_f64()).unwrap_or(0.0)
+}
+
+pub fn vid(v: &Value, key: &str) -> Option<Id> {
+    v.get(key).and_then(|x| x.as_u64())
+}
+
+fn doc_total(v: &Value) -> f64 {
+    let lines: Vec<DocLine> = serde_json::from_value(v.get("lines").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+    totals(&lines).2
+}
+
+/// Figures that come from other records (balances, stock), added up
+/// in one pass for a whole list instead of once per row.
+#[derive(Clone, PartialEq, Default)]
+pub struct Sums(HashMap<Id, f64>);
+
+impl Sums {
+    pub fn new(d: &Database, kind: EntityKind) -> Sums {
+        use EntityKind as E;
+        fn total(items: impl Iterator<Item = (Option<Id>, f64)>) -> HashMap<Id, f64> {
+            let mut m = HashMap::new();
+            for (id, x) in items {
+                if let Some(id) = id {
+                    let sum = m.entry(id).or_insert(0.0);
+                    *sum = add(*sum, x);
+                }
+            }
+            m
+        }
+        Sums(match kind {
+            E::Customer => total(d.invoices.iter().map(|i| (i.customer_id, i.open_amount()))),
+            E::Vendor => total(d.bills.iter().map(|b| (b.vendor_id, b.open_amount()))),
+            E::Account => d.trial_balance(None, None).iter().map(|r| (r.account_id, r.balance())).collect(),
+            E::Product => d.stock_levels().iter().map(|r| (r.product_id, r.total)).collect(),
+            _ => HashMap::new(),
+        })
+    }
+
+    fn of(&self, id: Id) -> f64 {
+        self.0.get(&id).copied().unwrap_or(0.0)
+    }
+}
+
+/// Display text and sort key of one cell. `sums`: [`Sums::new`] for `kind`.
+pub fn cell(d: &Database, sums: &Sums, kind: EntityKind, f: &Field, v: &Value) -> Cell {
+    let cur = d.settings.currency.as_str();
+    let id = vid(v, "id").unwrap_or(0);
+    match &f.kind {
+        FieldKind::Money => {
+            let x = vnum(v, f.key);
+            Cell::num(fmt::money(x, cur), x)
+        }
+        FieldKind::Number | FieldKind::Integer => {
+            let x = vnum(v, f.key);
+            Cell::num(fmt::num(x), x)
+        }
+        FieldKind::Percent => {
+            let x = vnum(v, f.key);
+            Cell::num(format!("{}%", fmt::num(x)), x)
+        }
+        FieldKind::Date => {
+            let s = vstr(v, f.key);
+            Cell { text: if s.is_empty() { "—".into() } else { fmt::date(&s) }, raw: s.clone(), sort: SortKey::Text(s), numeric: false }
+        }
+        FieldKind::Bool => {
+            let b = v.get(f.key).and_then(|x| x.as_bool()).unwrap_or(false);
+            Cell::text(if b { "Yes".into() } else { "No".into() })
+        }
+        FieldKind::Ref(k) => match vid(v, f.key) {
+            Some(rid) => Cell::text(d.title_of(*k, rid)),
+            None => Cell::text(String::new()),
+        },
+        FieldKind::Select(_) | FieldKind::Status => {
+            let raw = vstr(v, f.key);
+            Cell { text: fmt::humanize(&raw), sort: SortKey::Text(raw.clone()), raw, numeric: false }
+        }
+        FieldKind::Computed => computed(d, sums, kind, f.key, v, id),
+        FieldKind::Lines(_) => Cell::text(format!("{} lines", v.get(f.key).and_then(|a| a.as_array()).map(|a| a.len()).unwrap_or(0))),
+        _ => Cell::text(vstr(v, f.key)),
+    }
+}
+
+fn computed(d: &Database, sums: &Sums, kind: EntityKind, key: &str, v: &Value, id: Id) -> Cell {
+    let cur = d.settings.currency.as_str();
+    let money = |x: f64| Cell::num(fmt::money(x, cur), x);
+    use EntityKind as E;
+    match (kind, key) {
+        (E::JournalEntry, "total") => {
+            let x: f64 = v.get("lines").and_then(|l| l.as_array()).map(|a| a.iter().map(|l| vnum(l, "debit")).sum_exact()).unwrap_or(0.0);
+            money(x)
+        }
+        (_, "total") => money(doc_total(v)),
+        (E::Invoice, "open") => money(serde_json::from_value::<Invoice>(v.clone()).map(|i| i.open_amount()).unwrap_or(0.0)),
+        (E::Bill, "open") => money(serde_json::from_value::<Bill>(v.clone()).map(|b| b.open_amount()).unwrap_or(0.0)),
+        (E::Customer | E::Vendor | E::Account, "balance") => money(sums.of(id)),
+        (E::Product, "on_hand") => {
+            if vstr(v, "kind") == "Service" {
+                Cell::none()
+            } else {
+                let q = sums.of(id);
+                Cell::num(format!("{} {}", fmt::num(q), vstr(v, "unit")), q)
+            }
+        }
+        (E::Asset, "book_value") => money(vnum(v, "cost") - vnum(v, "accumulated_depreciation")),
+        (E::Department, "headcount") => {
+            let n = d.employees.iter().filter(|e| e.department_id == Some(id) && e.status != jerp_core::EmployeeStatus::Terminated).count();
+            Cell::num(n.to_string(), n as f64)
+        }
+        (E::Job, "applicants") => {
+            let n = d.candidates.iter().filter(|c| c.job_id == Some(id)).count();
+            Cell::num(n.to_string(), n as f64)
+        }
+        (E::Lead, "score") => {
+            let score = serde_json::from_value::<jerp_core::Lead>(v.clone()).map(|l| d.lead_score(&l)).unwrap_or(0);
+            Cell::num(score.to_string(), score as f64)
+        }
+        (E::Opportunity, "weighted") => money(vnum(v, "amount") * vnum(v, "probability") / 100.0),
+        (E::Campaign, "leads") => {
+            let r = d.campaign_results(id);
+            Cell::num(format!("{} · {} converted", r.leads, r.converted), r.leads as f64)
+        }
+        (E::Campaign, "won") => money(d.campaign_results(id).won),
+        (E::Campaign, "roi") => match d.campaign_results(id).roi {
+            Some(r) => Cell::num(format!("{r:+.0}%"), r),
+            None => Cell::none(),
+        },
+        (E::Project, "progress") => {
+            let (hours, pct) = d.project_progress(id);
+            Cell::num(format!("{pct}% · {} h", fmt::num(hours)), pct)
+        }
+        (E::Project, "unbilled") => {
+            let h = d.unbilled_hours(id);
+            Cell::num(format!("{} h · {}", fmt::num(h), fmt::money(h * vnum(v, "hourly_rate"), cur)), h)
+        }
+        (E::TimeEntry, "billed") => Cell::text(match vid(v, "invoice_id") {
+            Some(inv) => d.title_of(E::Invoice, inv),
+            None => String::new(),
+        }),
+        (E::BankTransaction, "matched") => {
+            if let Some(p) = vid(v, "payment_id") {
+                Cell::text(d.title_of(E::Payment, p))
+            } else if let Some(a) = vid(v, "account_id") {
+                Cell::text(d.title_of(E::Account, a))
+            } else {
+                Cell::text(String::new())
+            }
+        }
+        (E::Budget, "actual") => {
+            let b: jerp_core::Budget = serde_json::from_value(v.clone()).unwrap_or_default();
+            money(d.budget_actual(&b))
+        }
+        (E::Budget, "used") => {
+            let b: jerp_core::Budget = serde_json::from_value(v.clone()).unwrap_or_default();
+            let pct = if b.amount > 0.0 { d.budget_actual(&b) / b.amount * 100.0 } else { 0.0 };
+            Cell::num(format!("{pct:.0}%"), pct)
+        }
+        (E::PriceList, "customers") => {
+            let n = d.customers.iter().filter(|c| c.price_list_id == Some(id)).count();
+            Cell::num(n.to_string(), n as f64)
+        }
+        (E::Contract, "mrr") => money(serde_json::from_value::<jerp_core::Contract>(v.clone()).map(|c| c.mrr()).unwrap_or(0.0)),
+        (E::Quota, "won") | (E::Quota, "attainment") => {
+            let year = vstr(v, "year");
+            let row = d.quota_rows(&year).into_iter().find(|r| r.quota_id == id).unwrap_or_default();
+            if key == "won" {
+                money(row.won)
+            } else {
+                Cell::num(format!("{:.0}%", row.pct), row.pct)
+            }
+        }
+        (E::Candidate, "interview_score") => {
+            let sc = d.scorecard(id);
+            if sc.interviews == 0 || sc.avg_score == 0.0 {
+                Cell::none()
+            } else {
+                Cell::num(format!("{:.1} ★ · {}", sc.avg_score, sc.interviews), sc.avg_score)
+            }
+        }
+        (E::Inspection, "defect_rate") => {
+            let r = serde_json::from_value::<jerp_core::Inspection>(v.clone()).map(|i| i.defect_rate()).unwrap_or(0.0);
+            Cell::num(format!("{r:.1}%"), r)
+        }
+        _ => Cell::text(String::new()),
+    }
+}
+
+pub(super) fn cell_view(c: Cell, f: &Field) -> AnyView {
+    let badge = matches!(f.kind, FieldKind::Status | FieldKind::Select(_))
+        && matches!(f.key, "status" | "stage" | "kind" | "priority" | "direction" | "role" | "rating");
+    if badge {
+        let cls = fmt::badge_class(&c.raw);
+        return view! { <td><span class=cls>{c.text}</span></td> }.into_any();
+    }
+    if matches!(f.kind, FieldKind::Bool) {
+        let yes = c.raw == "Yes";
+        return view! { <td class="center">{if yes { "✓" } else { "" }}</td> }.into_any();
+    }
+    if c.numeric {
+        view! { <td class="num">{c.text}</td> }.into_any()
+    } else {
+        view! { <td>{c.text}</td> }.into_any()
+    }
+}
