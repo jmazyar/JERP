@@ -48,6 +48,8 @@ The **customer** and **hourly rate** of a project are changed by its project man
 
 <img src="../icons/approvals.svg" width="32" align="right"/>
 
+<img src="../screenshots/approvals.png" alt="Requests waiting for approval" width="100%"/>
+
 **Approvals** collects everything waiting for a decision that you may take: time-off requests, expense claims and job offers (HR, managers), purchase requests (managers, buyers, accountants) and hours (project managers, managers). Your own requests are not listed: someone else has to approve them (see [Approval rules](administration.md#approval-rules)). Click **Approve** or **Reject**, or click the text to open the record first. The sidebar number shows how many are waiting.
 
 ### Report builder

@@ -79,6 +79,8 @@ Applicants whose answers fail a knockout rule are still saved, but go straight t
 
 ### The careers page
 
+<img src="../screenshots/careers.png" alt="Careers page with open jobs" width="100%"/>
+
 <img src="../icons/careers.svg" width="32" align="left"/> Applicants can open the careers page from the sign-in screen (**View our careers page**) without an account. They choose a job, answer the screening questions, write a cover letter, tick the **privacy consent** and click **Send application**. The application arrives in the **Hiring pipeline** as a new candidate in *Applied*, with the consent date stored.
 
 Change the introduction text, the retention period shown in the consent text and the onboarding checklist under **Company settings → Recruiting & careers page**.

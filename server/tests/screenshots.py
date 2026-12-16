@@ -61,6 +61,11 @@ def wait_for_console(page):
     page.mouse.move(0, 0)
 
 
+def show_approval_rules(page):
+    page.get_by_role("heading", name="Approval rules").evaluate("e => e.scrollIntoView({ block: 'start' })")
+    page.evaluate("document.scrollingElement.scrollBy(0, -90)")
+
+
 # (file, user, page, before the picture, viewport, colour scheme)
 SHOTS = [
     ("login", None, "", None, DESKTOP, "light"),
@@ -81,6 +86,10 @@ SHOTS = [
     ("data", "admin", "data", None, DESKTOP, "light"),
     ("integrity", "admin", "integrity", run_integrity, DESKTOP, "light"),
     ("server-console", "admin", "server", wait_for_console, DESKTOP, "light"),
+    ("approvals", "hannah", "approvals", None, DESKTOP, "light"),
+    ("approval-rules", "admin", "settings", show_approval_rules, DESKTOP, "light"),
+    ("stock", "admin", "stock", None, DESKTOP, "light"),
+    ("careers", "admin", "careers", None, DESKTOP, "light"),
     ("mobile", "hannah", "approvals", None, PHONE, "light"),
 ]
 PASSWORDS = {"admin": "admin"}

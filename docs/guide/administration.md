@@ -17,6 +17,8 @@ Company name, address, tax number, currency, default VAT rate, payment terms, in
 
 ### Approval rules
 
+<img src="../screenshots/approval-rules.png" alt="Approval rules in the company settings" width="100%"/>
+
 These are strict by default. An administrator can relax them, for example in a small company.
 
 | Setting | Default | What it means |

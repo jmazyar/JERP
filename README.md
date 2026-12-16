@@ -145,10 +145,33 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 | <img src="docs/screenshots/returns.png" alt="A credited customer return"/> | <img src="docs/screenshots/integrity.png" alt="Data integrity with one card per area"/> |
 | **Server console** | **Data & backup** |
 | <img src="docs/screenshots/server-console.png" alt="Server console with health, activity, users and backups"/> | <img src="docs/screenshots/data.png" alt="Data and backup page"/> |
+| **Approvals** | **Approval rules** |
+| <img src="docs/screenshots/approvals.png" alt="Requests waiting for approval"/> | <img src="docs/screenshots/approval-rules.png" alt="Approval rules in the company settings"/> |
+| **Stock levels** | **Careers page** |
+| <img src="docs/screenshots/stock.png" alt="Stock levels per warehouse"/> | <img src="docs/screenshots/careers.png" alt="Careers page with open jobs"/> |
 
 ---
 
 ## 🚀 Quick start
+
+### Do I need a server?
+
+No. JERP has the same business features with or without one. You need the company server only when several people work on the same data.
+
+| How you use JERP | Where the data is | Good for |
+|---|---|---|
+| **Desktop app** (Windows, macOS, Linux) | a database file on that computer | one person; works offline |
+| **Android app** | the phone's private storage | one person; works offline |
+| **Web version** (GitHub Pages) | that browser only; clearing the site data deletes it | trying JERP out |
+| **[Company server](#option-b-company-server-for-your-team-docker)**, opened in a browser or the desktop app | one shared PostgreSQL database | a team |
+
+Without a server:
+
+- **Devices don't sync.** Each one has its own data. **Export backup** and **Import backup** move it to another device; importing replaces the data there.
+- **Backups are up to you.** Export one regularly. The company server makes them every night.
+- **Working alone?** Under **Company settings → Approval rules**, switch off the second person for salaries and refunds, and allow people to approve their own requests.
+
+You can start without a server and move later: export a backup from the app and import it on the server.
 
 ### Option A: Download the app (recommended)
 
@@ -161,7 +184,7 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 | <img src="docs/icons/desktop.svg" width="24"/> | macOS | `JERP_x.y.z_aarch64.dmg` (Apple Silicon) or `JERP_x.y.z_x64.dmg` (Intel) |
 | <img src="docs/icons/desktop.svg" width="24"/> | Linux | `.AppImage` (any distro), `.deb` (Debian/Ubuntu) or `.rpm` (Fedora/openSUSE) |
 | <img src="docs/icons/mobile.svg" width="24"/> | Android | `JERP-android-universal.apk` |
-| <img src="docs/icons/web.svg" width="24"/> | Web | open the GitHub Pages link of the repository, or host `JERP-web-x.y.z.zip` on any static web server |
+| <img src="docs/icons/web.svg" width="24"/> | Web | open **https://jmazyar.github.io/JERP/** (online after the first release), or host `JERP-web-x.y.z.zip` on any static web server |
 
 3. Install and start JERP, then sign in with **admin / admin**.
 4. Change the admin password under **Users & roles → Set password**.

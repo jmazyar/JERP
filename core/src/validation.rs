@@ -822,27 +822,19 @@ mod tests {
         db
     }
 
-    /// Validation cost follows what changed, not the size of the company.
+    /// A command, validation included, costs what it changed, not the size of
+    /// the company. Only an import checks everything.
     /// Run in release: `cargo test --release -p jerp-core --lib validation_is_fast -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn validation_is_fast_in_a_large_company() {
         let mut db = large_company();
         let timed = |name: &str, db: &mut Database, cmd: Command| {
-            // A copy of its own: a plain clone shares the records, and the
-            // command would copy every list it changes.
-            let mut before = db.clone();
-            for kind in kinds() {
-                with_type!(kind, T => *T::coll_mut(&mut before) = T::coll(db).to_vec().into());
-            }
             let t = std::time::Instant::now();
             run(db, cmd).unwrap();
-            let total = t.elapsed();
-            let t = std::time::Instant::now();
-            db.validate_changes(&before).unwrap();
-            let validation = t.elapsed();
-            println!("{name}: command {total:?}, of which validation {validation:?}");
-            validation
+            let took = t.elapsed();
+            println!("{name}: {took:?}");
+            took
         };
         let mut c = serde_json::to_value(&db.customers[0]).unwrap();
         c["phone"] = json!("+49 30 1234567");
@@ -872,8 +864,8 @@ mod tests {
         let import = t.elapsed();
         println!("whole company (import): {import:?}");
         assert!(import.as_secs() < 5, "import {import:?}");
-        // About 12 ms on 8 cores; the margin is for 2-core CI runners.
-        assert!(save.as_millis() < 50 && pay.as_millis() < 50, "save {save:?}, payment {pay:?}");
+        // Well under 1 ms. Looking at every record takes far longer than the limit.
+        assert!(save.as_millis() < 20 && pay.as_millis() < 20, "save {save:?}, payment {pay:?}");
     }
 
     /// Payroll adds a payslip per employee: the cost grows with those, not
