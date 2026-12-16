@@ -282,16 +282,15 @@ jobs:
           key: android
       - uses: taiki-e/install-action@v2
         with:
-          tool: trunk
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
+          # Not the npm version of the Tauri tool: its Android and iOS projects
+          # call `npm run tauri`, which needs a package.json.
+          tool: trunk,tauri-cli@2
       - name: Generate Android project
         run: |
-          npx --yes @tauri-apps/cli@^2 android init --ci
-          npx --yes @tauri-apps/cli@^2 icon assets/app-icon.png
+          cargo tauri android init --ci
+          cargo tauri icon assets/app-icon.png
       - name: Build APK
-        run: npx --yes @tauri-apps/cli@^2 android build --apk --ci
+        run: cargo tauri android build --apk --ci
       - name: Sign APK
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -353,15 +352,14 @@ jobs:
           key: ios
       - uses: taiki-e/install-action@v2
         with:
-          tool: trunk
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
+          # Not the npm version of the Tauri tool: its Android and iOS projects
+          # call `npm run tauri`, which needs a package.json.
+          tool: trunk,tauri-cli@2
       - name: Build IPA
         run: |
-          npx --yes @tauri-apps/cli@^2 ios init --ci
-          npx --yes @tauri-apps/cli@^2 icon assets/app-icon.png
-          npx --yes @tauri-apps/cli@^2 ios build --ci --export-method app-store-connect
+          cargo tauri ios init --ci
+          cargo tauri icon assets/app-icon.png
+          cargo tauri ios build --ci --export-method app-store-connect
           mkdir -p out && find src-tauri/gen/apple -name '*.ipa' -exec cp {} out/ \;
       - uses: actions/upload-artifact@v6
         with:
