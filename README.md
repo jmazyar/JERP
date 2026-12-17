@@ -2,7 +2,7 @@
 
 <a id="jerp"></a>
 
-# <img src="docs/icons/logo-128.png" width="28" align="center" alt="" /> JERP
+# <img src="docs/icons/logo-128.png" width="36" height="36" align="absmiddle" alt="" /> JERP
 
 **All-in-one business software: ERP, CRM and HR (with payroll and recruiting) in one app.**
 
