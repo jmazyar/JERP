@@ -17,6 +17,7 @@ pub(super) fn check(db: &Database) -> AreaReport {
     let jes: HashMap<Id, &JournalEntry> = db.journal_entries.iter().map(|j| (j.id, j)).collect();
     let acct = |c: &str| db.acct(c).ok();
     let (wages, tax, social, payable) = (acct("6000"), acct("2200"), acct("2210"), acct("2300"));
+    let (employer, other) = (acct("6050"), acct("2220"));
     let employees: HashMap<Id, &Employee> = db.employees.iter().map(|e| (e.id, e)).collect();
 
     let mut seen: HashMap<(Id, &str), &Payslip> = HashMap::new();
@@ -43,20 +44,22 @@ pub(super) fn check(db: &Database) -> AreaReport {
         } else {
             r.add(Finding::new(Severity::Warning, AREA, format!("Payslip {} has no employee.", p.number)).on(p).fix("Report it; payslips are always made for an employee by the payroll run."));
         }
-        let net = money::num(dsum([p.gross, -p.income_tax, -p.social_security]));
+        let net = money::num(dsum([p.gross, -p.income_tax, -p.social_security, -p.other_deductions]));
         if !money::same(net, p.net) {
             r.add(
                 Finding::new(
                     Severity::Critical,
                     AREA,
-                    format!("Payslip {} of {who}: net pay {} is not gross {} minus deductions {}.", p.number, amount(p.net), amount(p.gross), amount(p.income_tax + p.social_security)),
+                    format!("Payslip {} of {who}: net pay {} is not gross {} minus deductions {}.", p.number, amount(p.net), amount(p.gross), amount(p.income_tax + p.social_security + p.other_deductions)),
                 )
                 .on(p)
                 .amounts(net, p.net)
                 .fix("Post a correcting journal entry for the difference and settle it with the employee in the next payroll."),
             );
         }
-        if p.gross < 0.0 || p.income_tax < 0.0 || p.social_security < 0.0 {
+        // Too much tax or contributions can be paid back during the year.
+        let refunds = p.by_provider || !p.rules.is_empty();
+        if p.gross < 0.0 || p.other_deductions < 0.0 || p.employer_contributions < 0.0 || (!refunds && (p.income_tax < 0.0 || p.social_security < 0.0)) {
             r.add(
                 Finding::new(Severity::Critical, AREA, format!("Payslip {} of {who} has a negative amount.", p.number))
                     .on(p)
@@ -93,7 +96,9 @@ pub(super) fn check(db: &Database) -> AreaReport {
         for (what, code, total, booked) in [
             ("gross wages", "6000", sum(|p| p.gross), je_net_debit(je, wages)),
             ("income tax", "2200", sum(|p| p.income_tax), -je_net_debit(je, tax)),
-            ("social security", "2210", sum(|p| p.social_security), -je_net_debit(je, social)),
+            ("employer contributions", "6050", sum(|p| p.employer_contributions), je_net_debit(je, employer)),
+            ("other deductions", "2220", sum(|p| p.other_deductions), -je_net_debit(je, other)),
+            ("social security", "2210", sum(|p| crate::money::add(p.social_security, p.employer_contributions)), -je_net_debit(je, social)),
             ("net pay", "2300", sum(|p| p.net), -je_net_debit(je, payable)),
         ] {
             if !money::same(total, booked) {

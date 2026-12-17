@@ -17,9 +17,9 @@ pub const CUSTOMER_CREDITS: &str = "2150";
 
 /// The accounts JERP itself posts to or checks, found by their code. Their
 /// code and type cannot be changed.
-pub(crate) const ENGINE_ACCOUNTS: [&str; 23] = [
-    "1000", "1100", "1200", "1400", "1500", "1590", "2000", "2050", "2100", CUSTOMER_CREDITS, "2200", "2210", "2300", "2400",
-    "4000", "5000", "5100", "6000", "6300", "6400", "6700", "6800", "6900",
+pub(crate) const ENGINE_ACCOUNTS: [&str; 25] = [
+    "1000", "1100", "1200", "1400", "1500", "1590", "2000", "2050", "2100", CUSTOMER_CREDITS, "2200", "2210", "2220", "2300", "2400",
+    "4000", "5000", "5100", "6000", "6050", "6300", "6400", "6700", "6800", "6900",
 ];
 
 /// The standard chart of accounts. Codes are referenced by the posting logic.
@@ -37,7 +37,8 @@ pub fn default_accounts() -> Vec<Account> {
         acc("2100", "Output VAT", Liability, "VAT charged to customers"),
         acc(CUSTOMER_CREDITS, "Customer credits", Liability, "Credit notes not yet set against invoices or refunded"),
         acc("2200", "Income tax payable", Liability, "Withheld employee income tax"),
-        acc("2210", "Social security payable", Liability, "Withheld social contributions"),
+        acc("2210", "Social security payable", Liability, "Social contributions of employees and employer"),
+        acc("2220", "Other payroll deductions", Liability, "Withheld from salaries for others, such as pensions or garnishments"),
         acc("2300", "Salaries payable", Liability, "Net salaries to pay"),
         acc("2400", "Employee reimbursements", Liability, "Approved expense claims to pay"),
         acc("3000", "Share capital", Equity, "Owner investment"),
@@ -47,6 +48,7 @@ pub fn default_accounts() -> Vec<Account> {
         acc("5000", "Cost of goods sold", Expense, "Inventory cost of delivered goods"),
         acc("5100", "Inventory adjustments", Expense, "Shrinkage, write-offs and count differences"),
         acc("6000", "Salaries and wages", Expense, "Gross payroll"),
+        acc("6050", "Employer payroll costs", Expense, "Social contributions and taxes paid by the employer"),
         acc("6100", "Rent", Expense, ""),
         acc("6200", "Utilities", Expense, ""),
         acc("6300", "Travel and expenses", Expense, "Reimbursed employee expenses"),

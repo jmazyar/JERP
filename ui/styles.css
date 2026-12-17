@@ -764,6 +764,7 @@ td.neg, .num.neg { color: var(--red); font-weight: 600; }
 
 /* ───────────── report builder, quotas ───────────── */
 .builder-out { align-items: start; }
+.payroll-preview tfoot td { border-top: 2px solid var(--border); font-weight: 650; }
 .table.report tfoot th { border-top: 2px solid var(--border); }
 .stage-bar.link { display: block; width: 100%; background: none; border: 0; padding: 4px 0; text-align: left; cursor: pointer; color: inherit; }
 .stage-bar.link:hover .stage-label span:first-child { color: var(--brand); }

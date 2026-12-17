@@ -197,6 +197,7 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>, drafts:
     };
     let waiting = matches!(status.as_deref(), Some("Pending" | "Submitted"));
     let approval = if waiting && !is_new { st.db.with_untracked(|d| d.approval_note(kind, id)) } else { None };
+    let credit = if kind == EntityKind::SalesOrder && !is_new { st.db.with_untracked(|d| d.credit_note(id)) } else { None };
     let deletable = !is_new && !locked && can_edit && m.creatable;
 
     let save = move |_| {
@@ -269,6 +270,7 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>, drafts:
             {locked.then(|| view! {
                 <div class="notice"><Icon name="lock"/>"This record has been processed and is read-only. Use the actions below to continue."</div>
             })}
+            {credit.map(|text| view! { <div class="notice"><Icon name="alert"/>{text}</div> })}
             {approval.map(|text| view! { <div class="notice"><Icon name="check-circle"/>{text}</div> })}
             <div class="drawer-body">
                 <div class="form-grid">{form}</div>

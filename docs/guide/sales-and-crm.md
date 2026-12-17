@@ -38,7 +38,7 @@ Every CRM record has an **owner**. New records belong to you unless you choose s
 3. Open a deal to set the amount, close date, contact, next step and campaign. Add **products** if you like: the amount then follows the product lines.
 4. The panel shows the **weighted amount** (amount × probability) and the **forecast category**: *Pipeline*, *Best case* (Proposal), *Commit* (Negotiation), *Closed*.
 5. Click **Create quote**. JERP creates a quotation under **Quotes & orders** with the deal's products, or one line with the deal amount, and moves the deal to *Proposal*.
-6. When the customer accepts, open the quote (**Open quote**) and click **Confirm order**. The deal is marked **Closed won** automatically. Use **Lost** if the customer says no and note the lost reason.
+6. When the customer accepts, open the quote (**Open quote**) and click **Confirm order**. The deal is marked **Closed won** automatically, for the net value of the confirmed order. Your original estimate stays in **Amount**. If the order is cancelled later, the deal counts with what is left of it. A deal you mark as won yourself, without an order, counts with its estimate. Use **Lost** if the customer says no and note the lost reason.
 
 Use the **All owners** list above the board to see one salesperson's deals, or switch to the **List** view.
 
@@ -101,6 +101,16 @@ Open **Sales forecast** and choose **3**, **6** or **12** months.
 | 6 | open the invoice | **Register payment** | Enter the amount, date and method. Partial payments are allowed. |
 
 > **Shortcut:** on an account, click **New quote** or **New invoice** and the customer is filled in for you. On an order that came from a deal, **Open opportunity** takes you back to it.
+
+### Credit limits
+
+Finance or a manager sets a **Credit limit** on an account (0 = no limit); sales staff see it but cannot change it. When a quotation is confirmed, JERP adds up, with tax, the customer's open invoices and confirmed orders that are not invoiced yet, less credit notes not used or refunded. If the new order goes over the limit, the order says so, and **Company settings → Orders over a customer's credit limit** decides what happens:
+
+- **Confirm, with a warning** (default): the order is confirmed; the message and the audit log name the amount.
+- **Only managers and finance confirm**: salespeople are refused.
+- **Cannot be confirmed**: the customer pays first, or finance raises the limit.
+
+The limit is checked when a quotation is confirmed. Invoices written without an order, and contract or project invoices, are not stopped, but they count towards the limit once they are posted.
 
 ### Print or e-mail an invoice
 

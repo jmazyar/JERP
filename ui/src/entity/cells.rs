@@ -196,6 +196,7 @@ fn computed(d: &Database, sums: &Sums, kind: EntityKind, key: &str, v: &Value, i
             let score = serde_json::from_value::<jerp_core::Lead>(v.clone()).map(|l| d.lead_score(&l)).unwrap_or(0);
             Cell::num(score.to_string(), score as f64)
         }
+        (E::Opportunity, "won") => money(d.get::<jerp_core::Opportunity>(id).filter(|o| o.stage == jerp_core::OppStage::ClosedWon).map_or(0.0, |o| o.value())),
         (E::Opportunity, "weighted") => money(vnum(v, "amount") * vnum(v, "probability") / 100.0),
         (E::Campaign, "leads") => {
             let r = d.campaign_results(id);

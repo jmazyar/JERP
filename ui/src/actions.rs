@@ -603,6 +603,17 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
         E::Employee => {
             a.push(act("Request time off", "calendar", false, ActKind::New { kind: E::LeaveRequest, prefill: json!({"employee_id": id}) }));
             a.push(act("New review", "award", false, ActKind::New { kind: E::Review, prefill: json!({"employee_id": id, "reviewer_id": vid(v, "manager_id")}) }));
+            a.push(act("New pay item", "coins", false, ActKind::New { kind: E::PayItem, prefill: json!({"employee_id": id}) }));
+        }
+        E::PayrollRules => {
+            // Next year's rates start from this year's.
+            let mut next = v.clone();
+            next["id"] = json!(0);
+            for key in ["valid_from", "valid_to"] {
+                let date = vstr(v, key);
+                next[key] = json!(if date.is_empty() { date } else { jerp_core::util::add_months(&date, 12) });
+            }
+            a.push(act("Rates of the next year", "plus", false, ActKind::New { kind, prefill: next }));
         }
         E::Payslip => a.push(act("Print payslip", "printer", true, ActKind::Payslip(id))),
         E::User => {

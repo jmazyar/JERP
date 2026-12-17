@@ -10,7 +10,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use crate::db::{Database, Table};
 use crate::model::*;
 use crate::seed::ENGINE_ACCOUNTS;
-use crate::util::{add_days, is_email, working_days};
+use crate::util::{AccountingPeriod, add_days, is_email, working_days};
 
 pub trait Hooks {
     /// Human readable label (used in dropdowns, search and audit log).
@@ -96,6 +96,8 @@ record!(Employee, employees, Employee);
 record!(LeaveRequest, leave_requests, LeaveRequest);
 record!(ExpenseClaim, expense_claims, ExpenseClaim);
 record!(Payslip, payslips, Payslip);
+record!(PayrollRules, payroll_rules, PayrollRules);
+record!(PayItem, pay_items, PayItem);
 record!(Job, jobs, Job);
 record!(Candidate, candidates, Candidate);
 record!(Interview, interviews, Interview);
@@ -150,6 +152,8 @@ macro_rules! with_type {
             EntityKind::LeaveRequest => { type $t = LeaveRequest; $e }
             EntityKind::ExpenseClaim => { type $t = ExpenseClaim; $e }
             EntityKind::Payslip => { type $t = Payslip; $e }
+            EntityKind::PayrollRules => { type $t = PayrollRules; $e }
+            EntityKind::PayItem => { type $t = PayItem; $e }
             EntityKind::Job => { type $t = Job; $e }
             EntityKind::Candidate => { type $t = Candidate; $e }
             EntityKind::Interview => { type $t = Interview; $e }
@@ -343,6 +347,10 @@ impl Hooks for Opportunity {
         if self.amount < 0.0 {
             return Err("Amount cannot be negative".into());
         }
+        self.won_amount = match self.stage {
+            OppStage::ClosedWon => self.won_amount.or_else(|| db.confirmed_value(self.id)),
+            _ => None,
+        };
         self.probability = match self.stage {
             OppStage::ClosedWon => 100.0,
             OppStage::ClosedLost => 0.0,
@@ -362,8 +370,12 @@ impl Hooks for Opportunity {
             Some(o) => {
                 self.number = o.number.clone();
                 self.quote_id = o.quote_id;
+                self.won_amount = o.won_amount;
             }
-            None => self.quote_id = None,
+            None => {
+                self.quote_id = None;
+                self.won_amount = None;
+            }
         }
     }
 }
@@ -898,6 +910,17 @@ impl Hooks for Employee {
         if self.salary < 0.0 {
             return Err("Salary cannot be negative".into());
         }
+        if self.tax_credit < 0.0 || self.opening_gross < 0.0 || self.opening_taxable < 0.0 {
+            return Err("The tax credit and the pay before JERP cannot be negative".into());
+        }
+        self.opening_year = self.opening_year.trim().to_string();
+        let year = &self.opening_year;
+        if !year.is_empty() && (year.len() != 4 || year.parse::<u32>().is_err()) {
+            return Err("The tax year of the pay before JERP must look like 2026".into());
+        }
+        if year.is_empty() && [self.opening_gross, self.opening_taxable, self.opening_tax].iter().any(|x| *x != 0.0) {
+            return Err("Enter the tax year of the pay before JERP".into());
+        }
         if !self.exit_date.is_empty() && !self.hire_date.is_empty() && self.exit_date < self.hire_date {
             return Err("The last working day cannot be before the hire date".into());
         }
@@ -992,6 +1015,79 @@ impl Hooks for Payslip {
     }
     fn locked(&self) -> bool {
         true
+    }
+}
+
+impl Hooks for PayrollRules {
+    fn title(&self) -> String {
+        format!("{} from {}", self.name, self.valid_from.get(..7).unwrap_or("?"))
+    }
+    fn check(&mut self, db: &Database) -> Result<(), String> {
+        self.name = self.name.trim().to_string();
+        required(&self.name, "Name")?;
+        required(&self.valid_from, "Valid from")?;
+        if self.year_start_month == 0 {
+            self.year_start_month = 1;
+        }
+        if self.year_start_month > 12 {
+            return Err("The tax year begins in a month from 1 to 12".into());
+        }
+        let month = |s: &str| AccountingPeriod::of_date(s);
+        for r in db.payroll_rules.iter().filter(|r| r.id != self.id) {
+            if r.name == self.name && month(&r.valid_from) == month(&self.valid_from) {
+                return Err(format!("There are already rates of '{}' for this time", self.name));
+            }
+            if self.is_default && r.is_default && r.name != self.name {
+                return Err(format!("'{}' is the default already. Change that first", r.name));
+            }
+        }
+        if !self.lines.iter().any(|l| l.kind != RuleKind::Allowance) {
+            return Err("Add at least one rate".into());
+        }
+        for l in &mut self.lines {
+            l.name = l.name.trim().to_string();
+            if l.name.is_empty() {
+                l.name = crate::schema::humanize(l.kind.as_str());
+            }
+            let contribution = matches!(l.kind, RuleKind::Social | RuleKind::Employer);
+            let problem = if l.above < 0.0 || l.up_to < 0.0 || l.amount < 0.0 || l.minimum < 0.0 {
+                "amounts cannot be negative"
+            } else if !(0.0..=100.0).contains(&l.rate) {
+                "the rate must be from 0 to 100 %"
+            } else if l.up_to > 0.0 && l.up_to <= l.above {
+                "'Up to' must be more than 'Above', or 0 for no limit"
+            } else if l.minimum > 0.0 && (!contribution || l.per != RulePeriod::Month) {
+                "only monthly contributions can have a lowest base"
+            } else if l.lowers_tax && l.kind != RuleKind::Social {
+                "only what employees contribute can lower the tax"
+            } else {
+                continue;
+            };
+            return Err(format!("{}: {problem}", l.name));
+        }
+        Ok(())
+    }
+}
+
+impl Hooks for PayItem {
+    fn title(&self) -> String {
+        self.name.clone()
+    }
+    fn check(&mut self, _db: &Database) -> Result<(), String> {
+        need(&self.employee_id, "Employee")?;
+        self.name = self.name.trim().to_string();
+        required(&self.name, "Name")?;
+        required(&self.start_date, "From")?;
+        if self.amount < 0.0 || self.percent < 0.0 {
+            return Err("Enter a positive amount, and choose whether it is paid or deducted".into());
+        }
+        if self.amount == 0.0 && self.percent == 0.0 {
+            return Err("Enter an amount or a percentage of the salary".into());
+        }
+        if !self.monthly {
+            self.end_date.clear();
+        }
+        Ok(())
     }
 }
 

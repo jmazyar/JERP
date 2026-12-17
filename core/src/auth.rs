@@ -353,7 +353,7 @@ impl EntityKind {
             | E::Budget => Module::Finance,
             E::Asset => Module::Assets,
             E::Department | E::Employee | E::LeaveRequest | E::ExpenseClaim | E::Review => Module::Hr,
-            E::Payslip => Module::Payroll,
+            E::Payslip | E::PayrollRules | E::PayItem => Module::Payroll,
             E::Job | E::Candidate | E::Interview | E::Offer | E::EmailTemplate => Module::Recruiting,
             E::Project | E::Task | E::TimeEntry => Module::Projects,
             E::User => Module::Admin,
@@ -419,7 +419,13 @@ impl Database {
         if !role.can(Module::Payroll) {
             for e in &mut d.employees {
                 e.salary = 0.0;
-                e.iban.clear();
+                e.payroll_rules_id = None;
+                for amount in [&mut e.extra_allowance, &mut e.tax_credit, &mut e.opening_gross, &mut e.opening_taxable, &mut e.opening_tax] {
+                    *amount = 0.0;
+                }
+                for private in [&mut e.iban, &mut e.bank_code, &mut e.opening_year] {
+                    private.clear();
+                }
             }
         }
         if !role.manages_people() {
@@ -490,8 +496,10 @@ impl Role {
 }
 
 /// Record kinds that only some roles see at all.
-const HIDEABLE: [EntityKind; 13] = [
+const HIDEABLE: [EntityKind; 15] = [
     EntityKind::Payslip,
+    EntityKind::PayrollRules,
+    EntityKind::PayItem,
     EntityKind::Candidate,
     EntityKind::Interview,
     EntityKind::Offer,
@@ -514,7 +522,7 @@ pub fn hides(role: Role, kind: EntityKind) -> bool {
     use EntityKind as K;
     let none_of = |modules: &[Module]| !modules.iter().any(|m| role.can(*m));
     match kind {
-        K::Payslip => none_of(&[Module::Payroll]),
+        K::Payslip | K::PayrollRules | K::PayItem => none_of(&[Module::Payroll]),
         K::Candidate | K::Interview | K::Offer | K::EmailTemplate => none_of(&[Module::Recruiting]),
         K::JournalEntry | K::BankTransaction | K::Budget | K::Payment => none_of(&[Module::Finance]),
         K::Invoice => none_of(&[Module::Finance, Module::Sales, Module::Projects]),

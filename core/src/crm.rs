@@ -309,17 +309,51 @@ impl Database {
         Ok(Outcome::new(format!("Quote {number} created"), Some(EntityKind::SalesOrder), Some(quote)))
     }
 
-    /// When a quote is confirmed its opportunity is won. Returns its name.
+    /// Net value of an opportunity's confirmed orders; `None` without any.
+    pub(crate) fn confirmed_value(&self, opportunity: crate::model::Id) -> Option<f64> {
+        let mut orders = self
+            .sales_orders
+            .iter()
+            .filter(|q| q.opportunity_id == Some(opportunity) && !matches!(q.status, OrderStatus::Quotation | OrderStatus::Cancelled))
+            .map(|q| totals(&q.lines).0)
+            .peekable();
+        orders.peek()?;
+        Some(round2(orders.sum_exact()))
+    }
+
+    /// When a quote is confirmed its opportunity is won, for the value of the
+    /// order. Returns its name.
     pub(crate) fn win_from_quote(&mut self, ctx: &Ctx, so_id: crate::model::Id) -> Option<String> {
         let oid = self.get::<SalesOrder>(so_id)?.opportunity_id?;
+        let value = self.confirmed_value(oid);
         let o = self.get_mut::<Opportunity>(oid)?;
-        if o.stage.is_closed() {
-            return None;
+        let newly = !o.stage.is_closed();
+        if newly {
+            o.stage = OppStage::ClosedWon;
+            o.probability = 100.0;
+            o.close_date = ctx.today.clone();
         }
-        o.stage = OppStage::ClosedWon;
-        o.probability = 100.0;
-        o.close_date = ctx.today.clone();
-        Some(o.name.clone())
+        if o.stage == OppStage::ClosedWon {
+            o.won_amount = value;
+        }
+        newly.then(|| o.name.clone())
+    }
+
+    /// A confirmed order was cancelled: a won deal is worth what is left.
+    /// Returns a note about it.
+    pub(crate) fn unwin_order(&mut self, opportunity: Option<crate::model::Id>) -> String {
+        let Some(id) = opportunity else { return String::new() };
+        let left = self.confirmed_value(id).unwrap_or(0.0);
+        match self.get_mut::<Opportunity>(id) {
+            Some(o) if o.stage == OppStage::ClosedWon => {
+                o.won_amount = Some(left);
+                match left == 0.0 {
+                    true => format!(" · the opportunity '{}' is still marked as won, with no order left. Reopen it, or mark it as lost, if the deal is off", o.name),
+                    false => format!(" · the opportunity '{}' is now worth {left:.2}", o.name),
+                }
+            }
+            _ => String::new(),
+        }
     }
 
     /// Board moves and status buttons for leads, opportunities, cases and activities.
@@ -347,8 +381,10 @@ impl Database {
             }
             EntityKind::Opportunity => {
                 let s = OppStage::parse(stage).ok_or("Unknown stage")?;
+                let confirmed = self.confirmed_value(id);
                 let o = self.get_mut::<Opportunity>(id).ok_or("Opportunity not found")?;
                 o.stage = s;
+                o.won_amount = confirmed.filter(|_| s == OppStage::ClosedWon);
                 o.probability = s.probability();
                 if s.is_closed() {
                     o.close_date = today;
@@ -439,7 +475,7 @@ impl Database {
             .iter()
             .map(|s| {
                 let opps: Vec<&Opportunity> = self.opportunities.iter().filter(|o| o.stage.as_str() == *s).collect();
-                (s.to_string(), round2(opps.iter().map(|o| o.amount).sum_exact()), opps.len())
+                (s.to_string(), round2(opps.iter().map(|o| o.value()).sum_exact()), opps.len())
             })
             .collect()
     }
@@ -465,7 +501,7 @@ impl Database {
             }
             let Some(r) = rows.iter_mut().find(|r| r.period == p) else { continue };
             match o.stage.forecast_category() {
-                "Closed" => r.closed += o.amount,
+                "Closed" => r.closed += o.value(),
                 "Commit" => r.commit += o.amount,
                 "Best case" => r.best_case += o.amount,
                 _ => r.pipeline += o.amount,
@@ -491,7 +527,7 @@ impl Database {
         let won: Vec<&Opportunity> =
             self.opportunities.iter().filter(|o| o.stage == OppStage::ClosedWon).filter(this_year).collect();
         let lost = self.opportunities.iter().filter(|o| o.stage == OppStage::ClosedLost).filter(this_year).count();
-        let won_sum: f64 = won.iter().map(|o| o.amount).sum_exact();
+        let won_sum: f64 = won.iter().map(|o| o.value()).sum_exact();
         let converted = self.leads.iter().filter(|l| l.status == LeadStatus::Converted).count();
         let resolved: Vec<&Case> =
             self.cases.iter().filter(|c| !c.is_open() && !c.resolved_on.is_empty() && !c.opened_on.is_empty()).collect();
@@ -551,7 +587,7 @@ impl Database {
                     open_deals: open.len(),
                     open: round2(open.iter().map(|o| o.amount).sum_exact()),
                     weighted: round2(open.iter().map(|o| o.weighted()).sum_exact()),
-                    won_ytd: round2(won.iter().map(|o| o.amount).sum_exact()),
+                    won_ytd: round2(won.iter().map(|o| o.value()).sum_exact()),
                     win_rate: pct(won.len() as f64, (won.len() + lost) as f64),
                 }
             })
@@ -577,7 +613,7 @@ impl Database {
         let s = Some(id);
         let leads: Vec<&Lead> = self.leads.iter().filter(|l| l.campaign_id == s).collect();
         let opps: Vec<&Opportunity> = self.opportunities.iter().filter(|o| o.campaign_id == s).collect();
-        let won: f64 = opps.iter().filter(|o| o.stage == OppStage::ClosedWon).map(|o| o.amount).sum_exact();
+        let won: f64 = opps.iter().filter(|o| o.stage == OppStage::ClosedWon).map(|o| o.value()).sum_exact();
         let cost = self.get::<Campaign>(id).map(|c| c.actual_cost).unwrap_or(0.0);
         CampaignResult {
             leads: leads.len(),

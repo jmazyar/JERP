@@ -19,6 +19,10 @@
 #    scripts/test.sh screenshots  retake the guides' pictures (docs/screenshots/)
 #
 #  Run "quick" before every commit, "full" before a release.
+#  Leaves half of the computer free: the tests use half of Docker's processors
+#  and at most half of its memory per container. To change that:
+#    JERP_TEST_CPUS=2 JERP_TEST_MEMORY=4g scripts/test.sh quick
+#
 #  Uses port 18080 (JERP_TEST_PORT) and the Docker project "jerp-test".
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
@@ -37,10 +41,22 @@ step() { # step "name" command...: run, remember failures, go on
   if "$@"; then echo "✓ $name"; else echo "✗ $name"; FAILED+=("$name"); fi
 }
 
+# ── Limits, so that the tests never take the whole computer ─────────────────
+read -r ALL_CPUS ALL_MEMORY < <(docker info --format '{{.NCPU}} {{.MemTotal}}')
+CPUS=${JERP_TEST_CPUS:-$(( ALL_CPUS > 1 ? ALL_CPUS / 2 : 1 ))}
+MEMORY=${JERP_TEST_MEMORY:-$(( ALL_MEMORY / 2 / 1048576 ))m}
+# Compilers at the same time: each needs a processor and up to 2 GB. This is
+# the only limit that also holds while Docker builds an image.
+JOBS=$(( CPUS > 1 ? CPUS - 1 : 1 ))
+export JERP_BUILD_JOBS=$JOBS
+echo "Limits: $CPUS processors, $MEMORY memory per container, $JOBS compilers at a time"
+limited() { docker run --rm --cpus "$CPUS" --memory "$MEMORY" --memory-swap "$MEMORY" "$@"; }
+
 # ── The build container (Rust, WebAssembly, desktop libraries) ──────────────
 dev() {
   docker image inspect jerp-dev >/dev/null 2>&1 || docker build -q -t jerp-dev -f docker/dev.Dockerfile docker >/dev/null
-  docker run --rm -e PROPTEST_CASES -v "$ROOT":/w -v jerp-cargo:/usr/local/cargo/registry jerp-dev \
+  # Without incremental builds: they would add gigabytes to target/ every time.
+  limited -e PROPTEST_CASES -e CARGO_BUILD_JOBS="$JOBS" -e RUST_TEST_THREADS="$JOBS" -e CARGO_INCREMENTAL=0 -v "$ROOT":/w -v jerp-cargo:/usr/local/cargo/registry jerp-dev \
     sh -c "$*; rc=\$?; chown -R $(id -u):$(id -g) /w/target /w/Cargo.lock 2>/dev/null; exit \$rc"
 }
 
@@ -71,7 +87,11 @@ prepare() { # prepare [session minutes]: settings and backup folder
     || docker run --rm -v "$ROOT":/w debian:bookworm-slim sh -c "mkdir -p /w/backups && chown 10001 /w/backups"
   stack down -v >/dev/null 2>&1 || true
 }
-start() { prepare "$@"; stack up -d --build --wait db app; }
+up() { # up [options]: start the database and the server, with the limits
+  stack up -d "$@" --wait db app
+  docker update --cpus "$CPUS" --memory "$MEMORY" --memory-swap "$MEMORY" $(stack ps -q db app) >/dev/null
+}
+start() { prepare "$@"; up --build; }
 stop() { stack down -v >/dev/null 2>&1 || true; }
 
 server() {
@@ -87,7 +107,7 @@ server() {
 
 browser() {
   start
-  step "Real browser" docker run --rm --network "${PROJECT}_default" -v "$ROOT/server/tests:/tests:ro" \
+  step "Real browser" limited --network "${PROJECT}_default" -v "$ROOT/server/tests:/tests:ro" \
     mcr.microsoft.com/playwright/python:v1.49.1-noble \
     sh -c "{ pip install -q --break-system-packages playwright==1.49.1 >/tmp/pip.log 2>&1 || { cat /tmp/pip.log; exit 1; }; } && python3 /tests/browser.py http://app:8080"
   step "Compressed web files" sh -c "curl -sf -o /dev/null -D - -H 'accept-encoding: gzip' http://localhost:$PORT/ | grep -qi 'content-encoding: gzip'"
@@ -97,7 +117,7 @@ browser() {
 screenshots() {
   start
   # The browser runs as root in its container: hand the pictures back afterwards.
-  step "Screenshots" docker run --rm --network "${PROJECT}_default" -v "$ROOT/server/tests:/tests:ro" \
+  step "Screenshots" limited --network "${PROJECT}_default" -v "$ROOT/server/tests:/tests:ro" \
     -v "$ROOT/docs/screenshots:/out" mcr.microsoft.com/playwright/python:v1.49.1-noble \
     sh -c "{ pip install -q --break-system-packages playwright==1.49.1 >/tmp/pip.log 2>&1 || { cat /tmp/pip.log; exit 1; }; } && python3 /tests/screenshots.py http://app:8080 /out; rc=\$?; chown -R $(id -u):$(id -g) /out; exit \$rc"
   stop
@@ -109,11 +129,14 @@ scale() {
   if [ -n "$last" ]; then
     prepare
     mkdir "$WORK/old" && git archive "$last" | tar -x -C "$WORK/old"
-    docker build -q -t jerp-server:upgrade-from -f "$WORK/old/docker/server.Dockerfile" "$WORK/old" >/dev/null
-    JERP_IMAGE=jerp-server:upgrade-from stack up -d --no-build db app
+    # Releases from before this limit existed do not know it: add it.
+    grep -q BUILD_JOBS "$WORK/old/docker/server.Dockerfile" \
+      || sed -i.bak "s|^WORKDIR /src\$|&\nENV CARGO_BUILD_JOBS=$JOBS|" "$WORK/old/docker/server.Dockerfile"
+    docker build -q --build-arg BUILD_JOBS="$JOBS" -t jerp-server:upgrade-from -f "$WORK/old/docker/server.Dockerfile" "$WORK/old" >/dev/null
+    JERP_IMAGE=jerp-server:upgrade-from up --no-build
     step "Upgrade from $last (before)" sh -c "cd server/tests && python3 upgrade.py before http://localhost:$PORT"
     stack rm -sf app >/dev/null
-    stack up -d --wait db app
+    up
     step "Upgrade from $last (after)" sh -c "cd server/tests && python3 upgrade.py after http://localhost:$PORT"
     stop
     docker image rm jerp-server:upgrade-from >/dev/null 2>&1 || true
@@ -131,7 +154,7 @@ scale() {
 bench() {
   prepare
   echo "JERP_MAX_REQUEST_MB=${BENCH_MAX_REQUEST_MB:-4096}" >> "$WORK/test.env"
-  stack up -d --build --wait db app
+  up --build
   local compose="docker compose -p $PROJECT --env-file $WORK/test.env"
   # A cap, so that running out of memory stops the server, not this computer.
   local mem=${BENCH_MEMORY_LIMIT:-8g}
@@ -155,7 +178,7 @@ case "${1:-quick}" in
   screenshots) screenshots ;;
   bench) bench ;;
   full) quick; server; browser; scale ;;
-  *) sed -n '2,23p' "$0"; exit 2 ;;
+  *) sed -n '2,27p' "$0"; exit 2 ;;
 esac
 
 say "Summary"

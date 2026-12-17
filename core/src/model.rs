@@ -12,13 +12,14 @@ pub type Id = u64;
 
 /// Declares a simple string-backed enum with `ALL`, `as_str` and `parse`.
 macro_rules! str_enum {
-    ($(#[$m:meta])* $name:ident { $first:ident $(, $rest:ident)* $(,)? }) => {
+    ($(#[$m:meta])* $name:ident { $(#[$fm:meta])* $first:ident $(, $(#[$rm:meta])* $rest:ident)* $(,)? }) => {
         $(#[$m])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
         pub enum $name {
+            $(#[$fm])*
             #[default]
             $first,
-            $($rest,)*
+            $($(#[$rm])* $rest,)*
         }
 
         impl $name {
@@ -64,12 +65,37 @@ str_enum!(
         Bom, WorkOrder, Inspection, Equipment, MaintenanceOrder,
         Account, CostCenter, JournalEntry, Invoice, Bill, Payment, BankTransaction, Budget,
         Asset,
-        Department, Employee, LeaveRequest, ExpenseClaim, Payslip, Review,
+        Department, Employee, LeaveRequest, ExpenseClaim, Payslip, PayrollRules, PayItem, Review,
         Job, Candidate, Interview, Offer, EmailTemplate,
         Project, Task, TimeEntry,
         User, Comment,
     }
 );
+
+str_enum!(
+    /// How income tax is withheld over the year.
+    TaxMethod {
+        /// Each month for itself, as if the whole year were like it.
+        Annualised,
+        /// On all pay since the tax year began, with the same part of the
+        /// yearly limits. Too much tax is paid back.
+        Cumulative,
+        /// On all pay since the tax year began, with the limits of the whole
+        /// year and the allowance of the months employed. Nothing is paid back.
+        CumulativeYearly,
+    }
+);
+
+str_enum!(
+    /// What a line of the payroll rules is.
+    RuleKind { Tax, Allowance, Credit, Surcharge, Social, Employer }
+);
+
+str_enum!(RulePeriod { Year, Month });
+
+str_enum!(PayItemKind { Pay, TaxFreePay, Deduction, DeductionBeforeTax, EmployerContribution });
+
+str_enum!(PayLineKind { Earning, Deduction, Employer });
 
 str_enum!(
     /// Functional areas, used for navigation and access control.
@@ -102,6 +128,11 @@ str_enum!(WoStatus { Planned, InProgress, Done, Cancelled });
 str_enum!(EmploymentType { FullTime, PartTime, Contract, Intern });
 str_enum!(EmployeeStatus { Active, OnLeave, Terminated });
 str_enum!(LeaveKind { Vacation, Sick, Unpaid, Parental, Other });
+str_enum!(
+    /// An order over the customer's credit limit: confirm it and say so, let
+    /// only finance and managers confirm it, or refuse it.
+    CreditRule { Warn, Approve, Block }
+);
 str_enum!(Approval { Pending, Approved, Rejected });
 str_enum!(JobStatus { Draft, Published, Closed });
 str_enum!(Stage { Applied, Screening, Interview, Offer, Hired, Rejected });
@@ -150,6 +181,12 @@ pub struct Settings {
     pub default_tax_rate: f64,
     pub income_tax_rate: f64,
     pub social_security_rate: f64,
+    /// A payroll provider calculates the payroll and its results are
+    /// imported, instead of the flat rates above.
+    pub payroll_by_provider: bool,
+    /// The company's bank account, for payment files.
+    pub bank_iban: String,
+    pub bank_bic: String,
     pub payment_terms_days: u32,
     pub invoice_footer: String,
     pub careers_intro: String,
@@ -186,6 +223,8 @@ pub struct Settings {
     /// Stricter rules for large expenses and purchase requests. Of those that
     /// apply to an amount, the highest counts.
     pub approval_limits: Vec<ApprovalLimit>,
+    /// What happens when an order takes a customer over the credit limit.
+    pub credit_rule: CreditRule,
 }
 
 /// Who has to approve expenses or purchase requests above an amount.
@@ -218,6 +257,9 @@ impl Default for Settings {
             default_tax_rate: 19.0,
             income_tax_rate: 20.0,
             social_security_rate: 9.5,
+            payroll_by_provider: false,
+            bank_iban: String::new(),
+            bank_bic: String::new(),
             payment_terms_days: 30,
             invoice_footer: "Thank you for your business!".into(),
             careers_intro: "Join our team and help us build something great.".into(),
@@ -234,6 +276,7 @@ impl Default for Settings {
             payroll_needs_second_person: true,
             refund_needs_second_person: true,
             approval_limits: Vec::new(),
+            credit_rule: CreditRule::Warn,
         }
     }
 }
@@ -596,6 +639,9 @@ pub struct Opportunity {
     pub stage: OppStage,
     /// Net amount. Calculated from the product lines when there are any.
     pub amount: f64,
+    /// Net value of the confirmed orders of a won deal, which counts instead
+    /// of the estimate in `amount`. `None`: won without an order in JERP.
+    pub won_amount: Option<f64>,
     pub probability: f64,
     pub close_date: String,
     pub source: LeadSource,
@@ -636,6 +682,14 @@ impl OppStage {
 }
 
 impl Opportunity {
+    /// What the deal is worth: the confirmed orders once it is won, the
+    /// estimate before.
+    pub fn value(&self) -> f64 {
+        match self.stage {
+            OppStage::ClosedWon => self.won_amount.unwrap_or(self.amount),
+            _ => self.amount,
+        }
+    }
     pub fn weighted(&self) -> f64 {
         round2(self.amount * self.probability / 100.0)
     }
@@ -864,7 +918,22 @@ pub struct Employee {
     pub salary: f64,
     pub annual_leave_days: f64,
     pub address: String,
+    /// IBAN, or the account number where there is none.
     pub iban: String,
+    /// BIC, sort code or routing number.
+    pub bank_code: String,
+    /// None: the default payroll rules.
+    pub payroll_rules_id: Option<Id>,
+    /// Added to the yearly tax allowance of the rules; may be negative.
+    pub extra_allowance: f64,
+    /// Taken off the yearly income tax.
+    pub tax_credit: f64,
+    /// Pay of a tax year from before JERP was used: the year it began in,
+    /// the pay that counts for contributions, taxable pay and tax withheld.
+    pub opening_year: String,
+    pub opening_gross: f64,
+    pub opening_taxable: f64,
+    pub opening_tax: f64,
     pub emergency_contact: String,
     pub notes: String,
 }
@@ -948,10 +1017,89 @@ pub struct Payslip {
     pub gross: f64,
     pub income_tax: f64,
     pub social_security: f64,
+    /// Withheld for others (pension, garnishment …).
+    pub other_deductions: f64,
     pub net: f64,
+    /// Paid by the employer on top of the gross pay.
+    pub employer_contributions: f64,
+    /// Calculated by a payroll provider, not by JERP.
+    pub by_provider: bool,
+    /// The payroll rules used; empty for the flat rates.
+    pub rules: String,
+    /// The part of the gross pay that contributions are paid on.
+    pub contribution_base: f64,
+    /// Pay subject to income tax, before allowances.
+    pub taxable: f64,
+    /// How the amounts above came about.
+    pub details: Vec<PayslipLine>,
     /// Who ran the payroll (username).
     pub run_by: String,
     pub journal_id: Option<Id>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PayslipLine {
+    pub kind: PayLineKind,
+    pub name: String,
+    pub amount: f64,
+}
+
+/// How payroll is calculated in a country, for one tax year. Rules with the
+/// same name are versions of each other.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PayrollRules {
+    pub id: Id,
+    pub name: String,
+    pub country: String,
+    /// The months of these dates are the first and last that the rates are for.
+    pub valid_from: String,
+    pub valid_to: String,
+    /// For everybody without rules of their own.
+    pub is_default: bool,
+    pub method: TaxMethod,
+    /// 1–12: the month the tax year begins in.
+    pub year_start_month: u32,
+    /// Where the rates are from.
+    pub source: String,
+    pub lines: Vec<PayrollRule>,
+}
+
+/// `amount` plus `rate` % of what is between `above` and `up_to`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PayrollRule {
+    pub name: String,
+    pub kind: RuleKind,
+    /// What the limits and the amount are for.
+    pub per: RulePeriod,
+    pub above: f64,
+    /// 0: no limit.
+    pub up_to: f64,
+    pub rate: f64,
+    pub amount: f64,
+    /// Contributions are paid on at least this much a month.
+    pub minimum: f64,
+    /// This contribution is deducted before income tax.
+    pub lowers_tax: bool,
+}
+
+/// Something paid or deducted besides the salary: a bonus, a car, a pension.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PayItem {
+    pub id: Id,
+    pub employee_id: Option<Id>,
+    pub name: String,
+    pub kind: PayItemKind,
+    pub amount: f64,
+    /// In % of the month's salary, added to the amount.
+    pub percent: f64,
+    /// Every month from the start to the end date, not only in the first.
+    pub monthly: bool,
+    pub start_date: String,
+    pub end_date: String,
 }
 
 // ─────────────────────────── recruiting ──────────────────────────

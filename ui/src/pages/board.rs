@@ -81,13 +81,14 @@ pub fn Board(kind: EntityKind) -> impl IntoView {
                             let close = vstr(&v, "close_date");
                             let stage = vstr(&v, "stage");
                             let open_deal = !matches!(stage.as_str(), "ClosedWon" | "ClosedLost");
+                            let value = d.get::<jerp_core::Opportunity>(id).map_or(0.0, |o| o.value());
                             (
                                 vstr(&v, "name"),
                                 vid(&v, "customer_id").map(|c| d.title_of(EntityKind::Customer, c)).unwrap_or_default(),
                                 vid(&v, "owner_id").map(|u| d.title_of(EntityKind::User, u)).unwrap_or_default(),
                                 format!("{}% · close {}", fmt::num(vnum(&v, "probability")), fmt::date(&close)),
-                                fmt::money(vnum(&v, "amount"), &cur),
-                                vnum(&v, "amount"),
+                                fmt::money(value, &cur),
+                                value,
                                 open_deal && !close.is_empty() && close < today,
                             )
                         }

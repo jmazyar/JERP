@@ -78,7 +78,9 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::CompleteWorkOrder { .. }
         | C::DecideExpense { .. }
         | C::RunPayroll { .. }
+        | C::ImportPayroll { .. }
         | C::PayPayroll { .. }
+        | C::UndoPayroll { .. }
         | C::ResetDemo
         | C::ClearAll
         | C::Import { .. } => true,

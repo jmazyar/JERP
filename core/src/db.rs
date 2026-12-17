@@ -72,6 +72,8 @@ pub struct Database {
     pub leave_requests: Table<LeaveRequest>,
     pub expense_claims: Table<ExpenseClaim>,
     pub payslips: Table<Payslip>,
+    pub payroll_rules: Table<PayrollRules>,
+    pub pay_items: Table<PayItem>,
     pub reviews: Table<Review>,
     pub jobs: Table<Job>,
     pub candidates: Table<Candidate>,
@@ -139,6 +141,8 @@ pub struct ExecResult {
     pub db: Database,
 }
 
+// Commands are few and short-lived, so the size gap between them is harmless.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Command {
@@ -219,7 +223,11 @@ pub enum Command {
     DecideLeave { id: Id, approve: bool },
     DecideExpense { id: Id, approve: bool },
     RunPayroll { period: String },
+    /// The results of the payroll provider: a table with a header line.
+    ImportPayroll { period: String, csv: String },
     PayPayroll { period: String },
+    /// Take back a payroll that has not been paid.
+    UndoPayroll { period: String },
     HireCandidate { id: Id },
     Apply {
         job_id: Id,
@@ -316,7 +324,9 @@ impl Command {
             | C::PlanMaintenance { .. }
             | C::PurgeCandidates { .. }
             | C::RunPayroll { .. }
+            | C::ImportPayroll { .. }
             | C::PayPayroll { .. }
+            | C::UndoPayroll { .. }
             | C::Apply { .. }
             | C::UpdateSettings { .. }
             | C::ResetDemo
@@ -384,7 +394,9 @@ impl Command {
             C::DecideLeave { approve, .. } => (if *approve { "Approve leave" } else { "Reject leave" }).into(),
             C::DecideExpense { approve, .. } => (if *approve { "Approve expense" } else { "Reject expense" }).into(),
             C::RunPayroll { .. } => "Run payroll".into(),
+            C::ImportPayroll { .. } => "Import payroll".into(),
             C::PayPayroll { .. } => "Pay salaries".into(),
+            C::UndoPayroll { .. } => "Undo payroll".into(),
             C::HireCandidate { .. } => "Hire candidate".into(),
             C::Apply { .. } => "Job application".into(),
             C::SetPassword { .. } => "Set password".into(),
@@ -440,7 +452,7 @@ impl Command {
             C::InvoiceProject { .. } | C::DecideTime { .. } | C::ApproveProjectTime { .. } => Module::Projects,
             C::StartWorkOrder { .. } | C::CompleteWorkOrder { .. } => Module::Manufacturing,
             C::DecideLeave { .. } | C::DecideExpense { .. } => Module::Hr,
-            C::RunPayroll { .. } | C::PayPayroll { .. } => Module::Payroll,
+            C::RunPayroll { .. } | C::ImportPayroll { .. } | C::PayPayroll { .. } | C::UndoPayroll { .. } => Module::Payroll,
             C::HireCandidate { .. }
             | C::RejectCandidate { .. }
             | C::SubmitOffer { .. }
@@ -652,6 +664,7 @@ impl Database {
             (EntityKind::Product, Some(id)) if self.on_hand(id, None) != 0.0 => vec!["cost_price"],
             (EntityKind::Account, Some(id)) if self.kept_because(kind, id).is_some() => vec!["code", "kind"],
             (EntityKind::Project, _) => self.fixed_project_fields(user, id),
+            (EntityKind::Customer, _) if !user.role.can(Module::Finance) => vec!["credit_limit"],
             _ => Vec::new(),
         }
     }
@@ -778,6 +791,13 @@ impl Database {
                 let month: u32 = today.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(1);
                 v["quarter"] = ((month - 1) / 3 + 1).into();
             }
+            E::PayrollRules => {
+                v["valid_from"] = year_start(today).into();
+                v["valid_to"] = format!("{}-12-31", today.get(..4).unwrap_or("2026")).into();
+                v["year_start_month"] = 1.into();
+                v["lines"] = json!([PayrollRule::default()]);
+            }
+            E::PayItem => v["start_date"] = today.into(),
             E::Requisition => {
                 v["date"] = today.into();
                 v["needed_by"] = add_days(today, 14).into();
@@ -1087,6 +1107,14 @@ Probation period: 6 months. Vacation: 30 days per year."
                 }
                 Ok(())
             }
+            // Whoever sells does not decide how much credit a customer gets.
+            Command::Save { kind: E::Customer, record } if !user.role.can(Module::Finance) => {
+                let old = record.get("id").and_then(Value::as_u64).and_then(|id| self.get::<Customer>(id)).map_or(0.0, |c| c.credit_limit);
+                match Customer::deserialize(record) {
+                    Ok(c) if c.credit_limit != old => Err("Only managers and finance can change a customer's credit limit".into()),
+                    _ => Ok(()),
+                }
+            }
             Command::Save { kind: E::Comment, .. } => {
                 let versions = versions::<Comment>(self, cmd);
                 let Some(c) = versions.first() else { return Ok(()) };
@@ -1213,7 +1241,9 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::DecideLeave { id, approve } => self.decide_leave(id, approve),
             C::DecideExpense { id, approve } => self.decide_expense(ctx, id, approve),
             C::RunPayroll { period } => self.run_payroll(ctx, &period),
+            C::ImportPayroll { period, csv } => self.import_payroll(ctx, &period, &csv),
             C::PayPayroll { period } => self.pay_payroll(&period),
+            C::UndoPayroll { period } => self.undo_payroll(&period),
             C::HireCandidate { id } => self.hire_candidate(ctx, id),
             C::Apply { job_id, first_name, last_name, email, phone, linkedin, notes, cover_letter, answers, consent } => {
                 if !consent {
@@ -1330,9 +1360,11 @@ Probation period: 6 months. Vacation: 30 days per year."
                 if !matches!(o.status, OrderStatus::Quotation | OrderStatus::Confirmed) {
                     return Err("Delivered or invoiced orders cannot be cancelled".into());
                 }
+                let confirmed = o.status == OrderStatus::Confirmed;
                 o.status = OrderStatus::Cancelled;
-                let n = o.number.clone();
-                done(&n)
+                let (n, opportunity) = (o.number.clone(), o.opportunity_id);
+                let note = if confirmed { self.unwin_order(opportunity) } else { String::new() };
+                done(&n).map(|o| Outcome { message: o.message + &note, ..o })
             }
             E::PurchaseOrder => {
                 let o = self.get_mut::<PurchaseOrder>(id).ok_or("Order not found")?;

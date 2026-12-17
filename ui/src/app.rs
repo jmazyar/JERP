@@ -14,7 +14,7 @@ use crate::pages::{
     admin, board::Board, builder::ReportBuilder, calendar::CalendarPage, careers::Careers,
     crm::{ActivitiesPage, ForecastPage}, dashboard::Dashboard,
     hiring::RecruitingReports, integrity::IntegrityPage, ops::{pending, ApprovalsPage, BankPage, ContractsPage, MaintenancePage, PlanningPage},
-    payroll::Payroll, reports::Reports, server::ServerConsole,
+    payroll::{Payroll, PayrollRulesPage}, reports::Reports, server::ServerConsole,
     stock::StockPage,
 };
 use crate::state::{hash_page, nav_groups, use_app, AppState, Modal, Page};
@@ -318,6 +318,8 @@ fn page_view(page: Page) -> AnyView {
         Page::Leave => view! { <EntityPage kind=E::LeaveRequest/> }.into_any(),
         Page::Expenses => view! { <EntityPage kind=E::ExpenseClaim/> }.into_any(),
         Page::Payroll => view! { <Payroll/> }.into_any(),
+        Page::PayItems => view! { <EntityPage kind=E::PayItem/> }.into_any(),
+        Page::PayrollRules => view! { <PayrollRulesPage/> }.into_any(),
         Page::Pipeline => view! { <Board kind=E::Candidate/> }.into_any(),
         Page::Jobs => view! { <EntityPage kind=E::Job/> }.into_any(),
         Page::Candidates => view! { <EntityPage kind=E::Candidate/> }.into_any(),

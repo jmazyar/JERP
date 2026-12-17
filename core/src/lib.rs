@@ -9,6 +9,8 @@
 //! * [`finance`], [`sales`], [`supply`], [`people`], [`hiring`] – the
 //!   workflows of each business area (posting, order to cash, purchasing and
 //!   manufacturing, payroll, recruiting)
+//! * [`payroll`] – payroll by the rules of a country, templates and payment
+//!   files; [`payroll_import`] reads the results of a payroll provider
 //! * [`money`]   – exact decimal arithmetic and rounding for amounts
 //! * [`store`]   – saving the data as individual records (SQLite on desktop)
 //! * [`reports`] – financial statements, aging, KPIs, stock levels
@@ -34,6 +36,8 @@ pub mod money;
 pub mod hiring;
 pub mod integrity;
 pub mod ops;
+pub mod payroll;
+pub mod payroll_import;
 pub mod people;
 pub mod records;
 pub mod reports;
@@ -53,6 +57,8 @@ pub use db::*;
 pub use model::*;
 pub use hiring::*;
 pub use ops::*;
+pub use payroll::{iban, payroll_templates, PayrollRun, SalaryTransfer};
+pub use payroll_import::{PayrollFile, PayrollInput, PayrollLine};
 pub use records::{Hooks, Record};
 pub use reports::*;
 pub use schema::*;

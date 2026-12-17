@@ -28,6 +28,9 @@ services:
     build:
       context: .
       dockerfile: docker/server.Dockerfile
+      args:
+        # Building needs up to 2 GB per compiler; set it on a small computer.
+        BUILD_JOBS: ${JERP_BUILD_JOBS:-}
     # Set JERP_IMAGE (e.g. ghcr.io/<owner>/jerp-server:latest) to use a released
     # image instead of building: docker compose pull app && docker compose up -d
     image: ${JERP_IMAGE:-jerp-server}

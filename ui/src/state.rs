@@ -75,6 +75,8 @@ pub enum Page {
     Offers,
     EmailTemplates,
     RecruitingReports,
+    PayrollRules,
+    PayItems,
     // operations & data health
     Integrity,
     ServerConsole,
@@ -88,13 +90,13 @@ pub struct PageInfo {
 }
 
 impl Page {
-    pub const ALL: [Page; 64] = [
+    pub const ALL: [Page; 66] = [
         Page::Dashboard, Page::Leads, Page::Opportunities, Page::Customers, Page::Contacts,
         Page::Activities, Page::Campaigns, Page::Forecast, Page::Cases, Page::SalesOrders, Page::Vendors,
         Page::PurchaseOrders, Page::Products, Page::Stock, Page::StockMoves, Page::Warehouses,
         Page::Boms, Page::WorkOrders, Page::Invoices, Page::Bills, Page::Payments, Page::Journal,
         Page::Accounts, Page::CostCenters, Page::Reports, Page::Assets, Page::Employees,
-        Page::Departments, Page::Leave, Page::Expenses, Page::Payroll, Page::Pipeline, Page::Jobs,
+        Page::Departments, Page::Leave, Page::Expenses, Page::Payroll, Page::PayItems, Page::PayrollRules, Page::Pipeline, Page::Jobs,
         Page::Candidates, Page::Interviews, Page::Careers, Page::Projects, Page::Board,
         Page::Timesheets, Page::Users, Page::Settings, Page::Data, Page::Audit,
         Page::Calendar, Page::Approvals, Page::ReportBuilder, Page::Contracts, Page::PriceLists,
@@ -138,6 +140,8 @@ impl Page {
             Page::Leave => i("leave", "Time off", "calendar", M::Hr),
             Page::Expenses => i("expenses", "Expenses", "coins", M::Hr),
             Page::Payroll => i("payroll", "Payroll", "banknote", M::Payroll),
+            Page::PayItems => i("pay-items", "Pay items", "coins", M::Payroll),
+            Page::PayrollRules => i("payroll-rules", "Payroll rules", "sliders", M::Payroll),
             Page::Pipeline => i("pipeline", "Hiring pipeline", "kanban", M::Recruiting),
             Page::Jobs => i("jobs", "Jobs", "briefcase", M::Recruiting),
             Page::Candidates => i("candidates", "Candidates", "user-plus", M::Recruiting),
@@ -220,6 +224,8 @@ impl Page {
             E::LeaveRequest => Page::Leave,
             E::ExpenseClaim => Page::Expenses,
             E::Payslip => Page::Payroll,
+            E::PayItem => Page::PayItems,
+            E::PayrollRules => Page::PayrollRules,
             E::Job => Page::Jobs,
             E::Candidate => Page::Candidates,
             E::Interview => Page::Interviews,
@@ -264,7 +270,7 @@ pub fn nav_groups() -> Vec<(&'static str, Vec<Page>)> {
         ("Manufacturing", vec![Planning, Boms, WorkOrders, Inspections]),
         ("Maintenance", vec![Equipment, Maintenance]),
         ("Finance", vec![Invoices, Bills, Payments, Bank, Journal, Accounts, CostCenters, Budgets, Reports, Assets]),
-        ("People", vec![Employees, Departments, Leave, Expenses, Reviews, Payroll]),
+        ("People", vec![Employees, Departments, Leave, Expenses, Reviews, Payroll, PayItems, PayrollRules]),
         ("Recruiting", vec![Pipeline, Jobs, Candidates, Interviews, Offers, EmailTemplates, RecruitingReports, Careers]),
         ("Projects", vec![Projects, Board, Timesheets]),
         ("Administration", vec![Users, Settings, Data, Audit, Integrity, ServerConsole]),
@@ -576,7 +582,12 @@ impl AppState {
     pub fn show_record(&self, kind: EntityKind, id: Id, prefill: Option<Value>) {
         self.prefill.set(prefill);
         self.focus.set(Some((kind, id)));
-        self.show_page(Page::for_kind(kind));
+        // Setting the page that is shown already would build it again, and
+        // close the form that it has just opened.
+        let page = Page::for_kind(kind);
+        if self.page.get_untracked() != page {
+            self.show_page(page);
+        }
     }
 
     pub fn toast(&self, ok: bool, text: impl Into<String>) {

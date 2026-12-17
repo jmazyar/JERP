@@ -2008,3 +2008,327 @@ fn references_named_after_a_role_must_exist_too() {
     r["referred_by"] = json!(999_999);
     refused(&mut db, "admin", Command::Save { kind: EntityKind::Candidate, record: r });
 }
+
+/// A quotation of `net` (a service at 19 % VAT) for a customer.
+fn quote(db: &mut Database, customer: Id, net: f64) -> Id {
+    let lines = json!([{"description": "Work", "quantity": 1.0, "unit_price": net, "tax_rate": 19.0}]);
+    save(db, "lukas", EntityKind::SalesOrder, json!({"customer_id": customer, "date": TODAY, "lines": lines}))
+}
+
+#[test]
+fn a_won_deal_is_worth_its_confirmed_orders() {
+    let mut db = demo();
+    let customer = db.customers[0].id;
+    let before = db.crm_stats(TODAY).won_ytd;
+    let opp = save(&mut db, "lukas", EntityKind::Opportunity, json!({"name": "Big plans", "customer_id": customer, "amount": 145_000.0, "close_date": TODAY}));
+    let order = run(&mut db, "lukas", Command::QuoteOpportunity { id: opp }).id.unwrap();
+    // Negotiated down to 1,000.
+    let lines = json!([{"description": "Work", "quantity": 1.0, "unit_price": 1000.0, "tax_rate": 19.0}]);
+    let cmd = edited(&db, EntityKind::SalesOrder, order, "lines", lines);
+    run(&mut db, "lukas", cmd);
+    run(&mut db, "lukas", Command::ConfirmSalesOrder { id: order });
+
+    let o = db.get::<Opportunity>(opp).unwrap().clone();
+    assert_eq!((o.stage, o.amount, o.won_amount, o.value()), (OppStage::ClosedWon, 145_000.0, Some(1000.0), 1000.0));
+    assert_eq!(util::round2(db.crm_stats(TODAY).won_ytd - before), 1000.0);
+
+    // Nobody types another value in, and editing the deal keeps it.
+    let cmd = edited(&db, EntityKind::Opportunity, opp, "won_amount", json!(9.0));
+    run(&mut db, "lukas", cmd);
+    assert_eq!(db.get::<Opportunity>(opp).unwrap().won_amount, Some(1000.0));
+
+    // The order is cancelled: nothing is left of it.
+    let out = run(&mut db, "lukas", Command::Cancel { kind: EntityKind::SalesOrder, id: order });
+    assert!(out.message.contains("still marked as won"), "{}", out.message);
+    assert_eq!(util::round2(db.crm_stats(TODAY).won_ytd - before), 0.0);
+
+    // Won by hand, without an order in JERP: the estimate counts.
+    for stage in ["Negotiation", "ClosedWon"] {
+        run(&mut db, "lukas", Command::SetStage { kind: EntityKind::Opportunity, id: opp, stage: stage.into() });
+    }
+    assert_eq!(db.get::<Opportunity>(opp).unwrap().value(), 145_000.0);
+    assert_sound(&db);
+}
+
+#[test]
+fn orders_over_the_credit_limit_follow_the_company_rule() {
+    let mut db = demo();
+    let customer = save(&mut db, "emma", EntityKind::Customer, json!({"name": "Small Credit Ltd", "credit_limit": 2000.0}));
+    // Warn (the default): within the limit nothing is said, above it is.
+    let first = quote(&mut db, customer, 1000.0);
+    assert_eq!(db.credit_note(first), None);
+    let out = run(&mut db, "lukas", Command::ConfirmSalesOrder { id: first });
+    assert!(!out.message.contains("credit limit"), "{}", out.message);
+    assert_eq!(db.credit_used(customer), 1190.0);
+    let second = quote(&mut db, customer, 1000.0);
+    assert!(db.credit_note(second).unwrap().contains("2380.00"));
+
+    change_settings(&mut db, |s| s.credit_rule = CreditRule::Block);
+    let err = refused(&mut db, "admin", Command::ConfirmSalesOrder { id: second });
+    assert!(err.contains("over the credit limit"), "{err}");
+
+    change_settings(&mut db, |s| s.credit_rule = CreditRule::Approve);
+    refused(&mut db, "lukas", Command::ConfirmSalesOrder { id: second });
+    let out = run(&mut db, "emma", Command::ConfirmSalesOrder { id: second });
+    assert!(out.message.contains("over the credit limit"), "{}", out.message);
+
+    // Invoicing moves the amount from the order to the invoice; paying frees it.
+    let invoice = run(&mut db, "emma", Command::InvoiceSalesOrder { id: first }).id.unwrap();
+    assert_eq!(db.credit_used(customer), 2380.0);
+    run(&mut db, "emma", pay(PaymentDirection::Incoming, invoice, 1190.0));
+    assert_eq!(db.credit_used(customer), 1190.0);
+
+    // Sales cannot raise the limit, but can edit the customer.
+    let cmd = edited(&db, EntityKind::Customer, customer, "credit_limit", json!(1_000_000.0));
+    refused(&mut db, "lukas", cmd);
+    let cmd = edited(&db, EntityKind::Customer, customer, "phone", json!("+49 30 1"));
+    run(&mut db, "lukas", cmd);
+    assert_sound(&db);
+}
+
+#[test]
+fn a_provider_calculates_the_payroll_of_any_country() {
+    let mut db = demo();
+    let period = || "2026-12".to_string();
+    db.payslips.retain(|p| p.period != "2026-12");
+    let import = |csv: &str| Command::ImportPayroll { period: "2026-12".into(), csv: csv.into() };
+    let staff: Vec<Employee> = db.payroll_inputs("2026-12").unwrap().into_iter().map(|p| p.employee).collect();
+    let (a, b) = (staff[0].clone(), staff[1].clone());
+    // German headers and amounts, employer contributions, something withheld.
+    let csv = format!(
+        "Personalnummer;Name;Gesamtbrutto (EUR);Lohnsteuer;SV-Anteil AN;Sonstige Abzüge;Netto;SV-Anteil AG\n{};A;5.000,00;900,50;1.000,00;99,50;3.000,00;1.050,25\n{};B;4.000,00;-50,00;800,00;0;3.250,00;840,00\nSumme;;9.000,00;850,50;1.800,00;99,50;6.250,00;1.890,25\n",
+        a.employee_no, b.employee_no
+    );
+    refused(&mut db, "felix", import(&csv)); // JERP calculates the payroll
+    change_settings(&mut db, |s| s.payroll_by_provider = true);
+    refused(&mut db, "felix", Command::RunPayroll { period: period() });
+
+    let file = db.read_payroll("2026-12", &csv).unwrap();
+    assert_eq!(file.lines.len(), 2);
+    assert!(file.notes.iter().any(|n| n.starts_with("Not in the file") && n.contains(&staff[2].full_name())), "{:?}", file.notes);
+    let before = |db: &Database, code: &str| db.balance_of_code(code, None);
+    let codes = ["6000", "6050", "2200", "2210", "2220", "2300"];
+    let start = codes.map(|c| before(&db, c));
+    run(&mut db, "felix", import(&csv));
+    let change: Vec<f64> = codes.iter().zip(start).map(|(c, s)| util::round2((before(&db, c) - s).abs())).collect();
+    assert_eq!(change, [9000.0, 1890.25, 850.5, 3690.25, 99.5, 6250.0]);
+    assert_sound(&db);
+
+    refused(&mut db, "felix", import(&csv)); // once per month
+    refused(&mut db, "felix", Command::PayPayroll { period: period() }); // by someone else
+    run(&mut db, "emma", Command::PayPayroll { period: period() });
+    assert_sound(&db);
+}
+
+#[test]
+fn an_unclear_payroll_file_is_refused() {
+    let db = demo();
+    let no = db.payroll_inputs("2026-12").unwrap()[0].employee.employee_no.clone();
+    let read = |csv: String| db.read_payroll("2026-12", &csv);
+    for (csv, why) in [
+        ("".to_string(), "Choose the provider's file"),
+        (format!("Employee no,Net\n{no},100\n"), "Missing: Gross"),
+        ("Employee no,Gross,Net\nNOBODY,100,100\n".into(), "no employee has the number"),
+        ("Employee no,Gross,Net\n,100,100\n".into(), "no employee number"),
+        (format!("Employee no,Gross,Net\n{no},100,100\n{no},100,100\n"), "listed twice"),
+        (format!("Employee no,Gross,Net\n{no},abc,100\n"), "not an amount"),
+        (format!("Employee no,Gross,Income tax,Net\n{no},100,10,95\n"), "is not the net pay"),
+        (format!("Employee no,Gross,Other deductions,Net\n{no},100,10,80\n"), "is not the net pay"),
+        (format!("Employee no,Gross,Brutto,Net\n{no},100,100,100\n"), "Two columns"),
+    ] {
+        let err = read(csv.clone()).unwrap_err();
+        assert!(err.contains(why), "{csv:?}: {err}");
+    }
+    // Deductions written as negative amounts, and a rest without a column.
+    let file = read(format!("Employee no\tGross\tIncome tax\tNet\n{no}\t100\t-10\t85\n")).unwrap();
+    assert_eq!((file.lines[0].income_tax, file.lines[0].other_deductions), (10.0, 5.0));
+    assert!(file.notes.iter().any(|n| n.contains("other deductions")));
+}
+
+// ── payroll by the rules of a country ───────────────────────────────────────
+
+/// A company with one employee, paid by a template's rules.
+fn country_payroll(template: &str, year: &str, salary: f64) -> (Database, Id) {
+    let mut db = Database::fresh(TODAY);
+    let rules = jerp_core::payroll_templates().into_iter().find(|r| r.name.starts_with(template) && r.valid_from.starts_with(year)).unwrap();
+    let record = serde_json::to_value(PayrollRules { is_default: true, ..rules }).unwrap();
+    run(&mut db, "admin", Command::Save { kind: EntityKind::PayrollRules, record });
+    let record = json!({"first_name": "Ada", "last_name": "Stone", "salary": salary, "hire_date": "2025-01-01", "iban": "DE89 3704 0044 0532 0130 00"});
+    let e = run(&mut db, "admin", Command::Save { kind: EntityKind::Employee, record }).id.unwrap();
+    (db, e)
+}
+
+fn pay_month(db: &mut Database, period: &str) -> Payslip {
+    run(db, "admin", Command::RunPayroll { period: period.into() });
+    db.payslips.iter().find(|p| p.period == period).unwrap().clone()
+}
+
+fn pay_item(employee: Id, kind: PayItemKind, amount: f64, percent: f64, monthly: bool, start: &str) -> Command {
+    let record = json!({"employee_id": employee, "name": format!("{kind:?}"), "kind": kind, "amount": amount, "percent": percent, "monthly": monthly, "start_date": start});
+    Command::Save { kind: EntityKind::PayItem, record }
+}
+
+#[test]
+fn british_payroll_withholds_on_the_year_so_far() {
+    let (mut db, e) = country_payroll("United Kingdom", "2026", 60_000.0);
+    let april = pay_month(&mut db, "2026-04");
+    // 3,952.50 taxable: 3,141.67 at 20 % and 810.83 at 40 %.
+    assert_eq!((april.gross, april.income_tax), (5_000.0, 952.67));
+    assert_eq!((april.social_security, april.employer_contributions), (267.5, 687.45));
+    assert!(april.rules.starts_with("United Kingdom"));
+    assert_eq!(april.details.iter().filter(|l| l.name == "National Insurance").count(), 1, "one line per name: {:?}", april.details);
+
+    // A month without pay: part of April's tax is paid back.
+    let leave = json!({"employee_id": e, "kind": "Unpaid", "start_date": "2026-05-01", "end_date": "2026-05-31"});
+    let leave = run(&mut db, "admin", Command::Save { kind: EntityKind::LeaveRequest, record: leave }).id.unwrap();
+    change_settings(&mut db, |s| s.allow_self_approval = true);
+    if db.get::<LeaveRequest>(leave).unwrap().status != Approval::Approved {
+        run(&mut db, "admin", Command::DecideLeave { id: leave, approve: true });
+    }
+    let may = pay_month(&mut db, "2026-05");
+    assert_eq!((may.gross, may.income_tax, may.net), (0.0, -371.67, 371.67));
+    assert_sound(&db);
+
+    // A tax code of 1100L takes 1,570 off the allowance.
+    let cmd = edited(&db, EntityKind::Employee, e, "extra_allowance", json!(-1_570.0));
+    run(&mut db, "admin", cmd);
+    let june = pay_month(&mut db, "2026-06");
+    // 10,000 − 2,750 = 7,250 so far at 20 % is 1,450; 581.00 was withheld.
+    assert_eq!(june.income_tax, 869.0);
+    assert_sound(&db);
+}
+
+#[test]
+fn american_contributions_stop_at_the_wage_base() {
+    let (mut db, _) = country_payroll("United States (single)", "2026", 300_000.0);
+    let slips: Vec<Payslip> = (1..=12).map(|m| pay_month(&mut db, &format!("2026-{m:02}"))).collect();
+    let line = |p: &Payslip, name: &str| p.details.iter().find(|l| l.name == name).map_or(0.0, |l| l.amount);
+    let year = |name: &str| money::sum(slips.iter().map(|p| line(p, name)));
+    assert_eq!(year("Social Security"), 11_439.0, "6.2 % of 184,500");
+    assert_eq!(line(&slips[8], "Social Security"), 0.0);
+    assert_eq!(year("Medicare"), 4_350.0);
+    assert_eq!(year("Additional Medicare Tax"), 900.0);
+    assert_eq!(year("Federal unemployment tax"), 42.0);
+    // 291,400: 58,448 + 35 % of 27,675 = 68,134.25 a year.
+    assert!(slips.iter().all(|p| p.income_tax == 5_677.85), "{}", slips[0].income_tax);
+    assert_sound(&db);
+}
+
+#[test]
+fn chinese_payroll_moves_up_the_yearly_brackets() {
+    let (mut db, _) = country_payroll("China", "2026", 360_000.0);
+    let slips: Vec<Payslip> = (1..=12).map(|m| pay_month(&mut db, &format!("2026-{m:02}"))).collect();
+    assert_eq!((slips[0].income_tax, slips[1].income_tax), (750.0, 1_730.0));
+    assert_eq!(money::sum(slips.iter().map(|p| p.income_tax)), 43_080.0);
+    assert_sound(&db);
+}
+
+#[test]
+fn bonuses_and_deductions_are_part_of_the_payroll() {
+    let (mut db, e) = country_payroll("United States (single)", "2026", 120_000.0);
+    for (kind, amount, percent, monthly) in [
+        (PayItemKind::Pay, 1_000.0, 0.0, false),
+        (PayItemKind::TaxFreePay, 50.0, 0.0, true),
+        (PayItemKind::DeductionBeforeTax, 0.0, 5.0, true),
+        (PayItemKind::Deduction, 200.0, 0.0, true),
+        (PayItemKind::EmployerContribution, 0.0, 3.0, true),
+    ] {
+        run(&mut db, "admin", pay_item(e, kind, amount, percent, monthly, "2026-11-15"));
+    }
+    let sent: Vec<f64> = db.payroll_inputs("2026-11").unwrap()[0].items.iter().map(|(_, amount)| *amount).collect();
+    assert_eq!(sent, [1_000.0, 50.0, 500.0, 200.0, 300.0], "a provider gets them too");
+    let nov = pay_month(&mut db, "2026-11");
+    assert_eq!((nov.gross, nov.contribution_base, nov.taxable, nov.other_deductions), (11_050.0, 11_000.0, 10_500.0, 700.0));
+    // 126,000 − 8,600 = 117,400: 17,966 + 24 % of 4,200 = 18,974 a year.
+    assert_eq!(nov.income_tax, 1_581.17);
+    assert_eq!(nov.net, util::round2(11_050.0 - 1_581.17 - nov.social_security - 700.0));
+    let dec = pay_month(&mut db, "2026-12");
+    assert_eq!(dec.gross, 10_050.0, "the bonus was for November only");
+    assert_sound(&db);
+
+    // More deducted than earned.
+    run(&mut db, "admin", Command::UndoPayroll { period: "2026-12".into() });
+    run(&mut db, "admin", pay_item(e, PayItemKind::Deduction, 20_000.0, 0.0, false, "2026-12-01"));
+    let why = refused(&mut db, "admin", Command::RunPayroll { period: "2026-12".into() });
+    assert!(why.contains("Ada Stone"), "{why}");
+}
+
+#[test]
+fn payroll_is_undone_until_it_is_paid() {
+    let (mut db, _) = country_payroll("United States (single)", "2026", 120_000.0);
+    let period = |m: &str| m.to_string();
+    let undo = |m: &str| Command::UndoPayroll { period: m.into() };
+    refused(&mut db, "admin", undo("2026-10"));
+    let first = pay_month(&mut db, "2026-10");
+    pay_month(&mut db, "2026-11");
+    refused(&mut db, "admin", undo("2026-10")); // November builds on it
+    run(&mut db, "admin", undo("2026-11"));
+    run(&mut db, "admin", undo("2026-10"));
+    assert!(db.payslips.is_empty());
+    assert_eq!(db.balance_of_code("6000", None), 0.0);
+    assert_sound(&db);
+    let again = pay_month(&mut db, "2026-10");
+    assert_eq!((again.net, again.income_tax), (first.net, first.income_tax));
+    change_settings(&mut db, |s| s.payroll_needs_second_person = false);
+    run(&mut db, "admin", Command::PayPayroll { period: period("2026-10") });
+    refused(&mut db, "admin", undo("2026-10"));
+    assert_sound(&db);
+}
+
+#[test]
+fn old_rates_and_months_out_of_order_are_refused() {
+    let (mut db, e) = country_payroll("United States (single)", "2026", 120_000.0);
+    let why = db.calculate_payroll("2027-01").unwrap_err();
+    assert!(why.contains("no rates for 2027-01"), "{why}");
+    let next = jerp_core::payroll_templates().into_iter().find(|r| r.name.starts_with("United States (single)") && r.valid_from.starts_with("2027")).unwrap();
+    run(&mut db, "admin", Command::Save { kind: EntityKind::PayrollRules, record: serde_json::to_value(next).unwrap() });
+    // 120,000 − 8,600 = 111,400: 5,987 + 22 % of 51,375 = 17,289.50 a year.
+    assert_eq!(db.calculate_payroll("2027-01").unwrap().slips[0].income_tax, 1_440.79);
+
+    let early = db.calculate_payroll("2026-06").unwrap();
+    assert_eq!(early.notes.len(), 1, "the months before June are unknown: {:?}", early.notes);
+    let mut record = db.get_value(EntityKind::Employee, e).unwrap();
+    for (key, value) in [("opening_year", json!("2026")), ("opening_gross", json!(180_000.0))] {
+        record[key] = value;
+    }
+    run(&mut db, "admin", Command::Save { kind: EntityKind::Employee, record });
+    let june = db.calculate_payroll("2026-06").unwrap();
+    assert!(june.notes.is_empty());
+    let security = june.slips[0].details.iter().find(|l| l.name == "Social Security").unwrap().amount;
+    assert_eq!(security, 279.0, "6.2 % of the 4,500 up to the wage base");
+
+    pay_month(&mut db, "2026-06");
+    refused(&mut db, "admin", Command::RunPayroll { period: "2026-05".into() });
+}
+
+#[test]
+fn salaries_are_transferred_with_a_bank_file() {
+    let (mut db, e) = country_payroll("United States (single)", "2026", 120_000.0);
+    let slip = pay_month(&mut db, "2026-12");
+    let now = format!("{TODAY}T10:00:00");
+    assert!(db.sepa_salaries("2026-12", &now).is_err(), "the company has no IBAN");
+    change_settings(&mut db, |s| {
+        s.company_name = "Müller & Söhne <Bau>".into();
+        s.bank_iban = "GB82 WEST 1234 5698 7654 32".into();
+    });
+    let file = db.sepa_salaries("2026-12", &now).unwrap();
+    for part in ["<Nm>Mueller + Soehne  Bau</Nm>", "<IBAN>DE89370400440532013000</IBAN>", "<IBAN>GB82WEST12345698765432</IBAN>", "<NbOfTxs>1</NbOfTxs>"] {
+        assert!(file.contains(part), "{part} is missing in {file}");
+    }
+    assert!(file.contains(&format!("<InstdAmt Ccy=\"EUR\">{:.2}</InstdAmt>", slip.net)));
+    let cmd = edited(&db, EntityKind::Employee, e, "iban", json!("DE89 3704 0044 0532 0130 01"));
+    run(&mut db, "admin", cmd);
+    assert!(db.sepa_salaries("2026-12", &now).unwrap_err().contains("Ada Stone"));
+    assert_eq!(db.salary_transfers("2026-12").unwrap()[0].amount, slip.net);
+}
+
+#[test]
+fn only_payroll_sees_the_payroll_rules_and_pay_items() {
+    let (mut db, e) = country_payroll("China", "2026", 360_000.0);
+    run(&mut db, "admin", pay_item(e, PayItemKind::Deduction, 5.0, 0.0, true, "2026-12-01"));
+    let cmd = edited(&db, EntityKind::Employee, e, "extra_allowance", json!(24_000.0));
+    run(&mut db, "admin", cmd);
+    let seen = db.view_for(Some(&User { role: Role::Sales, ..Default::default() }));
+    assert!(seen.pay_items.is_empty() && seen.payroll_rules.is_empty());
+    assert!(seen.employees.iter().all(|e| e.extra_allowance == 0.0 && e.payroll_rules_id.is_none()));
+}

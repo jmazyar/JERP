@@ -38,12 +38,92 @@
 
 <img src="../icons/payroll.svg" width="40" align="right"/>
 
-1. Open **Payroll** and choose the month.
-2. Click **Run payroll**. JERP creates a payslip for everyone employed in that month: gross pay, income tax, social contributions and net pay, using the rates in **Company settings**. The salary cost is booked.
+1. Open **Payroll** and choose the month. Until it is booked you see a preview, with anything that should be checked first.
+2. Click **Run payroll**. JERP creates a payslip for everyone employed in that month: gross pay, income tax, social contributions and net pay, by your [payroll rules](#payroll-by-the-rules-of-your-country), or with the two flat rates in **Company settings** if there are none. The salary cost is booked.
    - People who join or leave during the month are paid pro rata by calendar days. Set **Last working day** on a leaver (and the status *Terminated*); earlier months can still be run for them afterwards.
-   - The calculation is deliberately simple (annual salary ÷ 12, flat rates). Salary changes are not dated, so run each month before changing salaries, and check the figures against your local payroll rules.
-3. Check the payslips. Open one and click **Print payslip** for a printable version.
-4. A second person clicks **Pay salaries** to book the bank payment (an administrator can allow the same person to do both, see [Approval rules](administration.md#approval-rules)). It is dated the last day of the month, or the first open day if that month is already closed.
+   - Approved **unpaid leave** lowers the pay: the monthly salary × unpaid working days ÷ working days (Monday to Friday) of the month.
+   - Salary changes are not dated, so run each month before changing salaries.
+3. Check the payslips. Open one to see every line and print it. If something is wrong, click **Undo**, correct it and run the month again. This works until the salaries are paid; undo later months first.
+4. Click **Payment file** for the transfers: a SEPA file (pain.001) for your online banking if the currency is euro and the company's IBAN is in **Company settings**, otherwise a CSV list. Try a SEPA file with a small amount first, because banks differ in what they accept.
+5. A second person clicks **Pay salaries** to book the bank payment (an administrator can allow the same person to do both, see [Approval rules](administration.md#approval-rules)). It is dated the last day of the month, or the first open day if that month is already closed.
+
+**Year** next to *Payroll history* saves all payslips of the calendar year as a table, for your accountant or yearly reports.
+
+#### Bonuses, benefits and deductions
+
+Add a **pay item** for everything besides the salary (**Pay items → New**, or from an employee). It is an amount, a percentage of the month's salary, or both, paid once or every month:
+
+| What | Effect |
+|---|---|
+| Pay | Taxed like the salary: a bonus, overtime, a taxable benefit |
+| Tax free pay | Paid out without tax or contributions, such as travel costs |
+| Deduction | Taken from the net pay, such as a loan or garnishment |
+| Deduction before tax | Also lowers the income tax, but not the contributions, such as many pensions |
+| Employer contribution | A cost for the company on top of the pay |
+
+Somebody paid by the hour or only now and then can have a salary of 0 and pay items. If the deductions are higher than the pay, the payroll is refused and names the employee.
+
+#### Payroll by the rules of your country
+
+The **Payroll rules** page holds tax brackets, allowances, tax credits and contributions with their limits. They are data that you can read, correct and extend, not hidden in the program.
+
+1. Choose a template, or click **New** to enter the rules of another country.
+
+   | Template | Tax years | Not included |
+   |---|---|---|
+   | United Kingdom (not Scotland) | 2026/27 | Scottish rates, student loans, Employment Allowance, statutory pay |
+   | United States: single, married filing jointly, head of household | 2026 and 2027 | state and local taxes, state unemployment insurance |
+   | China (residents) | 2026 | social insurance and housing fund, which differ by city |
+
+2. **Compare every rate with its source** and add what is missing. Each rate line is an *amount* plus a *rate* on the part of the pay between *Above* and *Up to* (0 = no limit), per month or per year:
+
+   | What | Counts on |
+   |---|---|
+   | Tax | taxable pay after allowances; one line per bracket |
+   | Allowance | lowers the taxable pay |
+   | Credit | lowers the income tax |
+   | Surcharge | the income tax itself |
+   | Social | pay; withheld from the employee. *Lowers tax* deducts it before income tax |
+   | Employer | pay; paid by the company |
+
+   *Lowest base* is the least pay that a monthly contribution is charged on.
+3. Choose how income tax is withheld: **Annualised** looks at each month as if the year were like it (United States). **Cumulative** works on all pay of the tax year so far and pays back too much tax (United Kingdom). **Cumulative yearly** does so with the limits of the whole year and without paying back (China).
+4. Make one set the **default**. Employees with other rules, for example in another country, get theirs on the employee record.
+5. Complete the employees:
+   - **Extra tax allowance / year** is added to the allowance and may be negative. With the British tax code 1100L, enter −1,570 (11,000 instead of 12,570). In China, enter the yearly special additional deductions.
+   - **Tax credit / year** lowers the yearly tax, such as step 3 of the American Form W-4.
+   - **Pay before JERP**, if you start during a tax year or somebody joins with earlier pay: the year the tax year began in, pay that counts for contribution limits *in your company*, taxable pay and tax withheld.
+6. Run the first months next to your old payroll and compare every payslip.
+
+Rates are valid until their **last month**. After that the payroll is refused instead of using old rates: open the rules, click **Rates of the next year** and enter the new ones. The name stays the same.
+
+**What JERP does not do:** it reports nothing to the authorities and makes no official forms. One company has one currency. Some countries, such as Germany, calculate wage tax with formulas that brackets cannot express, and others require certified software: use a provider there. You are responsible for correct payroll; have somebody who knows the rules of the country check it.
+
+#### Payroll through a provider
+
+A payroll provider (a service or your accountant) calculates the payroll and reports to the authorities, and JERP keeps the costs, payslip figures and payments. This works for any country and any provider that can give you a table.
+
+1. An administrator switches on **Company settings → A payroll provider calculates the payroll**.
+2. Open **Payroll**, choose the month and click **Export for the provider**. The CSV file lists everyone employed in that month with the month's salary, pay items, bank details and approved days off. The provider works out unpaid leave and adds the pay items. It is personal data: send it only over a safe channel.
+3. When the provider has calculated the payroll, click **Import results** and choose its file, or paste the table. The first line names the columns, then comes one line per employee:
+
+   | Column | Needed | Meaning |
+   |---|---|---|
+   | Employee no | yes | as on the employee record |
+   | Gross | yes | gross pay; tax-free payments belong here too |
+   | Income tax | | withheld from the employee |
+   | Social security | | the employee's share |
+   | Other deductions | | withheld for others, such as a pension or garnishment |
+   | Net | yes | what the employee is paid |
+   | Employer contributions | | what the employer pays on top |
+
+   Many other names are recognised, also in German, French, Spanish, Dutch, Italian and Portuguese. Rename a column if JERP does not know it. Amounts are in your company currency.
+4. JERP shows what it read and anything to check, such as an employee who is missing. It refuses the file if a line does not add up. Click **Book payroll**.
+5. A second person clicks **Pay salaries**, as above.
+
+Employer contributions are booked as a cost (account 6050) and owed together with the employees' share (2210). Other deductions are owed on account 2220. The provider's own payslip stays the official one, and the provider or you report to the authorities; JERP does not.
+
+#### Once per month
 
 Payroll can run only once per month, which prevents double payments, and not for months that have not started yet.
 

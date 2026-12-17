@@ -1,6 +1,6 @@
 //! Company settings, data & backup, audit log, fixed assets helper.
 
-use jerp_core::{ApprovalLimit, Command, Database, EntityKind, Role, Settings};
+use jerp_core::{ApprovalLimit, Command, CreditRule, Database, EntityKind, Role, Settings};
 use leptos::prelude::*;
 
 use crate::api;
@@ -88,7 +88,21 @@ pub fn SettingsPage() -> impl IntoView {
                     {number("Income tax withholding %", |x| x.income_tax_rate, |x, v| x.income_tax_rate = v)}
                     {number("Social security %", |x| x.social_security_rate, |x, v| x.social_security_rate = v)}
                     {text("Invoice footer", |x| x.invoice_footer.clone(), |x, v| x.invoice_footer = v)}
+                    <label class="field">
+                        <span class="label">"Orders over a customer's credit limit"</span>
+                        <select on:change=move |ev| { if let Some(rule) = CreditRule::parse(&event_target_value(&ev)) { s.update(|x| x.credit_rule = rule); } }>
+                            {[(CreditRule::Warn, "Confirm, with a warning"), (CreditRule::Approve, "Only managers and finance confirm"), (CreditRule::Block, "Cannot be confirmed")]
+                                .map(|(rule, name)| view! { <option value=rule.as_str() prop:selected={s.with_untracked(|x| x.credit_rule == rule)}>{name}</option> })
+                                .collect_view()}
+                        </select>
+                    </label>
                 </div>
+                <div class="form-grid">
+                    {text("Company IBAN (for salary payment files)", |x| x.bank_iban.clone(), |x, v| x.bank_iban = v)}
+                    {text("Company BIC (may be empty)", |x| x.bank_bic.clone(), |x, v| x.bank_bic = v)}
+                </div>
+                {toggle("A payroll provider calculates the payroll", "Export each month's data for the provider and import its results. Otherwise JERP calculates it: by the payroll rules of your country, or with the two flat rates above if there are none.",
+                    |x| x.payroll_by_provider, |x, v| x.payroll_by_provider = v)}
             </div>
             <div class="card">
                 <div class="card-head"><h3>"Recruiting & careers page"</h3></div>

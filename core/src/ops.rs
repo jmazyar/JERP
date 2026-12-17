@@ -109,7 +109,7 @@ pub struct ContractStats {
 // ───────────────────────────── helpers ─────────────────────────────
 
 /// Split one CSV line, honouring double quotes.
-fn split_csv(line: &str, sep: char) -> Vec<String> {
+pub(crate) fn split_csv(line: &str, sep: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;
@@ -145,7 +145,7 @@ fn norm_date(s: &str) -> Option<String> {
 
 /// `1,234.56`, `1.234,56`, `-45`, `€ 12,00` → number. With one kind of
 /// separator, groups of three digits are thousands: `1,500` and `1.234.567`.
-fn parse_amount(s: &str) -> Option<f64> {
+pub(crate) fn parse_amount(s: &str) -> Option<f64> {
     let mut t: String = s.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+')).collect();
     if t.is_empty() {
         return None;
@@ -1055,7 +1055,7 @@ impl Database {
                             && o.close_date.as_str() >= from.as_str()
                             && o.close_date.as_str() <= to.as_str()
                     })
-                    .map(|o| o.amount)
+                    .map(|o| o.value())
                     .sum_exact();
                 QuotaRow {
                     quota_id: q.id,

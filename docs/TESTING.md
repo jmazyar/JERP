@@ -29,6 +29,10 @@ same tests on every pull request and every push to `main`. You can also start
 it by hand from Actions → Check (untick *slow* to skip the load and upgrade
 tests). Every **Build / Release** run (including *Build only*) passes it first and builds nothing if it fails.
 
+The tests leave half of the computer free: they use half of Docker's processors
+and at most half of its memory per container. Set other limits with
+`JERP_TEST_CPUS=2 JERP_TEST_MEMORY=4g scripts/test.sh quick`.
+
 To run one suite on its own, call cargo inside the build container (`test.sh`
 builds the `jerp-dev` image the first time; or run
 `docker build -t jerp-dev -f docker/dev.Dockerfile docker`):
@@ -63,6 +67,10 @@ must pass validation, and the integrity check must find nothing critical.
 | `unbalanced_journal_entries_cannot_be_posted` | Debits must equal credits before an entry is posted. |
 | `lead_to_quote` | A lead becomes an opportunity, then a quote. The same lead can't be converted twice. |
 | `hire_to_payroll` | Hiring creates the employee. Payroll creates payslips and never creates them twice for a period. |
+| `british_payroll_…`, `american_contributions_…`, `chinese_payroll_…` | Payroll by the rules of a country, against amounts worked out by hand: refunds during the year, yearly limits, rising brackets. |
+| `bonuses_and_deductions_…`, `old_rates_and_months_out_of_order_…` | Pay items, refused negative pay, no payroll with last year's rates, earlier pay of the tax year. |
+| `payroll_is_undone_…`, `salaries_are_transferred_…`, `only_payroll_sees_…` | Undo until paid, the bank file, and who sees payroll data. |
+| `a_provider_calculates_…`, `an_unclear_payroll_file_…` | A provider's results are booked exactly, or refused as a whole. |
 | `nobody_is_hired_without_…`, `a_changed_offer_is_approved_again`, `a_company_can_relax_the_hiring_rules` | Hiring needs an approved and accepted offer; a changed offer needs a new approval; each rule can be relaxed. |
 | `nobody_approves_their_own_…` | Offers, time off, expenses and purchase requests are approved by somebody else. If the company allows it, the audit log says so. |
 | `people_enter_only_their_own_hours`, `only_approved_hours_are_invoiced_…` | Colleagues' hours can't be changed or deleted. Approved hours are locked, and only they are invoiced. |

@@ -2,6 +2,7 @@
 
 use crate::db::{Ctx, Database, Outcome};
 use crate::model::*;
+use crate::money::{self, SumExact};
 
 impl Database {
     // ───────────────────────── sales ─────────────────────────
@@ -18,6 +19,7 @@ impl Database {
         if let Some(o) = opp.and_then(|o| self.get::<Opportunity>(o)).filter(|o| o.stage == OppStage::ClosedLost) {
             return Err(format!("The opportunity '{}' is marked as lost. Reopen it before confirming this quote", o.name));
         }
+        let credit = self.check_credit(ctx, id)?;
         let so = self.get_mut::<SalesOrder>(id).ok_or("Sales order not found")?;
         so.status = OrderStatus::Confirmed;
         let number = so.number.clone();
@@ -26,7 +28,58 @@ impl Database {
             Some(name) => format!("{number} confirmed — opportunity '{name}' is won"),
             None => format!("{number} confirmed"),
         };
-        Ok(Outcome::new(msg, Some(EntityKind::SalesOrder), Some(id)))
+        Ok(Outcome::new(msg + &credit, Some(EntityKind::SalesOrder), Some(id)))
+    }
+
+    /// What a customer owes or will owe, with tax: open invoices and confirmed
+    /// orders not invoiced yet, less credit notes not used or refunded.
+    pub fn credit_used(&self, customer: Id) -> f64 {
+        let orders = self
+            .sales_orders
+            .iter()
+            .filter(|o| o.customer_id == Some(customer) && matches!(o.status, OrderStatus::Confirmed | OrderStatus::Delivered))
+            .map(|o| totals(&o.lines).2)
+            .sum_exact();
+        let credits = self
+            .return_orders
+            .iter()
+            .filter(|r| r.customer_id == Some(customer) && r.status == ReturnStatus::Credited)
+            .map(|r| (r.customer_credit - r.refunded).max(0.0))
+            .sum_exact();
+        money::sum([self.partner_balance(true, customer), orders, -credits])
+    }
+
+    /// How far confirming this quotation would take the customer over the
+    /// credit limit, in words. `None`: it does not, or there is no limit.
+    fn over_credit(&self, order: Id) -> Option<String> {
+        let so = self.get::<SalesOrder>(order).filter(|o| o.status == OrderStatus::Quotation)?;
+        let c = self.get::<Customer>(so.customer_id?).filter(|c| c.credit_limit > 0.0)?;
+        let after = money::add(self.credit_used(c.id), totals(&so.lines).2);
+        let cur = &self.settings.currency;
+        (money::cents(after) > money::cents(c.credit_limit))
+            .then(|| format!("{} would owe {cur} {after:.2}, over the credit limit of {cur} {:.2}", c.name, c.credit_limit))
+    }
+
+    /// What to know about the customer's credit before confirming a quotation.
+    pub fn credit_note(&self, order: Id) -> Option<String> {
+        let over = self.over_credit(order)?;
+        Some(match self.settings.credit_rule {
+            CreditRule::Warn => format!("{over}."),
+            CreditRule::Approve => format!("{over}. Only managers and finance can confirm this order."),
+            CreditRule::Block => format!("{over}. This order cannot be confirmed until the customer pays or the limit is raised."),
+        })
+    }
+
+    /// Apply the company's credit rule to a quotation about to be confirmed.
+    /// Returns a note for the message and the audit log.
+    fn check_credit(&self, ctx: &Ctx, order: Id) -> Result<String, String> {
+        let Some(over) = self.over_credit(order) else { return Ok(String::new()) };
+        let finance = || self.user_by_name(&ctx.user).is_some_and(|u| u.role.can(Module::Finance));
+        match self.settings.credit_rule {
+            CreditRule::Block => Err(format!("{over}. The customer has to pay first, or finance has to raise the limit")),
+            CreditRule::Approve if !finance() => Err(format!("{over}. A manager or finance has to confirm this order")),
+            _ => Ok(format!(" · {over}")),
+        }
     }
 
     /// Aggregated stockable quantities of a set of lines.

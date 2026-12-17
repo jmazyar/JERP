@@ -9,6 +9,8 @@ RUN rustup target add wasm32-unknown-unknown \
  && curl -fsSL "https://github.com/trunk-rs/trunk/releases/latest/download/trunk-${arch}-unknown-linux-gnu.tar.gz" \
     | tar -xz -C /usr/local/bin trunk
 WORKDIR /src
+# Compilers at the same time (empty: one per processor), for small computers.
+ARG BUILD_JOBS=
 COPY . .
 # The web app is told that a company server sent it (meta jerp-server): if the
 # server cannot be reached it then says so instead of opening a local company.
@@ -19,7 +21,8 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     --mount=type=cache,target=/root/.cache/trunk \
-    find core ui server -name '*.rs' -exec touch {} + \
+    if [ -n "$BUILD_JOBS" ]; then export CARGO_BUILD_JOBS="$BUILD_JOBS"; fi \
+ && find core ui server -name '*.rs' -exec touch {} + \
  && trunk build --release --public-url / \
  && sed -i 's|<head>|<head><meta name="jerp-server" content="1">|' dist/index.html \
  && grep -q jerp-server dist/index.html \

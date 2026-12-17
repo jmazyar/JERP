@@ -74,6 +74,16 @@
 | "Period must look like 2026-12" (payroll, depreciation) | Enter the month as year-month. A date in the month (2027-01-15) also works and means that month. |
 | "… has not started yet. Choose a month up to …" | Payroll and depreciation run for the current month or earlier ones, not in advance. |
 | "Payroll for … has already been run" or "Salaries for … have already been paid" | Each month is paid once, however it is written (2027-01, 2027-01-31 or 2027-01-01T00:00 are all January 2027). |
+| "… would owe …, over the credit limit of …" | The customer pays open invoices first, or a manager or accountant confirms the order or raises the [credit limit](sales-and-crm.md#credit-limits), depending on the company's rule. |
+| "Only managers and finance can change a customer's credit limit" | Ask a manager or accountant. |
+| "Payroll is calculated by your payroll provider: import its results" | Click **Import results** on the **Payroll** page, see [Payroll through a provider](people-and-recruiting.md#payroll-through-a-provider). |
+| "The payroll rules '…' have no rates for …" | The tax year of the rules is over. Open them under **Payroll rules**, click **Rates of the next year** and enter the new rates. |
+| "There are no payslips for part of the tax year" | If the employee was paid earlier in the tax year, enter it as *Pay before JERP* on the employee. If not, enter only the tax year, and the note goes away. |
+| "the deductions are … more than the pay" | Lower or end a deduction of that employee under **Pay items** for this month. |
+| "… has already been paid, and this month would change it" | Months are run in order. Undo the later month if it is not paid yet. |
+| "Enter a valid IBAN for the company" | Enter it under **Company settings**; it is only needed for the SEPA payment file. |
+| "…: gross … minus deductions … is not the net pay of …" when importing payroll | Something withheld or paid is in a column JERP does not know. Add it to a deduction, or a tax-free payment to the gross pay, and import again. |
+| "no employee has the number …" when importing payroll | Enter the provider's number as **Employee no** on the employee, or correct the file. |
 | "Payslip …: the period '…' must look like 2026-12" | Usually from an import file: payslip periods are months written year-month. |
 | "… draft document(s) are dated on or before …" when closing the books | Post the listed drafts or change their date, then close the books. |
 | "Hired candidates are kept with their employee record" | Hired candidates cannot be anonymized. Edit the employee instead. |

@@ -12,6 +12,7 @@ Runs in the official Playwright image, so nothing has to be installed:
 The server must run with JERP_MODE=development JERP_START=demo.
 """
 
+import csv
 import re
 import socket
 import sys
@@ -167,6 +168,84 @@ def main():
             expect(limit.locator("input[type=number]")).to_have_value("2500"), expect(limit.locator("input[type=checkbox]")).to_be_checked(),
             expect(limit.locator("select").nth(1)).to_have_value("Accountant"),
             admin.screenshot(path="/tmp/limits.png", full_page=True)))
+
+        def new_contract():
+            admin.goto(URL + "#contracts")
+            admin.get_by_role("button", name="New contract").first.click()
+            expect(admin.locator(".drawer")).to_be_visible()
+            admin.locator(".drawer").get_by_role("button", name="Close").first.click()
+            expect(admin.locator(".drawer")).to_have_count(0)
+        step("a form opens on the page that is already shown", new_contract)
+
+        print("Payroll from a provider")
+
+        def export():
+            with admin.expect_download() as d:
+                admin.get_by_role("button", name="Export for the provider").click()
+            rows = list(csv.DictReader(open(d.value.path(), encoding="utf-8-sig")))
+            assert rows and float(rows[0]["Gross"]) > 0, rows[:1]
+            return rows
+
+        def results(rows, wrong=0):
+            lines = [f"{r['Employee no.']};{float(r['Gross']):.2f};{float(r['Gross']) * .3:.2f};"
+                     f"{float(r['Gross']) - round(float(r['Gross']) * .3, 2) + wrong:.2f};100,00" for r in rows]
+            return "Employee no;Gross;Income tax;Net;Employer contributions\n" + "\n".join(lines)
+
+        rows = []
+        book = admin.get_by_role("button", name="Book payroll")
+        table = admin.get_by_label("Payroll results")
+
+        def switch(name):
+            # The checkbox itself is hidden behind the switch that is drawn.
+            box = admin.get_by_label(name)
+            on = box.is_checked()
+            box.locator("xpath=..").click()
+            expect(box).to_be_checked(checked=not on)
+
+        step("admin chooses a payroll provider", lambda: (
+            admin.goto(URL + "#settings"), switch("A payroll provider calculates the payroll"),
+            admin.get_by_role("button", name="Save settings").click(), toast(admin, "Settings saved")))
+        step("the month's data is exported", lambda: (
+            admin.goto(URL + "#payroll"), expect(admin.get_by_role("button", name="Run payroll")).to_have_count(0), rows.extend(export())))
+        step("results that do not add up cannot be booked", lambda: (
+            admin.get_by_role("button", name="Import results").click(), table.fill(results(rows, wrong=5)),
+            expect(admin.locator(".import-box .notice", has_text="is not the net pay")).to_be_visible(), expect(book).to_be_disabled()))
+        step("correct results are shown, then booked", lambda: (
+            table.fill(results(rows)), expect(admin.locator(".payroll-preview tbody tr")).to_have_count(len(rows)),
+            admin.screenshot(path="/tmp/payroll.png", full_page=True), book.click(), toast(admin, f"{len(rows)} payslips"),
+            expect(admin.locator(".import-box")).to_have_count(0)))
+
+        print("Payroll by the rules of a country")
+        period = f"{time.gmtime().tm_year}-{time.gmtime().tm_mon:02}"
+        table = admin.locator(".table-card")
+        step("the provider is switched off again", lambda: (
+            admin.goto(URL + "#settings"), switch("A payroll provider calculates the payroll"),
+            admin.get_by_role("button", name="Save settings").click(), toast(admin, "Settings saved")))
+        step("an unpaid payroll is undone and shown as a preview", lambda: (
+            admin.goto(URL + "#payroll"), admin.get_by_role("button", name="Undo").click(),
+            admin.locator(".modal").get_by_role("button", name="Undo payroll").click(), toast(admin, "undone"),
+            expect(table.get_by_role("heading", name="Preview")).to_be_visible()))
+
+        def rules():
+            admin.goto(URL + "#payroll-rules")
+            template = admin.get_by_label("Template")
+            named = [o for o in template.locator("option").all_inner_texts() if o.startswith("United States (single)") and period[:4] in o]
+            template.select_option(label=named[0])
+            create = admin.locator(".drawer").get_by_role("button", name="Create")
+            expect(create).to_be_visible()
+            admin.screenshot(path="/tmp/rules-form.png")
+            create.click()
+            toast(admin, "Payroll rules created")
+        step("payroll rules are added from a template", rules)
+        step("payroll is run by these rules", lambda: (
+            admin.goto(URL + "#payroll"), expect(table.get_by_role("heading", name="Preview")).to_be_visible(),
+            admin.screenshot(path="/tmp/payroll-rules.png", full_page=True),
+            admin.get_by_role("button", name="Run payroll").click(),
+            admin.locator(".modal").get_by_role("button", name="Run payroll").click(), toast(admin, "payslips"),
+            table.locator("tbody tr").first.click(),
+            expect(admin.locator(".print-doc", has_text="Medicare").first).to_be_visible(),
+            admin.screenshot(path="/tmp/payslip.png"),
+            admin.locator(".modal").get_by_role("button", name="Close", exact=True).last.click()))
 
         print("Unattended screen")
         idle = browser.new_context()

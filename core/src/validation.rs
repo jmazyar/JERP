@@ -219,7 +219,11 @@ impl Database {
         frozen(ctx, |i: &Invoice| posted_doc(i.status), |i| (i.date.clone(), i.customer_id, i.lines.clone()), "Invoice", &mut out);
         frozen(ctx, |b: &Bill| posted_doc(b.status), |b| (b.date.clone(), b.vendor_id, b.lines.clone()), "Bill", &mut out);
         frozen(ctx, |_: &Payment| true, Payment::clone, "Payment", &mut out);
-        frozen(ctx, |_: &Payslip| true, Payslip::clone, "Payslip", &mut out);
+        // A payroll that is taken back goes with the reversal of its entry.
+        let undone = |p: &Payslip| {
+            self.get::<Payslip>(p.id).is_none() && p.journal_id.and_then(|j| self.get::<JournalEntry>(j)).is_some_and(|j| j.reversed_by.is_some())
+        };
+        frozen(ctx, |p: &Payslip| !undone(p), Payslip::clone, "Payslip", &mut out);
         frozen(ctx, |_: &StockMove| true, StockMove::clone, "Stock movement", &mut out);
         // Nothing is posted into a period that was closed before this change,
         // whichever way the entry arrives. A reversal link may still be set.

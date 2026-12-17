@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/icons/logo-128.png" width="96" alt="JERP logo" />
+<a id="jerp"></a>
 
-# JERP
+# <img src="docs/icons/logo-128.png" width="28" align="center" alt="" /> JERP
 
 **All-in-one business software: ERP, CRM and HR (with payroll and recruiting) in one app.**
 
@@ -88,7 +88,7 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 | <img src="docs/icons/quality.svg" width="32"/> | **Quality** | Incoming, in-process and final inspections linked to purchase or work orders, sample size, defects and defect rate, pass/fail | ERP |
 | <img src="docs/icons/maintenance.svg" width="32"/> | **Plant maintenance** | Equipment register with service intervals, preventive orders planned automatically, fault reports, maintenance cost posted to the books, history per machine | ERP |
 | <img src="docs/icons/hr.svg" width="32"/> | **HR** | Employees, departments, org data, time-off requests and balances, expense claims with approval, **performance reviews** with goals and ratings | HR |
-| <img src="docs/icons/payroll.svg" width="32"/> | **Payroll** | Monthly payroll run, income tax and social contributions, payslips (printable), salary payment and booking | HR |
+| <img src="docs/icons/payroll.svg" width="32"/> | **Payroll** | Monthly payroll **by the rules of a country** (templates for the UK, the US and China, or your own tax brackets and contributions), with flat rates, or through a payroll provider; bonuses and deductions, year-to-date limits, payslips, bank payment file, undo and booking | HR |
 | <img src="docs/icons/recruiting.svg" width="32"/> | **Recruiting** | Jobs, drag-and-drop hiring pipeline with stage history, **public careers page** with screening (knockout) questions, cover letter and privacy consent, referrals, candidate ratings, one-click hire | HR |
 | <img src="docs/icons/scorecards.svg" width="32"/> | **Interview scorecards** | Interviews with per-criterion ratings from the job's scorecard and a recommendation (strong yes … strong no), summed up on the candidate | HR |
 | <img src="docs/icons/offers.svg" width="32"/> | **Offers** | Offer → approval → sent → accepted / declined, printable offer letter; hiring uses the accepted salary and start date | HR |
@@ -110,7 +110,8 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 - Posted invoices, bills and journal entries are locked. Cancelling one posts a reversal.
 - Delivering a sales order books COGS at moving-average cost. Receiving a purchase order books inventory against GR/IR.
 - Payments update the open amount and the status (Posted → Partial → Paid).
-- A converted lead is locked; a deal's amount follows its product lines; confirming a quote marks its opportunity *Closed won*.
+- A converted lead is locked; a deal's amount follows its product lines; confirming a quote marks its opportunity *Closed won*, for the value of the order.
+- An order over a customer's credit limit is confirmed with a warning, only by finance and managers, or not at all, as the company chooses.
 - Lead and contact e-mail addresses must be unique. Case due dates follow the priority (Urgent 1 day, High 2, Medium 3, Low 5).
 - Stock cannot go negative. Records that are still in use cannot be deleted.
 - Leave balances are checked on approval. Payroll cannot run twice for the same month.
@@ -494,6 +495,8 @@ JERP/
 │   │   ├── sales.rs       # confirm, deliver and invoice sales orders
 │   │   ├── supply.rs      # purchase orders and work orders
 │   │   ├── people.rs      # time off, expenses, payroll
+│   │   ├── payroll.rs     # payroll by the rules of a country, bank files
+│   │   ├── payroll_import.rs # payroll calculated by a provider
 │   │   ├── money.rs       # exact decimal money arithmetic and rounding
 │   │   ├── store.rs       # record-level saving (rows, change detection, loading)
 │   │   ├── sync.rs        # sending only the changes to a screen
@@ -612,8 +615,11 @@ Create a contract with an amount per billing period and set it to *Active*. **Bi
 **What does material planning do?**
 **Manufacturing → Material planning** adds up confirmed sales orders and components for planned work orders, compares them with stock and open orders, and suggests quantities to buy or make. **Create suggested orders** turns the suggestions into draft purchase orders (one per vendor) and planned work orders that you can check before sending.
 
+**Can I run payroll for my country?**
+Yes, in one of two ways. **Payroll rules** calculate it in JERP from tax brackets, allowances and contributions: there are templates for the UK, US federal payroll and China, and you can enter those of other countries. Or a **payroll provider** calculates it, and JERP exports the month's data and books the results; use this where the rules need certified software or formulas, as in Germany. JERP sends no reports to the authorities, and the rates have to be checked and renewed every year. See [Payroll by the rules of your country](docs/guide/people-and-recruiting.md#payroll-by-the-rules-of-your-country).
+
 **What is not included?**
-Multi-currency, batch and serial numbers, automatic workflow rules, sending e-mail and posting jobs to external job boards. Payment reminders, candidate e-mails and offer letters are logged and printed (or opened in your mail app); send them from your own mail program.
+Multi-currency, official payroll reports to the authorities, batch and serial numbers, automatic workflow rules, sending e-mail and posting jobs to external job boards. Payment reminders, candidate e-mails and offer letters are logged and printed (or opened in your mail app); send them from your own mail program.
 
 **I forgot the admin password.**
 Another administrator can set a new one under **Users & roles**. If there is none, restore a backup.

@@ -62,15 +62,20 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
                 .opportunities
                 .iter()
                 .filter(|o| o.customer_id == s && o.stage == jerp_core::OppStage::ClosedWon)
-                .map(|o| o.amount)
+                .map(|o| o.value())
                 .sum_exact();
             let pipeline: f64 = d.opportunities.iter().filter(|o| o.customer_id == s && !o.stage.is_closed()).map(|o| o.amount).sum_exact();
             let balance = d.partner_balance(true, id);
+            let limit = d.get::<jerp_core::Customer>(id).map_or(0.0, |c| c.credit_limit);
+            let credit = (limit > 0.0).then(|| (d.credit_used(id), limit));
             let summary = view! {
                 <section class="extra stats-row">
                     <div><span class="muted small">"Open pipeline"</span><strong>{fmt::money(pipeline, &cur)}</strong></div>
                     <div><span class="muted small">"Won (all time)"</span><strong>{fmt::money(won, &cur)}</strong></div>
                     <div><span class="muted small">"Open balance"</span><strong>{fmt::money(balance, &cur)}</strong></div>
+                    {credit.map(|(used, limit)| view! {
+                        <div><span class="muted small">"Credit used, with open orders"</span><strong>{format!("{} of {}", fmt::money(used, &cur), fmt::money(limit, &cur))}</strong></div>
+                    })}
                 </section>
             };
             view! {
@@ -150,7 +155,10 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
             view! {
                 <section class="extra stats-row">
                     <div><span class="muted small">"Forecast category"</span><strong>{o.stage.forecast_category()}</strong></div>
-                    <div><span class="muted small">"Weighted amount"</span><strong>{fmt::money(o.weighted(), &cur)}</strong></div>
+                    {match o.won_amount {
+                        Some(won) => view! { <div><span class="muted small">"Confirmed orders"</span><strong>{fmt::money(won, &cur)}</strong></div> },
+                        None => view! { <div><span class="muted small">"Weighted amount"</span><strong>{fmt::money(o.weighted(), &cur)}</strong></div> },
+                    }}
                     <div><span class="muted small">"Close date"</span><strong>{fmt::date(&o.close_date)}</strong></div>
                 </section>
                 {mini_list("Quote", rows, panel)}
