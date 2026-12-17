@@ -24,17 +24,22 @@ The script prints a summary and exits with an error if any test failed. It uses
 port 18080 (`JERP_TEST_PORT`) and the Docker project `jerp-test`. `scale`
 skips the upgrade test when the repository has no release tag yet.
 
-**In GitHub,** the **Check** workflow (`.github/workflows/check.yml`) runs the
-same tests on every pull request and every push to `main`. You can also start
-it by hand from Actions → Check (untick *slow* to skip the load and upgrade
-tests). Every **Build / Release** run (including *Build only*) passes it first and builds nothing if it fails.
+**On GitHub instead of your computer:** the **Check** workflow
+(`.github/workflows/check.yml`) runs the same tests on GitHub's computers, so
+nothing has to be compiled on yours. Start it by hand (Actions → Check → Run
+workflow) and tick what to run: `quick`, `server`, `browser` and `scale` are
+ticked already, `screenshots`, `soak` and `bench` can be added. A push alone
+starts nothing; every pull request runs the four essential ones, and every
+**Build / Release** run (including *Build only*) passes them first and builds
+nothing if one fails.
 
-**On GitHub instead of your computer:** the **Check** workflow runs `quick`,
-`server`, `browser` and `scale` on every push to main and every pull request.
-Start it by hand (Actions → Check → Run workflow) to choose what to run,
-`screenshots`, `soak` and `bench` included: the pictures are under *Artifacts*
-on the run's page, the benchmark figures in its summary. Nothing has to be
-compiled on your computer.
+- **Screenshots** retakes the pictures in `docs/screenshots/` and opens a pull
+  request, *New screenshots*, with only the pictures whose pixels changed. Look
+  at them under *Files changed* and merge it, or close it. Once, before the
+  first run: Settings → Actions → General → tick *Allow GitHub Actions to
+  create and approve pull requests*. The browser test's own pictures are under
+  *Artifacts* on the run's page.
+- **Bench** writes its figures to the run's summary.
 
 The tests leave half of the computer free: they use half of Docker's processors
 and at most half of its memory per container. Set other limits with

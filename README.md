@@ -375,9 +375,9 @@ There are three workflows:
 - **Build / Release** builds and publishes the apps, only when you start it.
 - **Wiki** copies the README and `docs/` to the repository's [wiki](https://github.com/jmazyar/JERP/wiki) after every change on `main`. Write the guides in `docs/`: the wiki is replaced on each run, so edits made there are lost.
 
-### Check: the essential tests on every change
+### Check: the tests, when you start them
 
-The **Check** workflow runs the [essential tests](docs/TESTING.md) on every pull request and every push to `main`:
+The **Check** workflow runs the [essential tests](docs/TESTING.md) when you start it, on every pull request and before every build:
 
 - lints;
 - engine, scenario, robustness and property tests;
@@ -385,7 +385,7 @@ The **Check** workflow runs the [essential tests](docs/TESTING.md) on every pull
 - the real browser;
 - load and upgrade tests.
 
-It builds nothing. Every **Build / Release** run passes it first and stops if it fails. You can also start it by hand under **Actions → Check**.
+It builds nothing, and a push alone does not start it. Start it under **Actions → Check → Run workflow** and tick what to run: screenshots, soak and benchmark too. **Screenshots** opens a pull request, *New screenshots*, with the guide pictures that changed; merge it to update the guide. Every **Build / Release** run passes the essential tests first and stops if one fails.
 
 ### <img src="docs/icons/release.svg" width="22"/> Build / Release: publish, or build only
 
@@ -454,7 +454,7 @@ flowchart LR
 - **Invalid data is never saved.** Every command runs on a copy of the data, then central validation (`core/src/validation.rs`) checks everything it changed. Dates must exist, links must point to existing records, journals must balance, payments can't exceed what is open, returns can't exceed what was sold, and posted documents can't be changed. Only then is the change kept; otherwise the whole command is taken back. Backups being imported go through the same checks.
 - **Self-checking.** The Data Integrity Center (`core/src/integrity/`) checks 15 areas, including the ledger against the subledgers, stock value, VAT, payroll, links, duplicates and the audit trail. Each finding names the record, what was expected, what was found, and how to fix it. The company server runs the check every 30 minutes and reports it in `/metrics`.
 - **Tested as a business.** `core/tests/scenarios.rs` runs the essential processes end to end: order to cash, procure to pay, returns and refunds, payroll, period closing, roles, undo and backups. `core/tests/robustness.rs` throws random and hostile input at every command. `core/tests/properties.rs` runs random sequences of financial operations and checks that the books still balance. See [TESTING.md](docs/TESTING.md).
-- **Tested with several users.** `server/tests/multi_user.py` drives a running server as several people at once: what each role sees, conflicting saves, approvals and settings, a payment sent twice, a reused request id, the Server console's backups, idle sessions, the database stopping during a save, a second server, and restarts. The **Check** workflow runs it against a real PostgreSQL on every pull request and push to `main`.
+- **Tested with several users.** `server/tests/multi_user.py` drives a running server as several people at once: what each role sees, conflicting saves, approvals and settings, a payment sent twice, a reused request id, the Server console's backups, idle sessions, the database stopping during a save, a second server, and restarts. The **Check** workflow runs it against a real PostgreSQL.
 - **Tested in a real browser.** `server/tests/browser.py` (Playwright, Chromium) signs in as several people, saves conflicting changes, waits for a colleague's new record to appear, closes the books, makes a backup in the Server console, runs the integrity check, lets a screen sit idle for 30 minutes on a fake clock, and fails if the app logs a crash. The **Check** workflow runs it on every change.
 - **Tested under load and across upgrades.** `server/tests/load.py` has 50 people working at once on a company with 20,000 extra invoices (100,000 by hand with `--invoices 100000`), and fails if a request fails or takes too long. `server/tests/upgrade.py` checks that a database written by the previous release keeps working after an update, and `core/tests/upgrade.rs` that backups from older releases open with nothing lost.
 - **Only changes travel.** After signing in, saving and refreshing send just the records that changed since the data on screen, filtered for the user's role (on the company server and inside the desktop app). Replies are compressed, and the web app's files are compressed once when the server image is built.
