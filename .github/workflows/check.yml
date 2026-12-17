@@ -260,7 +260,7 @@ jobs:
           if-no-files-found: warn
 
   soak:
-    name: Soak (${{ inputs.soak_cases }} cases)
+    name: Soak
     if: ${{ inputs.soak }}
     runs-on: ubuntu-latest
     env:
