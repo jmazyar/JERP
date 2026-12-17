@@ -19,6 +19,7 @@
 #    scripts/test.sh screenshots  retake the guides' pictures (docs/screenshots/)
 #
 #  Run "quick" before every commit, "full" before a release.
+#  JERP_TEST_PICTURES=<folder> keeps the browser test's pictures.
 #  Leaves half of the computer free: the tests use half of Docker's processors
 #  and at most half of its memory per container. To change that:
 #    JERP_TEST_CPUS=2 JERP_TEST_MEMORY=4g scripts/test.sh quick
@@ -107,9 +108,12 @@ server() {
 
 browser() {
   start
-  step "Real browser" limited --network "${PROJECT}_default" -v "$ROOT/server/tests:/tests:ro" \
+  # JERP_TEST_PICTURES=<folder> keeps the pictures that the browser test takes.
+  local pictures=${JERP_TEST_PICTURES:-$WORK/pictures}
+  mkdir -p "$pictures"
+  step "Real browser" limited --network "${PROJECT}_default" -v "$ROOT/server/tests:/tests:ro" -v "$pictures:/out" \
     mcr.microsoft.com/playwright/python:v1.49.1-noble \
-    sh -c "{ pip install -q --break-system-packages playwright==1.49.1 >/tmp/pip.log 2>&1 || { cat /tmp/pip.log; exit 1; }; } && python3 /tests/browser.py http://app:8080"
+    sh -c "{ pip install -q --break-system-packages playwright==1.49.1 >/tmp/pip.log 2>&1 || { cat /tmp/pip.log; exit 1; }; } && python3 /tests/browser.py http://app:8080; rc=\$?; cp /tmp/*.png /out/ 2>/dev/null; chown -R $(id -u):$(id -g) /out; exit \$rc"
   step "Compressed web files" sh -c "curl -sf -o /dev/null -D - -H 'accept-encoding: gzip' http://localhost:$PORT/ | grep -qi 'content-encoding: gzip'"
   stop
 }
@@ -178,7 +182,7 @@ case "${1:-quick}" in
   screenshots) screenshots ;;
   bench) bench ;;
   full) quick; server; browser; scale ;;
-  *) sed -n '2,27p' "$0"; exit 2 ;;
+  *) sed -n '2,28p' "$0"; exit 2 ;;
 esac
 
 say "Summary"

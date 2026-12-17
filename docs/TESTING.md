@@ -29,6 +29,13 @@ same tests on every pull request and every push to `main`. You can also start
 it by hand from Actions → Check (untick *slow* to skip the load and upgrade
 tests). Every **Build / Release** run (including *Build only*) passes it first and builds nothing if it fails.
 
+**On GitHub instead of your computer:** the **Check** workflow runs `quick`,
+`server`, `browser` and `scale` on every push to main and every pull request.
+**More tests** (Actions → More tests → Run workflow) runs `screenshots`, `soak`
+and `bench` when you choose: the pictures are under *Artifacts* on the run's
+page, the benchmark figures in its summary. Both use GitHub's computers, so
+nothing has to be compiled locally.
+
 The tests leave half of the computer free: they use half of Docker's processors
 and at most half of its memory per container. Set other limits with
 `JERP_TEST_CPUS=2 JERP_TEST_MEMORY=4g scripts/test.sh quick`.

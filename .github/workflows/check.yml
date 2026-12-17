@@ -6,6 +6,7 @@
 #  Start it by hand: Actions → "Check" → Run workflow, or
 #    gh workflow run check.yml
 #  The same tests run locally, inside Docker:  scripts/test.sh full
+#  Screenshots, soak and benchmark: the "More tests" workflow (more-tests.yml).
 # ─────────────────────────────────────────────────────────────────────────────
 name: Check
 
