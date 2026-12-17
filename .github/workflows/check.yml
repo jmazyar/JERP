@@ -259,13 +259,19 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
           "$RUNNER_TEMP/venv/bin/python" - <<'PY'
           import io, subprocess
-          from PIL import Image, ImageChops
+          from PIL import Image
           git = lambda *a: subprocess.run(["git", *a], capture_output=True, check=True).stdout
-          for f in git("diff", "--name-only", "--", "docs/screenshots").decode().split():
+          kept = 0
+          files = git("diff", "--name-only", "--", "docs/screenshots").decode().split()
+          for f in files:
               old = Image.open(io.BytesIO(git("show", f"HEAD:{f}"))).convert("RGBA")
               new = Image.open(f).convert("RGBA")
-              if old.size == new.size and ImageChops.difference(old, new).getbbox() is None:
+              # Compare every channel's bytes (getbbox() of an RGBA difference looks only at transparency).
+              if old.size == new.size and old.tobytes() == new.tobytes():
                   git("checkout", "--", f)
+              else:
+                  kept += 1
+          print(f"{len(files)} pictures rewritten, {kept} of them really changed.")
           PY
       - name: Pull request with the new pictures
         env:
