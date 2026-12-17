@@ -344,19 +344,20 @@ impl Database {
     /// The net salaries of a month as a list of transfers.
     pub fn salary_transfers(&self, period: &str) -> Result<Vec<SalaryTransfer>, String> {
         let month = AccountingPeriod::parse(period).ok_or("Period must look like 2026-12")?;
+        if self.payroll_is_paid(month) {
+            return Err(format!("The salaries for {month} are recorded as paid. A second file could pay them twice"));
+        }
         let mut list: Vec<SalaryTransfer> = self
             .payslips
             .iter()
             .filter(|p| p.net > 0.0 && AccountingPeriod::parse(&p.period) == Some(month))
-            .map(|p| {
-                let e = p.employee_id.and_then(|e| self.get::<Employee>(e)).cloned().unwrap_or_default();
-                SalaryTransfer {
-                    payslip: p.number.clone(),
-                    name: e.full_name(),
-                    account: e.iban.trim().to_string(),
-                    bank_code: e.bank_code.trim().to_string(),
-                    amount: p.net,
-                }
+            // Where the payslip says, not to a bank account changed since.
+            .map(|p| SalaryTransfer {
+                payslip: p.number.clone(),
+                name: p.payee.clone(),
+                account: p.account.clone(),
+                bank_code: p.bank_code.clone(),
+                amount: p.net,
             })
             .collect();
         if list.is_empty() {
@@ -364,7 +365,10 @@ impl Database {
         }
         let missing: Vec<&str> = list.iter().filter(|t| t.account.is_empty()).map(|t| t.name.as_str()).collect();
         if !missing.is_empty() {
-            return Err(format!("Enter the bank account of: {}", missing.join(", ")));
+            return Err(format!(
+                "No bank account was known for {} when the payroll was booked. Enter it on the employee, then undo and repeat the payroll",
+                missing.join(", ")
+            ));
         }
         list.sort_by_key(|t| t.name.to_lowercase());
         Ok(list)

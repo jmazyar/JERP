@@ -31,10 +31,10 @@ tests). Every **Build / Release** run (including *Build only*) passes it first a
 
 **On GitHub instead of your computer:** the **Check** workflow runs `quick`,
 `server`, `browser` and `scale` on every push to main and every pull request.
-**More tests** (Actions → More tests → Run workflow) runs `screenshots`, `soak`
-and `bench` when you choose: the pictures are under *Artifacts* on the run's
-page, the benchmark figures in its summary. Both use GitHub's computers, so
-nothing has to be compiled locally.
+Start it by hand (Actions → Check → Run workflow) to choose what to run,
+`screenshots`, `soak` and `bench` included: the pictures are under *Artifacts*
+on the run's page, the benchmark figures in its summary. Nothing has to be
+compiled on your computer.
 
 The tests leave half of the computer free: they use half of Docker's processors
 and at most half of its memory per container. Set other limits with

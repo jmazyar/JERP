@@ -224,7 +224,13 @@ pub enum Command {
     DecideExpense { id: Id, approve: bool },
     RunPayroll { period: String },
     /// The results of the payroll provider: a table with a header line.
-    ImportPayroll { period: String, csv: String },
+    ImportPayroll {
+        period: String,
+        csv: String,
+        /// The employees who are not in the file are not paid this month.
+        #[serde(default)]
+        partial: bool,
+    },
     PayPayroll { period: String },
     /// Take back a payroll that has not been paid.
     UndoPayroll { period: String },
@@ -1241,7 +1247,7 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::DecideLeave { id, approve } => self.decide_leave(id, approve),
             C::DecideExpense { id, approve } => self.decide_expense(ctx, id, approve),
             C::RunPayroll { period } => self.run_payroll(ctx, &period),
-            C::ImportPayroll { period, csv } => self.import_payroll(ctx, &period, &csv),
+            C::ImportPayroll { period, csv, partial } => self.import_payroll(ctx, &period, &csv, partial),
             C::PayPayroll { period } => self.pay_payroll(&period),
             C::UndoPayroll { period } => self.undo_payroll(&period),
             C::HireCandidate { id } => self.hire_candidate(ctx, id),

@@ -45,6 +45,8 @@
    - Salary changes are not dated, so run each month before changing salaries.
 3. Check the payslips. Open one to see every line and print it. If something is wrong, click **Undo**, correct it and run the month again. This works until the salaries are paid; undo later months first.
 4. Click **Payment file** for the transfers: a SEPA file (pain.001) for your online banking if the currency is euro and the company's IBAN is in **Company settings**, otherwise a CSV list. Try a SEPA file with a small amount first, because banks differ in what they accept.
+   - The file pays the bank accounts that the employees had when the payroll was booked. A changed account counts from the next month; to use it now, undo the payroll and run it again.
+   - Once the salaries are recorded as paid, no new file is made, so they cannot be paid twice. Let a second person approve the transfer in your online banking.
 5. A second person clicks **Pay salaries** to book the bank payment (an administrator can allow the same person to do both, see [Approval rules](administration.md#approval-rules)). It is dated the last day of the month, or the first open day if that month is already closed.
 
 **Year** next to *Payroll history* saves all payslips of the calendar year as a table, for your accountant or yearly reports.
@@ -118,7 +120,7 @@ A payroll provider (a service or your accountant) calculates the payroll and rep
    | Employer contributions | | what the employer pays on top |
 
    Many other names are recognised, also in German, French, Spanish, Dutch, Italian and Portuguese. Rename a column if JERP does not know it. Amounts are in your company currency.
-4. JERP shows what it read and anything to check, such as an employee who is missing. It refuses the file if a line does not add up. Click **Book payroll**.
+4. JERP shows what it read and anything to check. It refuses the file if a line does not add up, if a *Period* or *Month* column names another month, if a *Currency* column names another currency than the company's, or if the same file was booked for another month. If somebody employed that month is not in the file, tick that they are not paid this month, or ask the provider for the complete file. Click **Book payroll**.
 5. A second person clicks **Pay salaries**, as above.
 
 Employer contributions are booked as a cost (account 6050) and owed together with the employees' share (2210). Other deductions are owed on account 2220. The provider's own payslip stays the official one, and the provider or you report to the authorities; JERP does not.

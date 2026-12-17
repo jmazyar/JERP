@@ -35,6 +35,8 @@ pub struct PayrollFile {
     pub lines: Vec<PayrollLine>,
     /// What somebody should check: missing columns or employees.
     pub notes: Vec<String>,
+    /// Employees paid this month who are not in the file.
+    pub missing: Vec<String>,
 }
 
 /// What a provider needs to know about an employee for one month.
@@ -62,10 +64,18 @@ enum Column {
     Other,
     Net,
     Employer,
+    /// The month the file is for, if it says.
+    Period,
+    Currency,
 }
 
 /// The names of the columns, in lower case without spaces and signs.
-const COLUMNS: [(Column, &[&str]); 7] = [
+const COLUMNS: [(Column, &[&str]); 9] = [
+    (
+        Column::Period,
+        &["period", "month", "payperiod", "payrollperiod", "payrollmonth", "abrechnungsmonat", "abrechnungszeitraum", "monat", "periode", "mois", "mes", "periodo", "maand", "mese"],
+    ),
+    (Column::Currency, &["currency", "currencycode", "ccy", "wahrung", "währung", "devise", "moneda", "valuta", "moeda", "divisa"]),
     (
         Column::Employee,
         &[
@@ -111,6 +121,31 @@ const COLUMNS: [(Column, &[&str]); 7] = [
         ],
     ),
 ];
+
+/// A file as it was booked: the same file is not booked for two months.
+fn file_fingerprint(csv: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let text: String = csv.trim_start_matches('\u{feff}').lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n");
+    Sha256::digest(text.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+/// The month of `2026-12`, `12/2026`, `12.2026`, `2026/12`, `Dec 2026` or a date.
+fn month_of(s: &str) -> Option<AccountingPeriod> {
+    if let Some(m) = AccountingPeriod::parse(s) {
+        return Some(m);
+    }
+    let lower = s.to_lowercase();
+    let numbers: Vec<&str> = lower.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).collect();
+    const NAMES: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let named = NAMES.iter().position(|n| lower.contains(n)).map(|i| i as u32 + 1);
+    let (year, month): (i32, u32) = match (numbers.as_slice(), named) {
+        ([y], Some(m)) if y.len() == 4 => (y.parse().ok()?, m),
+        ([a, b], None) if a.len() == 4 && b.len() <= 2 => (a.parse().ok()?, b.parse().ok()?),
+        ([a, b], None) if b.len() == 4 && a.len() <= 2 => (b.parse().ok()?, a.parse().ok()?),
+        _ => return None,
+    };
+    AccountingPeriod::parse(&format!("{year:04}-{month:02}"))
+}
 
 /// `Gross pay (EUR)` → `grosspay`.
 fn plain(header: &str) -> String {
@@ -256,6 +291,22 @@ impl Database {
                 None if number.is_empty() => return Err(format!("Line {}: there is no employee number", n + 1)),
                 None => return Err(format!("Line {}: no employee has the number {number}", n + 1)),
             };
+            if let Some(p) = Some(cell(Column::Period)).filter(|p| !p.is_empty()) {
+                match month_of(p) {
+                    Some(m) if m == month => {}
+                    Some(m) => return Err(format!("Line {}: this file is for {m}, not for {month}. Choose that month, or the right file", n + 1)),
+                    None => return Err(format!("Line {}: '{p}' is not a month. Write it as {month}", n + 1)),
+                }
+            }
+            let currency = cell(Column::Currency);
+            if !currency.is_empty() && !currency.eq_ignore_ascii_case(self.settings.currency.trim()) {
+                return Err(format!(
+                    "Line {}: the amounts are in {currency}, the company's books in {}. Ask the provider for the amounts in {}",
+                    n + 1,
+                    self.settings.currency,
+                    self.settings.currency
+                ));
+            }
             if !seen.insert(e.id) {
                 return Err(format!("Line {}: {} is listed twice. Put each employee on one line", n + 1, e.full_name()));
             }
@@ -315,21 +366,32 @@ impl Database {
         if rest > 0 {
             notes.push(format!("For {rest} employee(s), what is missing between gross and net pay is booked as other deductions"));
         }
-        let absent: Vec<String> = self.payroll_staff(month).iter().filter(|(e, _)| !seen.contains(&e.id)).map(|(e, _)| e.full_name()).collect();
-        if !absent.is_empty() {
-            notes.push(format!("Not in the file: {}", absent.join(", ")));
+        let missing: Vec<String> = self.payroll_staff(month).iter().filter(|(e, _)| !seen.contains(&e.id)).map(|(e, _)| e.full_name()).collect();
+        if !missing.is_empty() {
+            notes.push(format!("Not in the file: {}", missing.join(", ")));
         }
-        Ok(PayrollFile { lines, notes })
+        Ok(PayrollFile { lines, notes, missing })
     }
 
     /// Book a provider's payroll.
-    pub(crate) fn import_payroll(&mut self, ctx: &Ctx, period: &str, csv: &str) -> Result<Outcome, String> {
+    /// `partial`: the employees missing in the file are not paid this month.
+    pub(crate) fn import_payroll(&mut self, ctx: &Ctx, period: &str, csv: &str, partial: bool) -> Result<Outcome, String> {
         if !self.settings.payroll_by_provider {
             return Err("Payroll is calculated by JERP. To import it, choose a payroll provider in Company settings".into());
         }
         let month = Self::run_month(ctx, period)?;
-        let slips = self
-            .read_payroll(period, csv)?
+        let file = self.read_payroll(period, csv)?;
+        if !partial && !file.missing.is_empty() {
+            return Err(format!(
+                "Not in the file: {}. Import the complete file, or confirm that they are not paid this month",
+                file.missing.join(", ")
+            ));
+        }
+        let fingerprint = file_fingerprint(csv);
+        if let Some(p) = self.payslips.iter().find(|p| p.import_fingerprint == fingerprint) {
+            return Err(format!("This file has been booked already, for {}. Choose the file of {month}", p.period));
+        }
+        let slips = file
             .lines
             .into_iter()
             .map(|l| Payslip {
@@ -341,6 +403,7 @@ impl Database {
                 net: l.net,
                 employer_contributions: l.employer_contributions,
                 by_provider: true,
+                import_fingerprint: fingerprint.clone(),
                 ..Default::default()
             })
             .collect();
@@ -371,7 +434,10 @@ impl Database {
         let journal_id = self.post_je(&end, &format!("Payroll {period}"), "Payroll", &format!("PAYROLL-{period}"), lines)?;
         let count = slips.len();
         for p in slips {
-            self.add(Payslip { period: period.clone(), date: end.clone(), run_by: ctx.user.clone(), journal_id, ..p });
+            // Paid to the account the employee has now, whatever is changed later.
+            let e = p.employee_id.and_then(|e| self.get::<Employee>(e)).cloned().unwrap_or_default();
+            let (payee, account, bank_code) = (e.full_name(), e.iban.trim().to_string(), e.bank_code.trim().to_string());
+            self.add(Payslip { period: period.clone(), date: end.clone(), run_by: ctx.user.clone(), journal_id, payee, account, bank_code, ..p });
         }
         Ok(Outcome::new(format!("Payroll {period}: {count} payslips, gross {gross:.2}, net {net:.2}"), Some(EntityKind::Payslip), None))
     }

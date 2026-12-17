@@ -127,7 +127,7 @@ pub fn Payroll() -> impl IntoView {
                 {move || (booked() && !month.with(|m| m.paid)).then(|| view! {
                     <button class="btn ghost" aria-label="Undo" on:click=undo><Icon name="undo"/><span class="hide-sm">"Undo"</span></button>
                 })}
-                {move || booked().then(|| view! {
+                {move || (booked() && !month.with(|m| m.paid)).then(|| view! {
                     <button class="btn ghost" aria-label="Payment file" on:click=move |_| payment_file(st, &period.get_untracked())><Icon name="download"/><span class="hide-sm">"Payment file"</span></button>
                 })}
                 <button class="btn ghost" aria-label="Pay salaries" on:click=pay><Icon name="wallet"/><span class="hide-sm">"Pay salaries"</span></button>
@@ -267,6 +267,7 @@ fn export_inputs(st: AppState, period: &str) {
 fn ImportResults(period: RwSignal<String>, open: RwSignal<bool>) -> impl IntoView {
     let st = use_app();
     let csv = RwSignal::new(String::new());
+    let partial = RwSignal::new(false);
     let pick = move |ev: leptos::ev::Event| {
         let input: web_sys::HtmlInputElement = event_target(&ev);
         let Some(file) = input.files().and_then(|f| f.get(0)) else { return };
@@ -283,7 +284,7 @@ fn ImportResults(period: RwSignal<String>, open: RwSignal<bool>) -> impl IntoVie
         (!text.trim().is_empty()).then(|| st.db.with(|d| d.read_payroll(&month, &text)))
     });
     let book = move |_| {
-        st.run(Command::ImportPayroll { period: period.get_untracked(), csv: csv.get_untracked() }, move |_| {
+        st.run(Command::ImportPayroll { period: period.get_untracked(), csv: csv.get_untracked(), partial: partial.get_untracked() }, move |_| {
             let _ = csv.try_set(String::new());
             let _ = open.try_set(false);
         })
@@ -319,7 +320,14 @@ fn ImportResults(period: RwSignal<String>, open: RwSignal<bool>) -> impl IntoVie
                             <tr><td>{l.name.clone()}</td>{cells([l.gross, l.income_tax, l.social_security, l.other_deductions, l.net, l.employer_contributions])}</tr>
                         })
                         .collect_view();
+                    let missing = !f.missing.is_empty();
                     view! {
+                        {missing.then(|| view! {
+                            <label class="check">
+                                <input type="checkbox" prop:checked=move || partial.get() on:change=move |ev| partial.set(event_target_checked(&ev))/>
+                                <span>{format!("Not paid this month: {}", f.missing.join(", "))}</span>
+                            </label>
+                        })}
                         {f.notes.iter().map(|n| view! { <div class="notice flush"><Icon name="alert"/>{n.clone()}</div> }).collect_view()}
                         <div class="table-wrap">
                             <table class="table payroll-preview">
@@ -337,7 +345,7 @@ fn ImportResults(period: RwSignal<String>, open: RwSignal<bool>) -> impl IntoVie
             })}
             <div class="row-end">
                 <button class="btn ghost" on:click=move |_| open.set(false)>"Cancel"</button>
-                <button class="btn primary" on:click=book disabled=move || st.busy.get() || !matches!(file.get(), Some(Ok(_)))>
+                <button class="btn primary" on:click=book disabled=move || st.busy.get() || !matches!(file.get(), Some(Ok(f)) if f.missing.is_empty() || partial.get())>
                     <Icon name="check"/><span>"Book payroll"</span>
                 </button>
             </div>

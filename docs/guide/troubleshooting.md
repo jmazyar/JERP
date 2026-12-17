@@ -83,6 +83,11 @@
 | "… has already been paid, and this month would change it" | Months are run in order. Undo the later month if it is not paid yet. |
 | "Enter a valid IBAN for the company" | Enter it under **Company settings**; it is only needed for the SEPA payment file. |
 | "…: gross … minus deductions … is not the net pay of …" when importing payroll | Something withheld or paid is in a column JERP does not know. Add it to a deduction, or a tax-free payment to the gross pay, and import again. |
+| "this file is for …, not for …" or "the amounts are in …" when importing payroll | The provider's file is for another month or in another currency. Choose the right month, or ask for the right file. |
+| "This file has been booked already, for …" | The same file was imported for another month. Ask the provider for this month's file. |
+| "Not in the file: …" when importing payroll | Import the complete file, or tick that these employees are not paid this month. |
+| "The salaries for … are recorded as paid" | Its payment file is not made again, so nobody is paid twice. |
+| "No bank account was known for … when the payroll was booked" | Enter the account on the employee, click **Undo** on the payroll and run it again. |
 | "no employee has the number …" when importing payroll | Enter the provider's number as **Employee no** on the employee, or correct the file. |
 | "Payslip …: the period '…' must look like 2026-12" | Usually from an import file: payslip periods are months written year-month. |
 | "… draft document(s) are dated on or before …" when closing the books | Post the listed drafts or change their date, then close the books. |

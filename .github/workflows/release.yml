@@ -140,7 +140,7 @@ jobs:
     needs: plan
     uses: ./.github/workflows/check.yml
     with:
-      slow: true
+      scale: true
 
   # ── 2. Web (static site, runs fully in the browser) ───────────────────────
   web:

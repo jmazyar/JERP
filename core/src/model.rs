@@ -1024,6 +1024,12 @@ pub struct Payslip {
     pub employer_contributions: f64,
     /// Calculated by a payroll provider, not by JERP.
     pub by_provider: bool,
+    /// The provider's file it was imported from (a fingerprint).
+    pub import_fingerprint: String,
+    /// Who and where the net pay goes to, as when the payroll was booked.
+    pub payee: String,
+    pub account: String,
+    pub bank_code: String,
     /// The payroll rules used; empty for the flat rates.
     pub rules: String,
     /// The part of the gross pay that contributions are paid on.

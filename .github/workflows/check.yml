@@ -1,12 +1,13 @@
 # ─────────────────────────────────────────────────────────────────────────────
 #  JERP · Check
 #
-#  The essential tests (docs/TESTING.md), on every pull request and every push
-#  to main, and before every build (the Build / Release workflow, release.yml, runs it first).
-#  Start it by hand: Actions → "Check" → Run workflow, or
-#    gh workflow run check.yml
-#  The same tests run locally, inside Docker:  scripts/test.sh full
-#  Screenshots, soak and benchmark: the "More tests" workflow (more-tests.yml).
+#  Every test of docs/TESTING.md, on GitHub's computers. The essential ones
+#  run on every pull request and every push to main, and before every build
+#  (the Build / Release workflow, release.yml, runs them first).
+#  Start it by hand to choose what to run, screenshots, soak and benchmark
+#  included: Actions → "Check" → Run workflow, or
+#    gh workflow run check.yml -f screenshots=true
+#  The same tests run locally, inside Docker:  scripts/test.sh <name>
 # ─────────────────────────────────────────────────────────────────────────────
 name: Check
 
@@ -16,23 +17,65 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
-      slow:
-        description: "Also the load test and the upgrade from the last release"
+      engine:
+        description: "Engine: lints, unit tests, business scenarios, robustness, properties, speed"
         type: boolean
         default: true
+      server:
+        description: "Company server: several users, outages, backups"
+        type: boolean
+        default: true
+      browser:
+        description: "Web app in a real browser"
+        type: boolean
+        default: true
+      scale:
+        description: "Load test, and upgrade from the last release"
+        type: boolean
+        default: true
+      screenshots:
+        description: "Screenshots of the guides and the browser test's pictures (under Artifacts)"
+        type: boolean
+        default: false
+      soak:
+        description: "Soak: long random testing of the engine"
+        type: boolean
+        default: false
+      soak_cases:
+        description: "Soak: cases per test"
+        type: string
+        default: "2000"
+      bench:
+        description: "Benchmark: a large company under load (figures on the run's page)"
+        type: boolean
+        default: false
+      bench_size:
+        description: "Benchmark size"
+        type: choice
+        options:
+          - "Large: 10,000 employees, 100,000 invoices, 1 million stock moves"
+          - "Small: 1,000 employees, 10,000 invoices, 100,000 stock moves"
+        default: "Large: 10,000 employees, 100,000 invoices, 1 million stock moves"
   workflow_call:
     inputs:
-      slow:
-        type: boolean
-        default: true
+      engine: { type: boolean, default: true }
+      server: { type: boolean, default: true }
+      browser: { type: boolean, default: true }
+      scale: { type: boolean, default: true }
+      screenshots: { type: boolean, default: false }
+      soak: { type: boolean, default: false }
+      soak_cases: { type: string, default: "2000" }
+      bench: { type: boolean, default: false }
+      bench_size: { type: string, default: "Large" }
 
 permissions:
   contents: read
 
 concurrency:
-  # On its own, a newer push cancels the older run of the same branch. Inside
+  # On its own, a newer push cancels the older run of the same branch (a run
+  # started by hand only an older one started by hand). Inside
   # a release (github.workflow is then the caller's name) each run keeps its own.
-  group: ${{ github.workflow == 'Check' && format('check-{0}', github.ref) || format('check-{0}', github.run_id) }}
+  group: ${{ github.workflow == 'Check' && format('check-{0}-{1}', github.event_name, github.ref) || format('check-{0}', github.run_id) }}
   cancel-in-progress: true
 
 env:
@@ -42,6 +85,7 @@ jobs:
   # ── 1. Engine: lints, unit, scenario, robustness and property tests ───────
   engine:
     name: Engine and code quality
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || inputs.engine }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -78,6 +122,7 @@ jobs:
   # ── 2. Company server with several users, against a real PostgreSQL ──────
   server:
     name: Company server (multi-user, outages, backups)
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || inputs.server }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -135,6 +180,7 @@ jobs:
   # ── 3. The web app in a real browser ──────────────────────────────────────
   browser:
     name: Real browser (sign-in, conflicts, live updates, server console, integrity)
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || inputs.browser }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -158,7 +204,7 @@ jobs:
   # ── 4. Scale and upgrades (slow) ──────────────────────────────────────────
   scale:
     name: Load test and upgrade from the last release
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || inputs.slow }}
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || inputs.scale }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -187,3 +233,76 @@ jobs:
       - name: Server log
         if: always()
         run: docker compose -p jerp-ci --env-file ci.env logs --tail 200 app || true
+
+  # ── 5. On request: screenshots, soak and benchmark ────────────────────────
+  screenshots:
+    name: Screenshots
+    if: ${{ inputs.screenshots }}
+    runs-on: ubuntu-latest
+    env:
+      # GitHub's computers run nothing else: use all of them (4 processors, 16 GB).
+      JERP_TEST_CPUS: "4"
+      JERP_TEST_MEMORY: 12g
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: Screenshots of the guides
+        run: scripts/test.sh screenshots
+      - name: Browser test, keeping its pictures
+        run: JERP_TEST_PICTURES="$PWD/browser-pictures" scripts/test.sh browser
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: screenshots
+          path: |
+            docs/screenshots/*.png
+            browser-pictures/*.png
+          if-no-files-found: warn
+
+  soak:
+    name: Soak (${{ inputs.soak_cases }} cases)
+    if: ${{ inputs.soak }}
+    runs-on: ubuntu-latest
+    env:
+      # GitHub's computers run nothing else: use all of them (4 processors, 16 GB).
+      JERP_TEST_CPUS: "4"
+      JERP_TEST_MEMORY: 12g
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+      - name: Long random testing
+        env:
+          PROPTEST_CASES: ${{ inputs.soak_cases }}
+        run: scripts/test.sh soak
+
+  bench:
+    name: Benchmark
+    if: ${{ inputs.bench }}
+    runs-on: ubuntu-latest
+    env:
+      # GitHub's computers run nothing else: use all of them (4 processors, 16 GB).
+      JERP_TEST_CPUS: "4"
+      JERP_TEST_MEMORY: 12g
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - name: A large company under load
+        env:
+          SIZE: ${{ inputs.bench_size }}
+        run: |
+          if [[ "$SIZE" == Small* ]]; then
+            export BENCH_EMPLOYEES=1000 BENCH_INVOICES=10000 BENCH_STOCK_MOVES=100000 BENCH_AUDIT=20000
+          fi
+          set -o pipefail
+          scripts/test.sh bench | tee bench.log
+      - name: Results on the run's page
+        if: always()
+        env:
+          SIZE: ${{ inputs.bench_size }}
+        run: |
+          {
+            echo "### Benchmark: $SIZE"
+            echo '```'
+            sed -n '/── Benchmark/,/── Summary/p' bench.log | sed '1d;$d' | sed 's/\x1b\[[0-9;]*m//g'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

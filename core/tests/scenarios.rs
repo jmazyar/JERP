@@ -2091,7 +2091,7 @@ fn a_provider_calculates_the_payroll_of_any_country() {
     let mut db = demo();
     let period = || "2026-12".to_string();
     db.payslips.retain(|p| p.period != "2026-12");
-    let import = |csv: &str| Command::ImportPayroll { period: "2026-12".into(), csv: csv.into() };
+    let import = |csv: &str| Command::ImportPayroll { period: "2026-12".into(), csv: csv.into(), partial: true };
     let staff: Vec<Employee> = db.payroll_inputs("2026-12").unwrap().into_iter().map(|p| p.employee).collect();
     let (a, b) = (staff[0].clone(), staff[1].clone());
     // German headers and amounts, employer contributions, something withheld.
@@ -2105,6 +2105,9 @@ fn a_provider_calculates_the_payroll_of_any_country() {
 
     let file = db.read_payroll("2026-12", &csv).unwrap();
     assert_eq!(file.lines.len(), 2);
+    // Somebody is missing: booked only when that is confirmed.
+    let why = refused(&mut db, "felix", Command::ImportPayroll { period: "2026-12".into(), csv: csv.clone(), partial: false });
+    assert!(why.contains(&staff[2].full_name()), "{why}");
     assert!(file.notes.iter().any(|n| n.starts_with("Not in the file") && n.contains(&staff[2].full_name())), "{:?}", file.notes);
     let before = |db: &Database, code: &str| db.balance_of_code(code, None);
     let codes = ["6000", "6050", "2200", "2210", "2220", "2300"];
@@ -2316,8 +2319,11 @@ fn salaries_are_transferred_with_a_bank_file() {
         assert!(file.contains(part), "{part} is missing in {file}");
     }
     assert!(file.contains(&format!("<InstdAmt Ccy=\"EUR\">{:.2}</InstdAmt>", slip.net)));
+    // A mistyped IBAN is found before the file goes to the bank.
     let cmd = edited(&db, EntityKind::Employee, e, "iban", json!("DE89 3704 0044 0532 0130 01"));
     run(&mut db, "admin", cmd);
+    run(&mut db, "admin", Command::UndoPayroll { period: "2026-12".into() });
+    let slip = pay_month(&mut db, "2026-12");
     assert!(db.sepa_salaries("2026-12", &now).unwrap_err().contains("Ada Stone"));
     assert_eq!(db.salary_transfers("2026-12").unwrap()[0].amount, slip.net);
 }
@@ -2331,4 +2337,55 @@ fn only_payroll_sees_the_payroll_rules_and_pay_items() {
     let seen = db.view_for(Some(&User { role: Role::Sales, ..Default::default() }));
     assert!(seen.pay_items.is_empty() && seen.payroll_rules.is_empty());
     assert!(seen.employees.iter().all(|e| e.extra_allowance == 0.0 && e.payroll_rules_id.is_none()));
+}
+
+#[test]
+fn a_provider_file_for_another_month_or_currency_is_refused() {
+    let mut db = demo();
+    db.payslips.retain(|p| p.period != "2026-12" && p.period != "2026-11");
+    change_settings(&mut db, |s| s.payroll_by_provider = true);
+    let staff: Vec<Employee> = db.payroll_inputs("2026-12").unwrap().into_iter().map(|p| p.employee).collect();
+    let file = |head: &str, cells: &dyn Fn(&Employee) -> String| {
+        let lines: Vec<String> = staff.iter().map(|e| format!("{};{}", e.employee_no, cells(e))).collect();
+        format!("Employee no;{head}\n{}\n", lines.join("\n"))
+    };
+    let import = |period: &str, csv: &str| Command::ImportPayroll { period: period.into(), csv: csv.into(), partial: false };
+    let month = |m: &str| file("Pay period;Gross;Net", &|_| format!("{m};1000;1000"));
+    for (csv, why) in [
+        (month("11/2026"), "for 2026-11, not for 2026-12"),
+        (month("Nov 2026"), "for 2026-11"),
+        (month("someday"), "is not a month"),
+        (file("Currency;Gross;Net", &|_| "USD;1000;1000".into()), "in USD"),
+    ] {
+        let err = refused(&mut db, "felix", import("2026-12", &csv));
+        assert!(err.contains(why), "{csv}: {err}");
+    }
+    run(&mut db, "felix", import("2026-12", &month("2026-12")));
+    let same = file("Monat;Währung;Gross;Net", &|_| "12.2026;eur;1000;1000".into());
+    assert!(db.read_payroll("2026-12", &same).is_ok(), "the company's currency and month in other words");
+    // The same file again, for another month.
+    let undated = file("Gross;Net", &|_| "1000;1000".into());
+    run(&mut db, "felix", import("2026-11", &undated));
+    db.payslips.retain(|p| p.period != "2026-12");
+    let err = refused(&mut db, "felix", import("2026-12", &format!("{undated}\n")));
+    assert!(err.contains("booked already, for 2026-11"), "{err}");
+}
+
+#[test]
+fn salaries_go_to_the_account_known_when_the_payroll_was_booked() {
+    let (mut db, e) = country_payroll("United States (single)", "2026", 120_000.0);
+    change_settings(&mut db, |s| {
+        s.bank_iban = "GB82 WEST 1234 5698 7654 32".into();
+        s.payroll_needs_second_person = false;
+    });
+    pay_month(&mut db, "2026-12");
+    let now = format!("{TODAY}T10:00:00");
+    let before = db.sepa_salaries("2026-12", &now).unwrap();
+    let cmd = edited(&db, EntityKind::Employee, e, "iban", json!("FR14 2004 1010 0505 0001 3M02 606"));
+    run(&mut db, "admin", cmd);
+    assert_eq!(db.sepa_salaries("2026-12", &now).unwrap(), before, "the new account counts from the next payroll");
+    assert!(before.contains("DE89370400440532013000"));
+    run(&mut db, "admin", Command::PayPayroll { period: "2026-12".into() });
+    let why = db.salary_transfers("2026-12").unwrap_err();
+    assert!(why.contains("recorded as paid"), "{why}");
 }
