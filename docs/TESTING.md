@@ -29,9 +29,10 @@ skips the upgrade test when the repository has no release tag yet.
 nothing has to be compiled on yours. Start it by hand (Actions → Check → Run
 workflow) and tick what to run: `quick`, `server`, `browser` and `scale` are
 ticked already, `screenshots`, `soak`, `bench` and the wiki can be added. A
-push to `main` runs `quick`, `server` and `browser` when code changed (about
-8 minutes), and only the link check and the wiki when only documentation
-changed. Every pull request runs the four essential ones, and every
+push to `main` updates the wiki when documentation changed, and runs `quick`,
+`server` and `browser` (about 8 minutes) when code changed and the latest
+commit's message ends with the word *check*, e.g. `git commit -m "payroll
+fixes check"`. Every pull request runs the four essential ones, and every
 **Build / Release** run (including *Build only*) passes them first and builds
 nothing if one fails.
 

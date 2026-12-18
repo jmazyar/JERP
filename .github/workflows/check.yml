@@ -3,11 +3,13 @@
 #
 #  Every test of docs/TESTING.md, on GitHub's computers, and the wiki.
 #
-#  A push to main runs what the change needs:
-#    documentation only (README.md, docs/)  → link check, then the wiki (seconds)
-#    anything else                          → engine, company server and real
-#                                             browser in parallel (~8 minutes),
-#                                             and the wiki if docs changed too
+#  A push to main:
+#    documentation changed (README.md, docs/)  → link check, then the wiki
+#                                                (seconds), always
+#    code changed, and the latest commit's      → engine, company server and
+#    message ends with the word "check"            real browser in parallel
+#    (e.g. "payroll fixes check")                  (~8 minutes)
+#  Other pushes run no tests.
 #  Every pull request runs the four essential ones, and so does every build
 #  (the Build / Release workflow, release.yml, runs them first).
 #  Start it by hand to tick what to run, load test, screenshots, soak, benchmark
@@ -104,7 +106,7 @@ jobs:
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     outputs:
-      code: ${{ steps.files.outputs.code }}
+      tests: ${{ steps.files.outputs.tests }}
       docs: ${{ steps.files.outputs.docs }}
     steps:
       - uses: actions/checkout@v5
@@ -113,6 +115,7 @@ jobs:
       - id: files
         env:
           BEFORE: ${{ github.event.before }}
+          MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             files=$(git diff --name-only "$BEFORE" HEAD)
@@ -129,10 +132,15 @@ jobs:
               *) code=true ;;
             esac
           done <<< "$files"
+          # Tests only when asked: the message's last word is "check" (any case,
+          # punctuation around it ignored, e.g. "fixes [check]").
+          last=$(printf '%s' "$MESSAGE" | tr -s '[:space:][:punct:]' ' ' | awk '{print tolower($NF)}')
+          asked=false; [ "$last" = check ] && asked=true
+          tests=false; [ "$code" = true ] && [ "$asked" = true ] && tests=true
           echo "docs=$docs" >> "$GITHUB_OUTPUT"
-          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
           {
-            echo "Documentation changed: **$docs**. Code changed: **$code**."
+            echo "Documentation changed: **$docs**. Code changed: **$code**. Tests asked for (message ends with \"check\"): **$asked**."
             echo
             echo '```'
             echo "$files" | head -50
@@ -143,7 +151,7 @@ jobs:
   engine:
     name: Engine and code quality
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.code == 'true' || inputs.engine) }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.tests == 'true' || inputs.engine) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -181,7 +189,7 @@ jobs:
   server:
     name: Company server (multi-user, outages, backups)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.code == 'true' || inputs.server) }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.tests == 'true' || inputs.server) }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -240,7 +248,7 @@ jobs:
   browser:
     name: Real browser (sign-in, conflicts, live updates, server console, integrity)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.code == 'true' || inputs.browser) }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.tests == 'true' || inputs.browser) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
