@@ -397,6 +397,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: A large company under load
+        id: bench
         env:
           SIZE: ${{ inputs.bench_size }}
         run: |
@@ -409,13 +410,22 @@ jobs:
         if: always()
         env:
           SIZE: ${{ inputs.bench_size }}
+          OUTCOME: ${{ steps.bench.outcome }}
         run: |
+          touch bench.log
           {
             echo "### Benchmark: $SIZE"
             echo '```'
             sed -n '/── Benchmark/,/── Summary/p' bench.log | sed '1d;$d' | sed 's/\x1b\[[0-9;]*m//g'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$OUTCOME" = failure ]; then
+            # The reason as an error note on the run: unlike the log, notes can
+            # be read without signing in (GitHub's API, check-runs/annotations).
+            why=$(sed 's/\x1b\[[0-9;]*m//g' bench.log | grep -A8 "Load test failed" || sed 's/\x1b\[[0-9;]*m//g' bench.log | tail -n 20)
+            why=${why//'%'/'%25'}; why=${why//$'\r'/}; why=${why//$'\n'/'%0A'}
+            echo "::error title=Benchmark failed::$why"
+          fi
 
   # ── 6. The wiki: README.md and docs/, copied after every change on main ──
   #  Once, before the first run: Settings → Features → tick Wikis, then open
