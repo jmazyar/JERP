@@ -419,25 +419,27 @@ capped at 8 GB, PostgreSQL 17 in the next container.
 | Import of that backup | 20 s |
 | Database size | 390 MB |
 | Start-up (restart until `/health/ready`) | 9 s |
-| Server memory: demo data / after restart / at the end | 4 MB / 2.1 GB / 2.9 GB |
+| Server memory: demo data / after restart / at the end | 4 MB / 2.1 GB / 2.3 GB |
 | One save with nobody else working | 3 ms (a check for news: 1 ms) |
-| Time a change holds the data (mean / p95 / max) | 4 / 14 / 477 ms |
-| Wait for the data, changes (mean / p95 / max) | 18 / 20 / 1,386 ms |
-| Wait for the data, reads (mean / p95 / max) | 10 / under 1 / 1,447 ms |
-| Check for news (`rev`), 50 people: median / p95 / max | 1 / 2 / 121 ms (limit 500 ms) |
-| Save, 50 people: median / p95 / max | 3 / 4 / 126 ms (limit 2 s) |
-| Refresh (changes since), 50 people: median / p95 / max | 1 / 2 / 70 ms (limit 2 s) |
-| Sign-in (downloads the company), 50 people: median / p95 / max | 9.2 / 11.0 / 12.0 s (limit 15 s) |
-| Throughput | 81 requests per second, about 10 saves per second |
+| Time a change holds the data (mean / p95 / max) | 3 / 5 / 97 ms |
+| Wait for the data, changes (mean / p95 / max) | under 1 / under 1 / 29 ms |
+| Wait for the data, reads (mean / p95 / max) | under 1 / under 1 / 62 ms |
+| Check for news (`rev`), 50 people: median / p95 / max | 1 / 1 / 50 ms (limit 500 ms) |
+| Save, 50 people: median / p95 / max | 3 / 4 / 65 ms (limit 2 s) |
+| Refresh (changes since), 50 people: median / p95 / max | 1 / 2 / 63 ms (limit 2 s) |
+| Sign-in (downloads the company), 50 people: median / p95 / max | 4.4 / 7.6 / 7.7 s (limit 15 s) |
+| Throughput | 82 requests per second, about 10 saves per second |
 
 **What this shows.** At this size working in JERP stays quick for 50 people:
 checks for news, saves and refreshes answer in milliseconds. The slow part is
 the **first sign-in**: the server builds each person's copy of the company
-(what their role may see, about 250 MB as JSON here) and sends it. One
-sign-in alone takes about 4 s; 50 within 10 seconds queue for the
-processors and take 9 to 12 s each. Sign-ins do not slow down people who are
-already working, and after the first one only changes are sent. Memory
-(about 2 GB at rest, 3 GB under load) and start-up (9 s) are fine for one
+(what their role may see, about 250 MB as JSON here), compresses it and
+sends it. One sign-in alone takes about 4 s; 50 within 10 seconds take
+about 4 to 8 s each, because the server builds at most one copy per
+processor at a time and compresses them apart from the requests of people
+who are working. Sign-ins therefore do not slow anyone down (the longest
+wait for the data was 62 ms), and after the first one only changes are
+sent. Memory (about 2 GB at rest and under load) and start-up (9 s) are fine for one
 server. The audit history stays in PostgreSQL; only the newest 5,000
 entries are kept in memory, so it costs neither memory nor start-up time.
 

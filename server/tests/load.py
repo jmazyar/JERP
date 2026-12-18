@@ -46,7 +46,8 @@ import multi_user as mu
 EDITORS = {"Admin", "Accountant", "Sales", "Manager", "Support"}  # roles that may edit customers
 # 95th percentile. A sign-in downloads the whole company: in the benchmark
 # (10,000 employees, 50 people signing in within 10 s on 4 processors) that
-# takes about 9-11 s, so its limit leaves room above that.
+# takes about 4-8 s (9-11 s before sign-in replies were compressed apart from
+# the other requests), so its limit leaves room above that.
 LIMITS_MS = {"rev": 500, "save": 2000, "refresh": 2000, "login": 15000}
 
 
