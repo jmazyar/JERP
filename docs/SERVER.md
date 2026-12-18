@@ -398,7 +398,7 @@ If any check fails, the whole change is refused. A backup being imported is chec
 ## ⚡ Sizing and performance
 
 - **Tested with 50 people working at the same time** on one server (see `load.py` under [Testing a server](#-testing-a-server)).
-- **Large companies work:** a company with 100,000 invoices has been tested. With a million stock movements on top, saves become slow; see [Measured: a large company](#measured-a-large-company).
+- **Large companies work:** a company with 10,000 employees, 100,000 invoices and a million stock movements has been tested with 50 people. Saves stay quick; only the first sign-in takes several seconds; see [Measured: a large company](#measured-a-large-company).
 - **The first sign-in on a screen downloads the whole company once** (what that role may see). After that only the changes are sent, so the first sign-in of the day takes longest and everything after is quick.
 - **Replies are gzip-compressed**, so the data and the web app travel at a fraction of their size.
 - Changes are saved one at a time (so nobody writes over half of someone else's change), while reading runs side by side.
@@ -409,46 +409,41 @@ If any check fails, the whole change is refused. A backup being imported is chec
 `scripts/test.sh bench` (see [TESTING.md](TESTING.md)) restores the demo
 company grown to **10,000 employees, 100,000 invoices, 1,000,000 stock
 movements and 200,000 audit entries**, restarts the server and lets **50
-people** work for 60 seconds. Last run (December 2026) on a developer laptop:
-Docker on WSL2, 8 CPUs (`nproc`), 15.6 GB memory, server capped at 8 GB,
-PostgreSQL 17 in the next container.
+people** work for 60 seconds. Last run: 18 December 2026, on GitHub's
+computer (the Check workflow's *Benchmark*): 4 CPUs, 16 GB memory, server
+capped at 8 GB, PostgreSQL 17 in the next container.
 
 | Measured | Result |
 |---|---|
-| Backup size (JSON) | 249 MB (needs `JERP_MAX_REQUEST_MB` above 256) |
-| Import of that backup | 23 s (44 s in an earlier run while another build ran) |
-| Database size | 388 MB |
-| Start-up (restart until `/health/ready`) | 10 s |
-| Server memory: demo data / after restart / peak under load / at the end | 5 MB / 2.1 GB / 4.4 GB / 4.0 GB |
-| One save with nobody else working | 470 ms (a check for news: 1 ms) |
-| Time a change holds the data (mean / p95 / max) | 410 / 715 / 1,010 ms |
-| Wait for the data, changes (mean / p95 / max) | 2.6 / 7.8 / 8.3 s |
-| Wait for the data, reads (mean / p95 / max) | 1.9 / 6.3 / 8.6 s |
-| Check for news (`rev`), 50 people: median / p95 / max | 1.6 / 4.0 / 6.9 s (limit 0.5 s) |
-| Save, 50 people: median / p95 / max | 2.2 / 4.0 / 6.9 s (limit 2 s) |
-| Refresh (changes since), 50 people: median / p95 / max | 1.4 / 3.8 / 7.1 s |
-| Sign-in (downloads the company), 50 people: median / p95 / max | 4.9 / 9.5 / 9.8 s |
-| Throughput | 19 requests per second, about 2 saves per second |
+| Backup size (JSON) | 252 MB (needs `JERP_MAX_REQUEST_MB` above 256) |
+| Import of that backup | 20 s |
+| Database size | 390 MB |
+| Start-up (restart until `/health/ready`) | 9 s |
+| Server memory: demo data / after restart / at the end | 4 MB / 2.1 GB / 2.9 GB |
+| One save with nobody else working | 3 ms (a check for news: 1 ms) |
+| Time a change holds the data (mean / p95 / max) | 4 / 14 / 477 ms |
+| Wait for the data, changes (mean / p95 / max) | 18 / 20 / 1,386 ms |
+| Wait for the data, reads (mean / p95 / max) | 10 / under 1 / 1,447 ms |
+| Check for news (`rev`), 50 people: median / p95 / max | 1 / 2 / 121 ms (limit 500 ms) |
+| Save, 50 people: median / p95 / max | 3 / 4 / 126 ms (limit 2 s) |
+| Refresh (changes since), 50 people: median / p95 / max | 1 / 2 / 70 ms (limit 2 s) |
+| Sign-in (downloads the company), 50 people: median / p95 / max | 9.2 / 11.0 / 12.0 s (limit 15 s) |
+| Throughput | 81 requests per second, about 10 saves per second |
 
-**What this shows.** At this size the server works and nothing failed, but
-it is too slow for 50 people: the load test's limits are missed. The cause is
-the time a change holds the data, not PostgreSQL. Each save takes about half
-a second even alone, because it copies and compares the whole company in
-memory (the copy to take the change back on error, the check of what
-changed, and working out what to write to the database). With 50 people
-saving about twice a second the data is held for changes almost all the
-time, and because the data is handed out in turn, even a check for news waits
-seconds behind them. Sign-ins copy the company each (about 5 s with the
-download). Memory (about 2 GB at rest, 4.4 GB at the peak) and start-up
-(10 s) are fine for one server. The audit history stays in PostgreSQL; only
-the newest 5,000 entries are kept in memory, so it costs neither memory nor
-start-up time.
+**What this shows.** At this size working in JERP stays quick for 50 people:
+checks for news, saves and refreshes answer in milliseconds. The slow part is
+the **first sign-in**: the server builds each person's copy of the company
+(what their role may see, about 250 MB as JSON here) and sends it. One
+sign-in alone takes about 4 s; 50 within 10 seconds queue for the
+processors and take 9 to 12 s each. Sign-ins do not slow down people who are
+already working, and after the first one only changes are sent. Memory
+(about 2 GB at rest, 3 GB under load) and start-up (9 s) are fine for one
+server. The audit history stays in PostgreSQL; only the newest 5,000
+entries are kept in memory, so it costs neither memory nor start-up time.
 
-With the demo-sized company the same 50-person test meets its limits (the
-`scale` tier: 20,000 extra invoices). Until saves stop copying the whole
-company, plan on **tens of thousands of records, not a million**, per server
-for 50 active people; `jerp_lock_held_seconds` and `jerp_lock_wait_seconds`
-in `/metrics` show when a company gets there.
+For a company this large, more processors shorten the morning sign-ins.
+`jerp_lock_held_seconds` and `jerp_lock_wait_seconds` in `/metrics` show
+whether changes start to wait for each other.
 - Keep enough free disk space for the database, `JERP_BACKUP_DAYS` days of database dumps and `JERP_BACKUP_EXPORT_KEEP` JERP backups, plus the manual and *Before restore* backups you keep.
 
 ---

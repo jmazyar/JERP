@@ -223,9 +223,10 @@ also check that the web files are served gzip-compressed.
   percentile and longest time, one save with nobody else working, how long
   changes and reads waited for the data (`jerp_lock_wait_seconds` in
   `/metrics`) and how long changes held it (`jerp_lock_held_seconds`). The
-  server is capped at 8 GB (`BENCH_MEMORY_LIMIT`). At full size it currently
-  ends with *failed*: the load test's time limits are missed (see the
-  results). Smaller sizes for a quick
+  server is capped at 8 GB (`BENCH_MEMORY_LIMIT`). It fails if a request
+  fails or if 95% of a kind of request take longer than its limit: a check
+  for news 0.5 s, a save or a refresh 2 s, a sign-in 15 s (it downloads the
+  whole company). Smaller sizes for a quick
   try: `BENCH_EMPLOYEES`, `BENCH_INVOICES`, `BENCH_STOCK_MOVES`,
   `BENCH_AUDIT`, `BENCH_USERS`, `BENCH_SECONDS`, e.g.
   `BENCH_STOCK_MOVES=10000 BENCH_SECONDS=15 scripts/test.sh bench`. The
