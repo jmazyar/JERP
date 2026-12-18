@@ -172,15 +172,15 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
             let (tone, text) = if !c.is_open() {
                 let days = jerp_core::util::days_between(&c.opened_on, &c.resolved_on).max(0);
                 let met = c.due_date.is_empty() || c.resolved_on <= c.due_date;
-                (if met { "good" } else { "low" }, format!("Resolved in {days} days · {}", if met { "within the service level" } else { "service level missed" }))
+                (if met { "good" } else { "low" }, format!("Resolved in {} · {}", fmt::days(days as f64), if met { "within the service level" } else { "service level missed" }))
             } else if c.due_date.is_empty() {
                 ("mid", "No deadline".to_string())
             } else {
                 let left = jerp_core::util::days_between(&today, &c.due_date);
                 match left {
-                    l if l < 0 => ("low", format!("Overdue by {} day(s)", -l)),
+                    l if l < 0 => ("low", format!("Overdue by {}", fmt::days(-l as f64))),
                     0 => ("mid", "Due today".to_string()),
-                    l => ("good", format!("Due in {l} day(s)")),
+                    l => ("good", format!("Due in {}", fmt::days(l as f64))),
                 }
             };
             view! {
@@ -343,11 +343,11 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
                         let next = c.history.get(k + 1).map(|x| x.date.clone()).unwrap_or_else(api::today);
                         let days = jerp_core::util::days_between(&h.date, &next).max(0);
                         let stay = if k + 1 == n && c.stage.as_str() != "Hired" && c.stage.as_str() != "Rejected" {
-                            format!("{days} days so far")
+                            format!("{} so far", fmt::days(days as f64))
                         } else if k + 1 == n {
                             String::new()
                         } else {
-                            format!("{days} days")
+                            fmt::days(days as f64)
                         };
                         let by = if h.by.is_empty() { String::new() } else { format!(" · {}", h.by) };
                         view! {

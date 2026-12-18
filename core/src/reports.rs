@@ -78,7 +78,10 @@ impl StockRow {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Kpis {
+    /// Revenue of this month so far.
     pub revenue_month: f64,
+    /// Revenue of last month up to the same day, so a month that has only
+    /// begun is not compared with a whole one.
     pub revenue_prev_month: f64,
     pub revenue_ytd: f64,
     pub expenses_ytd: f64,
@@ -298,7 +301,8 @@ impl Database {
     pub fn kpis(&self, today: &str) -> Kpis {
         let month = month_start(today);
         let prev_start = add_months(&month, -1);
-        let prev_end = add_days(&month, -1);
+        // The same day last month (31 March → 28 February).
+        let prev_end = add_months(today, -1);
         let ys = year_start(today);
         let income = |from: &str, to: &str| -> f64 {
             self.trial_balance(Some(from), Some(to))

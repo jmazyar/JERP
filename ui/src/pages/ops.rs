@@ -339,7 +339,7 @@ pub fn pending(d: &Database, user: &User) -> Vec<Pending> {
         v.extend(d.leave_requests.iter().filter(|l| l.status == Approval::Pending && d.may_approve(user, EntityKind::LeaveRequest, l.id)).map(|l| Pending {
             kind: EntityKind::LeaveRequest,
             id: l.id,
-            what: format!("{} · {} days", jerp_core::humanize(l.kind.as_str()), fmt::num(l.days)),
+            what: format!("{} · {}", jerp_core::humanize(l.kind.as_str()), fmt::days(l.days)),
             who: emp(l.employee_id),
             detail: format!("{} – {}", fmt::date(&l.start_date), fmt::date(&l.end_date)),
             amount: None,

@@ -44,7 +44,7 @@ pub fn RecruitingReports() -> impl IntoView {
 
     let kpis = move || {
         let r = report.get();
-        let days = if r.avg_days_to_hire > 0.0 { format!("{:.0} days", r.avg_days_to_hire) } else { "—".into() };
+        let days = if r.avg_days_to_hire > 0.0 { fmt::days(r.avg_days_to_hire.round()) } else { "—".into() };
         let acc = if r.offers_sent > 0 { format!("{:.0}%", r.offer_acceptance) } else { "—".into() };
         view! {
             <Kpi label="Applicants" value=r.applicants.to_string() icon="users" tone="violet" sub=format!("{} disqualified", r.rejected)/>
@@ -64,7 +64,7 @@ pub fn RecruitingReports() -> impl IntoView {
             .into_iter()
             .map(|f| {
                 let w = format!("width:{}%", f.pct.clamp(0.0, 100.0));
-                let stay = if f.avg_days > 0.0 { format!(" · avg {:.0} days in stage", f.avg_days) } else { String::new() };
+                let stay = if f.avg_days > 0.0 { format!(" · avg {} in stage", fmt::days(f.avg_days.round())) } else { String::new() };
                 view! {
                     <div>
                         <div class="stage-label">

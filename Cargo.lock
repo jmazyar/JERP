@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "jerp"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "chrono",
  "jerp-core",
@@ -2085,7 +2085,7 @@ dependencies = [
 
 [[package]]
 name = "jerp-core"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "argon2",
  "chrono",
@@ -2098,7 +2098,7 @@ dependencies = [
 
 [[package]]
 name = "jerp-server"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "axum",
  "chrono",
@@ -2117,7 +2117,7 @@ dependencies = [
 
 [[package]]
 name = "jerp-ui"
-version = "1.0.0"
+version = "0.0.1"
 dependencies = [
  "console_error_panic_hook",
  "jerp-core",

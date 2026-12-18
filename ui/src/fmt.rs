@@ -84,6 +84,15 @@ pub fn num(x: f64) -> String {
     }
 }
 
+/// A number of days: `1 day`, `0 days`, `2.5 days`.
+pub fn days(x: f64) -> String {
+    if (x - 1.0).abs() < 1e-9 {
+        "1 day".into()
+    } else {
+        format!("{} days", num(x))
+    }
+}
+
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// `2026-12-13` → `13 Dec 2026`
@@ -261,6 +270,11 @@ pub fn bytes(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn day_counts() {
+        assert_eq!((days(1.0), days(0.0), days(2.0), days(0.5), days(1.5)), ("1 day".into(), "0 days".into(), "2 days".into(), "0.5 days".into(), "1.5 days".into()));
+    }
 
     #[test]
     fn csv_cells() {

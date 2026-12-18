@@ -81,7 +81,7 @@ pub fn Dashboard() -> impl IntoView {
                     let mut cards = Vec::new();
                     if fin() {
                         let delta = if k.revenue_prev_month > 0.0 {
-                            format!("{:+.0}% vs last month", (k.revenue_month / k.revenue_prev_month - 1.0) * 100.0)
+                            format!("{:+.0}% vs this time last month", (k.revenue_month / k.revenue_prev_month - 1.0) * 100.0)
                         } else {
                             "this month".to_string()
                         };
@@ -203,7 +203,7 @@ fn AttentionCard() -> impl IntoView {
             let may = |kind, id| st.user.with(|u| u.as_ref().is_some_and(|u| d.may_approve(u, kind, id)));
             for l in d.leave_requests.iter().filter(|l| l.status == jerp_core::Approval::Pending && may(EntityKind::LeaveRequest, l.id)).take(3) {
                 let who = l.employee_id.map(|x| d.title_of(EntityKind::Employee, x)).unwrap_or_default();
-                v.push(("calendar".into(), format!("Time off request · {who}"), format!("{} days", fmt::num(l.days)), EntityKind::LeaveRequest, l.id));
+                v.push(("calendar".into(), format!("Time off request · {who}"), fmt::days(l.days), EntityKind::LeaveRequest, l.id));
             }
             for e in d.expense_claims.iter().filter(|e| e.status == jerp_core::Approval::Pending && may(EntityKind::ExpenseClaim, e.id)).take(3) {
                 let who = e.employee_id.map(|x| d.title_of(EntityKind::Employee, x)).unwrap_or_default();

@@ -66,6 +66,11 @@ def show_approval_rules(page):
     page.evaluate("document.scrollingElement.scrollBy(0, -90)")
 
 
+def wait_for_payslips(page):
+    # This month's preview: one payslip per employee, calculated in the browser.
+    expect(page.locator("table tbody tr").first).to_be_visible(timeout=15_000)
+
+
 # (file, user, page, before the picture, viewport, colour scheme)
 SHOTS = [
     ("login", None, "", None, DESKTOP, "light"),
@@ -87,6 +92,7 @@ SHOTS = [
     ("integrity", "admin", "integrity", run_integrity, DESKTOP, "light"),
     ("server-console", "admin", "server", wait_for_console, DESKTOP, "light"),
     ("approvals", "hannah", "approvals", None, DESKTOP, "light"),
+    ("payroll", "admin", "payroll", wait_for_payslips, DESKTOP, "light"),
     ("approval-rules", "admin", "settings", show_approval_rules, DESKTOP, "light"),
     ("stock", "admin", "stock", None, DESKTOP, "light"),
     ("careers", "admin", "careers", None, DESKTOP, "light"),
