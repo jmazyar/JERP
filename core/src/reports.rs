@@ -111,19 +111,11 @@ impl Database {
         let (from, to) = (from.as_deref(), to.as_deref());
         // Exact running totals per account (no float after every line).
         let mut sums: BTreeMap<Id, (money::Total, money::Total)> = BTreeMap::new();
-        for je in &self.journal_entries {
-            if !je.counts() {
-                continue;
-            }
-            if from.is_some_and(|f| je.date.as_str() < f) || to.is_some_and(|t| je.date.as_str() > t) {
-                continue;
-            }
-            for l in &je.lines {
-                if let Some(a) = l.account_id {
-                    let e = sums.entry(a).or_default();
-                    e.0.push(l.debit);
-                    e.1.push(l.credit);
-                }
+        for l in self.ledger_lines(from, to) {
+            if let Some(a) = l.account_id {
+                let e = sums.entry(a).or_default();
+                e.0.push(l.debit);
+                e.1.push(l.credit);
             }
         }
         let mut rows: Vec<TrialRow> = self
@@ -144,12 +136,26 @@ impl Database {
         rows
     }
 
+    /// The lines of the entries that count in the books, dated within the
+    /// bounds (plain dates, see [`range_bound`]).
+    fn ledger_lines<'a>(&'a self, from: Option<&'a str>, to: Option<&'a str>) -> impl Iterator<Item = &'a JournalLine> + 'a {
+        self.journal_entries
+            .iter()
+            .filter(move |je| je.counts() && from.is_none_or(|f| je.date.as_str() >= f) && to.is_none_or(|t| je.date.as_str() <= t))
+            .flat_map(|je| &je.lines)
+    }
+
+    /// Balance of one account up to a date, in its natural direction: its row
+    /// of [`trial_balance`](Self::trial_balance), without adding up the others.
     pub fn account_balance(&self, account_id: Id, to: Option<&str>) -> f64 {
-        self.trial_balance(None, to)
-            .into_iter()
-            .find(|r| r.account_id == account_id)
-            .map(|r| r.balance())
-            .unwrap_or(0.0)
+        let Some(a) = self.get::<Account>(account_id) else { return 0.0 };
+        let to = to.map(range_bound);
+        let (mut debit, mut credit) = (money::Total::default(), money::Total::default());
+        for l in self.ledger_lines(None, to.as_deref()).filter(|l| l.account_id == Some(account_id)) {
+            debit.push(l.debit);
+            credit.push(l.credit);
+        }
+        TrialRow { kind: a.kind, debit: round2(debit.value()), credit: round2(credit.value()), ..Default::default() }.balance()
     }
 
     pub fn balance_of_code(&self, code: &str, to: Option<&str>) -> f64 {

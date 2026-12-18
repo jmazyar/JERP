@@ -505,8 +505,8 @@ impl Database {
         match t.status {
             BankStatus::Unmatched => return Err("This line is not reconciled".into()),
             BankStatus::Booked => {
-                let today = t.date.clone();
-                self.reverse_je(t.journal_id, &today, &format!("Undo bank booking {}", t.description))?;
+                // Reversed on the statement date, so the period nets to zero.
+                self.reverse_je(t.journal_id, &t.date, &format!("Undo bank booking {}", t.description))?;
                 if let Some(j) = t.journal_id.and_then(|j| self.get_mut::<JournalEntry>(j)) {
                     j.status = DocStatus::Cancelled;
                 }

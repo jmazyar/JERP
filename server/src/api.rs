@@ -41,8 +41,21 @@ pub fn json<T: serde::Serialize + ?Sized>(v: &T) -> Result<String, Failure> {
 }
 
 pub fn reply(result: Result<String, Failure>, rev: u64, cookie: Option<String>) -> Response {
+    reply_body(result.map(|body| (body.into_bytes(), false)), rev, cookie)
+}
+
+/// Like [`reply`]; the flag says the body is already gzip-compressed (the
+/// compression layer leaves such replies alone).
+fn reply_body(result: Result<(Vec<u8>, bool), Failure>, rev: u64, cookie: Option<String>) -> Response {
     let mut r = match result {
-        Ok(body) => (StatusCode::OK, [(header::CONTENT_TYPE, "application/json; charset=utf-8")], body).into_response(),
+        Ok((body, gzipped)) => {
+            let mut r = (StatusCode::OK, [(header::CONTENT_TYPE, "application/json; charset=utf-8")], body).into_response();
+            if gzipped {
+                r.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                r.headers_mut().insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+            }
+            r
+        }
         Err((status, msg)) => (status, msg).into_response(),
     };
     let h = r.headers_mut();
@@ -54,6 +67,28 @@ pub fn reply(result: Result<String, Failure>, rev: u64, cookie: Option<String>) 
         h.insert(header::SET_COOKIE, c);
     }
     r
+}
+
+/// Does the browser accept gzip (and not with `q=0`)? Otherwise the
+/// compression layer still decides (e.g. for `*`).
+fn takes_gzip(h: &HeaderMap) -> bool {
+    h.get_all(header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).any(|coding| {
+        let mut parts = coding.split(';').map(str::trim);
+        let gzip = parts.next().is_some_and(|name| name.eq_ignore_ascii_case("gzip"));
+        let q = parts.find_map(|p| p.strip_prefix("q=")).and_then(|q| q.trim().parse::<f32>().ok()).unwrap_or(1.0);
+        gzip && q > 0.0
+    })
+}
+
+/// Compress a large reply (fast, like the compression layer) in the worker
+/// thread that wrote it, rather than on the threads that answer requests
+/// while it is sent: a company of a few hundred megabytes takes seconds.
+fn gzip(body: String) -> Result<Vec<u8>, Failure> {
+    use std::io::Write;
+    let failed = |e: std::io::Error| (StatusCode::INTERNAL_SERVER_ERROR, format!("Could not compress the reply: {e}"));
+    let mut z = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 8), flate2::Compression::fast());
+    z.write_all(body.as_bytes()).map_err(failed)?;
+    z.finish().map_err(failed)
 }
 
 /// `/api/execute`. How much is read depends on who sends it: a whole company only from
@@ -249,19 +284,27 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
         // Slow down password guessing (after releasing the data).
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+    let compress = takes_gzip(&headers);
     let result = match result {
-        Body::Text(r) => r,
-        big => tokio::task::spawn_blocking(move || match big {
-            Body::View(db) => json(&db),
-            Body::Login(l) => json(&*l),
-            Body::Delta(d) => json(&*d),
-            Body::Backup(db) => serde_json::to_string_pretty(&db).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
-            Body::Text(_) => unreachable!("answered above"),
+        Body::Text(r) => r.map(|body| (body.into_bytes(), false)),
+        big => tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, bool), Failure> {
+            let text = match big {
+                Body::View(db) => json(&db),
+                Body::Login(l) => json(&*l),
+                Body::Delta(d) => json(&*d),
+                Body::Backup(db) => serde_json::to_string_pretty(&db).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+                Body::Text(_) => unreachable!("answered above"),
+            }?;
+            if compress {
+                gzip(text).map(|z| (z, true))
+            } else {
+                Ok((text.into_bytes(), false))
+            }
         })
         .await
         .unwrap_or_else(|e| Err(crashed(e))),
     };
-    reply(result, rev, cookie)
+    reply_body(result, rev, cookie)
 }
 
 /// A reply to `/api/...`: ready, or data still to be written out as JSON.
@@ -296,5 +339,30 @@ fn small_reply(
         "startup_notice" => Ok(String::new()),
         "data_location" => Ok("Company server: a PostgreSQL database shared by your team".into()),
         _ => Err((StatusCode::NOT_FOUND, "Unknown request".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_replies_are_compressed_when_the_browser_takes_gzip() {
+        let with = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::ACCEPT_ENCODING, HeaderValue::from_str(v).unwrap());
+            takes_gzip(&h)
+        };
+        assert!(with("gzip, deflate, br, zstd"));
+        assert!(with("br;q=1.0, GZIP;q=0.5"));
+        assert!(!with("gzip;q=0"));
+        assert!(!with("br, deflate"));
+        assert!(!takes_gzip(&HeaderMap::new()));
+        let text = "{\"a\":1}".repeat(1000);
+        let z = gzip(text.clone()).unwrap();
+        assert!(z.len() < text.len() / 10);
+        let mut back = String::new();
+        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&z[..]), &mut back).unwrap();
+        assert_eq!(back, text);
     }
 }

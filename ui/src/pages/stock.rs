@@ -33,39 +33,40 @@ pub fn StockPage() -> impl IntoView {
         let q = query.get().to_lowercase();
         let low = low_only.get();
         let cur = st.currency();
-        let all = levels.get();
-        let any_stock = !all.is_empty();
-        let shown: Vec<_> = all
-            .into_iter()
-            .filter(|r| (!low || r.low()) && (q.is_empty() || r.name.to_lowercase().contains(&q) || r.sku.to_lowercase().contains(&q)))
-            .collect();
-        if shown.is_empty() {
-            let text = if any_stock { "No products match your search or filter." } else { "No stocked products yet." };
-            return view! { <tr><td colspan="99" class="table-empty">{text}</td></tr> }.into_any();
-        }
-        shown
-            .into_iter()
-            .map(|r| {
-                let per = r.per_warehouse.iter().map(|q| view! { <td class="num">{fmt::num(*q)}</td> }).collect_view();
-                let pid = r.product_id;
-                let cost = r.unit_cost;
-                let status = if r.total <= 0.0 { ("Out of stock", "badge red") } else if r.low() { ("Reorder", "badge amber") } else { ("OK", "badge green") };
-                view! {
-                    <tr>
-                        <td class="mono">{r.sku.clone()}</td>
-                        <td><strong>{r.name.clone()}</strong><br/><small class="muted">{r.category.clone()}</small></td>
-                        {per}
-                        <td class="num strong">{format!("{} {}", fmt::num(r.total), r.unit)}</td>
-                        <td class="num">{fmt::num(r.reorder_level)}</td>
-                        <td class="num">{fmt::money(r.unit_cost, &cur)}</td>
-                        <td class="num">{fmt::money(r.value, &cur)}</td>
-                        <td><span class={status.1}>{status.0}</span></td>
-                        <td><button class="btn ghost sm" aria-label="Adjust stock" on:click=move |_| adjust(pid, cost)><Icon name="arrows"/><span class="hide-sm">"Adjust"</span></button></td>
-                    </tr>
-                }
-            })
-            .collect_view()
-            .into_any()
+        // Read in place: the levels are not copied on every key press.
+        levels.with(|all| {
+            let shown: Vec<_> = all
+                .iter()
+                .filter(|r| (!low || r.low()) && (q.is_empty() || r.name.to_lowercase().contains(&q) || r.sku.to_lowercase().contains(&q)))
+                .collect();
+            if shown.is_empty() {
+                let text = if all.is_empty() { "No stocked products yet." } else { "No products match your search or filter." };
+                return view! { <tr><td colspan="99" class="table-empty">{text}</td></tr> }.into_any();
+            }
+            shown
+                .into_iter()
+                .map(|r| {
+                    let per = r.per_warehouse.iter().map(|q| view! { <td class="num">{fmt::num(*q)}</td> }).collect_view();
+                    let pid = r.product_id;
+                    let cost = r.unit_cost;
+                    let status = if r.total <= 0.0 { ("Out of stock", "badge red") } else if r.low() { ("Reorder", "badge amber") } else { ("OK", "badge green") };
+                    view! {
+                        <tr>
+                            <td class="mono">{r.sku.clone()}</td>
+                            <td><strong>{r.name.clone()}</strong><br/><small class="muted">{r.category.clone()}</small></td>
+                            {per}
+                            <td class="num strong">{format!("{} {}", fmt::num(r.total), r.unit)}</td>
+                            <td class="num">{fmt::num(r.reorder_level)}</td>
+                            <td class="num">{fmt::money(r.unit_cost, &cur)}</td>
+                            <td class="num">{fmt::money(r.value, &cur)}</td>
+                            <td><span class={status.1}>{status.0}</span></td>
+                            <td><button class="btn ghost sm" aria-label="Adjust stock" on:click=move |_| adjust(pid, cost)><Icon name="arrows"/><span class="hide-sm">"Adjust"</span></button></td>
+                        </tr>
+                    }
+                })
+                .collect_view()
+                .into_any()
+        })
     };
 
     view! {
@@ -75,14 +76,14 @@ pub fn StockPage() -> impl IntoView {
             </PageHeader>
             <div class="kpi-grid">
                 {move || {
-                    let l = levels.get();
                     let c = st.currency();
-                    let value: f64 = l.iter().map(|r| r.value).sum_exact();
-                    let low = l.iter().filter(|r| r.low()).count();
-                    let out = l.iter().filter(|r| r.total <= 0.0).count();
+                    let (value, n, low, out) = levels.with(|l| {
+                        let value: f64 = l.iter().map(|r| r.value).sum_exact();
+                        (value, l.len(), l.iter().filter(|r| r.low()).count(), l.iter().filter(|r| r.total <= 0.0).count())
+                    });
                     view! {
                         <Kpi label="Inventory value" value=fmt::money(value, &c) icon="wallet" tone="violet"/>
-                        <Kpi label="Stocked items" value=l.len().to_string() icon="box" tone="teal"/>
+                        <Kpi label="Stocked items" value=n.to_string() icon="box" tone="teal"/>
                         <Kpi label="Below reorder level" value=low.to_string() icon="alert" tone="amber"/>
                         <Kpi label="Out of stock" value=out.to_string() icon="ban" tone="rose"/>
                     }

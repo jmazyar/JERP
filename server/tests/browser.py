@@ -151,7 +151,7 @@ def main():
             expect(admin.locator(".area-grid .area-card").first).to_be_visible(timeout=30_000)))
 
         print("Approving hours")
-        line = hannah.locator(".approval", has_text=re.compile("hours ·")).first
+        line = hannah.locator(".approval", has_text=re.compile("hours? ·")).first
         step("hannah approves a project's hours", lambda: (
             hannah.goto(URL + "#approvals"), expect(line).to_be_visible(timeout=15_000),
             line.get_by_role("button", name="Approve").click(), toast(hannah, "approved")))
