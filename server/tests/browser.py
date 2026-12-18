@@ -38,7 +38,11 @@ def step(what, fn):
         fn()
         print("  ok   " + what)
     except Exception as e:  # noqa: BLE001 - report every failure and go on
-        print(f"  FAIL {what}: {str(e).splitlines()[0][:200]}")
+        lines = str(e).splitlines() or [repr(e)]
+        print(f"  FAIL {what}: {lines[0][:200]}")
+        # Playwright's call log says why it waited: covered, disabled, moving, or never there.
+        for line in [x for x in lines[1:] if x.strip()][:12]:
+            print(f"         {line.strip()[:200]}")
         FAILURES.append(what)
 
 
