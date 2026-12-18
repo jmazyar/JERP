@@ -28,17 +28,17 @@ skips the upgrade test when the repository has no release tag yet.
 (`.github/workflows/check.yml`) runs the same tests on GitHub's computers, so
 nothing has to be compiled on yours. Start it by hand (Actions → Check → Run
 workflow) and tick what to run: `quick`, `server`, `browser` and `scale` are
-ticked already, `screenshots`, `soak` and `bench` can be added. A push alone
-starts nothing; every pull request runs the four essential ones, and every
+ticked already, `screenshots`, `soak`, `bench` and the wiki can be added. A
+push to `main` runs `quick`, `server` and `browser` when code changed (about
+8 minutes), and only the link check and the wiki when only documentation
+changed. Every pull request runs the four essential ones, and every
 **Build / Release** run (including *Build only*) passes them first and builds
 nothing if one fails.
 
-- **Screenshots** retakes the pictures in `docs/screenshots/` and opens a pull
-  request, *New screenshots*, with only the pictures whose pixels changed. Look
-  at them under *Files changed* and merge it, or close it. Once, before the
-  first run: Settings → Actions → General → tick *Allow GitHub Actions to
-  create and approve pull requests*. The browser test's own pictures are under
-  *Artifacts* on the run's page.
+- **Screenshots** retakes the pictures in `docs/screenshots/` and commits
+  those whose pixels changed to the branch it ran on, in the name of whoever
+  started the run (`git pull` afterwards). The browser test's own pictures are
+  under *Artifacts* on the run's page.
 - **Bench** writes its figures to the run's summary.
 
 The tests leave half of the computer free: they use half of Docker's processors

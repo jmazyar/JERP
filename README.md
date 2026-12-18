@@ -369,15 +369,14 @@ cargo tauri ios build
 
 ## 🤖 Build & release with GitHub Actions
 
-There are three workflows:
+There are two workflows:
 
-- **Check** runs the tests by itself on every change.
+- **Check** runs the tests and updates the [wiki](https://github.com/jmazyar/JERP/wiki), by itself after every push to `main`, or with your choice when you start it.
 - **Build / Release** builds and publishes the apps, only when you start it.
-- **Wiki** copies the README and `docs/` to the repository's [wiki](https://github.com/jmazyar/JERP/wiki) after every change on `main`. Write the guides in `docs/`: the wiki is replaced on each run, so edits made there are lost.
 
-### Check: the tests, when you start them
+### Check: the tests and the wiki
 
-The **Check** workflow runs the [essential tests](docs/TESTING.md) when you start it, on every pull request and before every build:
+The **Check** workflow runs the [essential tests](docs/TESTING.md) on every pull request and before every build:
 
 - lints;
 - engine, scenario, robustness and property tests;
@@ -385,7 +384,16 @@ The **Check** workflow runs the [essential tests](docs/TESTING.md) when you star
 - the real browser;
 - load and upgrade tests.
 
-It builds nothing, and a push alone does not start it. Start it under **Actions → Check → Run workflow** and tick what to run: screenshots, soak and benchmark too. **Screenshots** opens a pull request, *New screenshots*, with the guide pictures that changed; merge it to update the guide. Every **Build / Release** run passes the essential tests first and stops if one fails.
+It builds nothing. After a push to `main` it runs only what the change needs:
+
+| What changed | What runs | Time |
+|---|---|---|
+| Only the documentation (README.md, `docs/`) | link check, then the wiki | under a minute |
+| Anything else | engine, company server and real browser, side by side; the wiki too if docs changed | about 8 minutes |
+
+The load and upgrade tests run before every build. Start Check under **Actions → Check → Run workflow** to tick what to run: load test, screenshots, soak, benchmark and wiki too. **Screenshots** retakes the guide's pictures, commits those that changed in your name, and updates the wiki. Every **Build / Release** run passes the essential tests first and stops if one fails.
+
+The wiki is written from `docs/` and README.md: write the guides there. Edits made on the wiki itself are lost at the next update.
 
 ### <img src="docs/icons/release.svg" width="22"/> Build / Release: publish, or build only
 
@@ -415,7 +423,7 @@ The release page lists every download with its size and a direct link, then the 
 | **GitHub Pages** | Settings → Pages → Source: *GitHub Actions* | lets the release job publish the web edition |
 | `ANDROID_KEYSTORE_BASE64` `ANDROID_KEYSTORE_PASSWORD` `ANDROID_KEY_ALIAS` `ANDROID_KEY_PASSWORD` | Settings → Secrets → Actions | signs the APK with your key. Without them a temporary test key is used: fine for testing, but users cannot update to a later APK signed with a different key |
 | `APPLE_DEVELOPMENT_TEAM` (plus a signing certificate) | Settings → Secrets → Actions | needed only for iOS |
-| **Wiki** | Settings → Features → tick *Wikis*; then open the **Wiki** tab and save a first page (any text) | lets the **Wiki** workflow copy the guides there. GitHub creates the wiki only when its first page is saved |
+| **Wiki** | Settings → Features → tick *Wikis*; then open the **Wiki** tab and save a first page (any text) | lets the **Check** workflow copy the guides there. GitHub creates the wiki only when its first page is saved |
 
 Create an Android key once with:
 
@@ -455,7 +463,7 @@ flowchart LR
 - **Self-checking.** The Data Integrity Center (`core/src/integrity/`) checks 15 areas, including the ledger against the subledgers, stock value, VAT, payroll, links, duplicates and the audit trail. Each finding names the record, what was expected, what was found, and how to fix it. The company server runs the check every 30 minutes and reports it in `/metrics`.
 - **Tested as a business.** `core/tests/scenarios.rs` runs the essential processes end to end: order to cash, procure to pay, returns and refunds, payroll, period closing, roles, undo and backups. `core/tests/robustness.rs` throws random and hostile input at every command. `core/tests/properties.rs` runs random sequences of financial operations and checks that the books still balance. See [TESTING.md](docs/TESTING.md).
 - **Tested with several users.** `server/tests/multi_user.py` drives a running server as several people at once: what each role sees, conflicting saves, approvals and settings, a payment sent twice, a reused request id, the Server console's backups, idle sessions, the database stopping during a save, a second server, and restarts. The **Check** workflow runs it against a real PostgreSQL.
-- **Tested in a real browser.** `server/tests/browser.py` (Playwright, Chromium) signs in as several people, saves conflicting changes, waits for a colleague's new record to appear, closes the books, makes a backup in the Server console, runs the integrity check, lets a screen sit idle for 30 minutes on a fake clock, and fails if the app logs a crash. The **Check** workflow runs it on every change.
+- **Tested in a real browser.** `server/tests/browser.py` (Playwright, Chromium) signs in as several people, saves conflicting changes, waits for a colleague's new record to appear, closes the books, makes a backup in the Server console, runs the integrity check, lets a screen sit idle for 30 minutes on a fake clock, and fails if the app logs a crash. The **Check** workflow runs it after every change to the code.
 - **Tested under load and across upgrades.** `server/tests/load.py` has 50 people working at once on a company with 20,000 extra invoices (100,000 by hand with `--invoices 100000`), and fails if a request fails or takes too long. `server/tests/upgrade.py` checks that a database written by the previous release keeps working after an update, and `core/tests/upgrade.rs` that backups from older releases open with nothing lost.
 - **Only changes travel.** After signing in, saving and refreshing send just the records that changed since the data on screen, filtered for the user's role (on the company server and inside the desktop app). Replies are compressed, and the web app's files are compressed once when the server image is built.
 - **Command bus.** The UI never edits data directly. It sends a `Command` (for example `PostInvoice` or `HireCandidate`). The engine checks permissions, validates, applies the change atomically, writes the audit log, and returns the new state.
@@ -548,7 +556,7 @@ JERP/
 ├── scripts/
 │   └── test.sh            # runs the essential tests in Docker (quick, server, browser, scale, full, soak)
 ├── docs/                  # user guide (GUIDE.md, guide/), server and testing guides, screenshots, icons
-├── .github/workflows/     # check.yml (tests on every change), release.yml (Build / Release), wiki.yml (docs → wiki)
+├── .github/workflows/     # check.yml (tests and docs → wiki), release.yml (Build / Release)
 ├── index.html             # Trunk entry point
 ├── Trunk.toml
 └── Cargo.toml             # workspace

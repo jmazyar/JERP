@@ -1,21 +1,30 @@
 # ─────────────────────────────────────────────────────────────────────────────
 #  JERP · Check
 #
-#  Every test of docs/TESTING.md, on GitHub's computers. Start it by hand and
-#  tick what to run: Actions → "Check" → Run workflow, or
+#  Every test of docs/TESTING.md, on GitHub's computers, and the wiki.
+#
+#  A push to main runs what the change needs:
+#    documentation only (README.md, docs/)  → link check, then the wiki (seconds)
+#    anything else                          → engine, company server and real
+#                                             browser in parallel (~8 minutes),
+#                                             and the wiki if docs changed too
+#  Every pull request runs the four essential ones, and so does every build
+#  (the Build / Release workflow, release.yml, runs them first).
+#  Start it by hand to tick what to run, load test, screenshots, soak, benchmark
+#  and wiki included: Actions → "Check" → Run workflow, or
 #    gh workflow run check.yml -f screenshots=true
-#  The essential ones also run on every pull request and before every build
-#  (the Build / Release workflow, release.yml, runs them first). A push alone
-#  starts nothing.
-#  Screenshots opens a pull request "New screenshots" with the pictures that
-#  changed. Once, before the first run: Settings → Actions → General → tick
-#  "Allow GitHub Actions to create and approve pull requests".
+#  Screenshots commits the pictures that changed to the branch it ran on, in
+#  the name of whoever started the run, and then updates the wiki.
+#  The wiki is written from docs/ and README.md (.github/scripts/wiki.py):
+#  never edit it on GitHub, the next update replaces it.
 #  The same tests run locally, inside Docker:  scripts/test.sh <name>
 # ─────────────────────────────────────────────────────────────────────────────
 name: Check
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       engine:
@@ -35,7 +44,7 @@ on:
         type: boolean
         default: true
       screenshots:
-        description: "Screenshots: retake the guides' pictures and open a pull request with those that changed"
+        description: "Screenshots: retake the guides' pictures and commit those that changed"
         type: boolean
         default: false
       soak:
@@ -57,6 +66,10 @@ on:
           - "Large: 10,000 employees, 100,000 invoices, 1 million stock moves"
           - "Small: 1,000 employees, 10,000 invoices, 100,000 stock moves"
         default: "Large: 10,000 employees, 100,000 invoices, 1 million stock moves"
+      wiki:
+        description: "Wiki: copy README.md and docs/ to the repository's wiki"
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       engine: { type: boolean, default: true }
@@ -68,25 +81,69 @@ on:
       soak_cases: { type: string, default: "2000" }
       bench: { type: boolean, default: false }
       bench_size: { type: string, default: "Large" }
+      wiki: { type: boolean, default: false }
 
 permissions:
   contents: read
 
 concurrency:
   # On its own, a newer run of the same branch and kind cancels the older one
-  # (a run started by hand only an older one started by hand). Inside
+  # (a run started by hand only an older one started by hand). Pushes queue
+  # instead: each looks only at its own changes, so none may be skipped. Inside
   # a release (github.workflow is then the caller's name) each run keeps its own.
   group: ${{ github.workflow == 'Check' && format('check-{0}-{1}', github.event_name, github.ref) || format('check-{0}', github.run_id) }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # ── 0. On a push: what changed? ──────────────────────────────────────────
+  changes:
+    name: What changed
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.files.outputs.code }}
+      docs: ${{ steps.files.outputs.docs }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: files
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            files=$(git diff --name-only "$BEFORE" HEAD)
+          else
+            # A new branch or a rewritten history: treat everything as changed.
+            files=$(git ls-files)
+          fi
+          docs=false code=false
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              README.md|docs/*|.github/scripts/wiki.py) docs=true ;;
+              LICENSE*|*.md) ;;
+              *) code=true ;;
+            esac
+          done <<< "$files"
+          echo "docs=$docs" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          {
+            echo "Documentation changed: **$docs**. Code changed: **$code**."
+            echo
+            echo '```'
+            echo "$files" | head -50
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # ── 1. Engine: lints, unit, scenario, robustness and property tests ───────
   engine:
     name: Engine and code quality
-    if: ${{ github.event_name == 'pull_request' || inputs.engine }}
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.code == 'true' || inputs.engine) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -123,7 +180,8 @@ jobs:
   # ── 2. Company server with several users, against a real PostgreSQL ──────
   server:
     name: Company server (multi-user, outages, backups)
-    if: ${{ github.event_name == 'pull_request' || inputs.server }}
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.code == 'true' || inputs.server) }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -181,7 +239,8 @@ jobs:
   # ── 3. The web app in a real browser ──────────────────────────────────────
   browser:
     name: Real browser (sign-in, conflicts, live updates, server console, integrity)
-    if: ${{ github.event_name == 'pull_request' || inputs.browser }}
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.code == 'true' || inputs.browser) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -241,8 +300,9 @@ jobs:
     if: ${{ inputs.screenshots }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write # the branch with the new pictures
-      pull-requests: write # the pull request
+      contents: write # committing the new pictures
+    outputs:
+      committed: ${{ steps.commit.outputs.committed }}
     env:
       # GitHub's computers run nothing else: use all of them (4 processors, 16 GB).
       JERP_TEST_CPUS: "4"
@@ -273,32 +333,31 @@ jobs:
                   kept += 1
           print(f"{len(files)} pictures rewritten, {kept} of them really changed.")
           PY
-      - name: Pull request with the new pictures
+      - name: Commit the new pictures
+        id: commit
+        if: ${{ github.ref_type == 'branch' }}
         env:
-          GH_TOKEN: ${{ github.token }}
-          BASE: ${{ github.ref_name }}
+          BRANCH: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          ACTOR_ID: ${{ github.actor_id }}
         run: |
           git add docs/screenshots
           if git diff --cached --quiet; then
-            echo "No picture changed: no pull request." >> "$GITHUB_STEP_SUMMARY"
+            echo "No picture changed: nothing committed." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          branch="screenshots/$BASE"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch --quiet -c "$branch"
-          git commit --quiet -m "New screenshots"
-          # The branch is rewritten on every run: an open pull request shows the latest pictures.
-          git push --quiet --force origin "$branch"
-          pr=$(gh pr list --head "$branch" --state open --json url --jq '.[0].url')
-          if [ -z "$pr" ]; then
-            pr=$(gh pr create --head "$branch" --base "$BASE" --title "New screenshots" \
-              --body "Pictures of the guides retaken by the Check workflow (run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Compare them under Files changed, then merge or close.") || {
-              echo "::error::The pictures are on the branch $branch, but GitHub refused the pull request. Settings → Actions → General → tick \"Allow GitHub Actions to create and approve pull requests\", then run Screenshots again."
-              exit 1
-            }
-          fi
-          echo "New pictures: $pr" >> "$GITHUB_STEP_SUMMARY"
+          # Committed in the name of whoever started the run, so the history has no bot author.
+          git -c user.name="$ACTOR" -c user.email="$ACTOR_ID+$ACTOR@users.noreply.github.com" \
+            commit --quiet -m "Update screenshots"
+          git push --quiet origin "HEAD:refs/heads/$BRANCH" || {
+            echo "::error::$BRANCH changed while the pictures were taken. Start Screenshots again."
+            exit 1
+          }
+          {
+            echo "New pictures committed to $BRANCH:"
+            git show --stat --format= HEAD | sed 's/^/    /'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "committed=true" >> "$GITHUB_OUTPUT"
       - name: Browser test, keeping its pictures
         run: JERP_TEST_PICTURES="$PWD/browser-pictures" scripts/test.sh browser
       - uses: actions/upload-artifact@v6
@@ -357,3 +416,58 @@ jobs:
             sed -n '/── Benchmark/,/── Summary/p' bench.log | sed '1d;$d' | sed 's/\x1b\[[0-9;]*m//g'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # ── 6. The wiki: README.md and docs/, copied after every change on main ──
+  #  Once, before the first run: Settings → Features → tick Wikis, then open
+  #  the Wiki tab and save a first page (any text). GitHub creates the wiki's
+  #  repository only then.
+  wiki:
+    name: Wiki
+    needs: [changes, screenshots]
+    # After Screenshots, so the wiki shows the pictures it committed. Only main
+    # is copied, never a pull request.
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.screenshots.result != 'failure' &&
+          (needs.changes.outputs.docs == 'true' || needs.screenshots.outputs.committed == 'true' || inputs.wiki) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # pushing to the wiki
+    concurrency:
+      group: wiki
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The branch as it is now, with the pictures Screenshots may have committed.
+          ref: ${{ github.ref }}
+      - name: Documentation links (every page and #anchor exists)
+        run: python3 .github/scripts/wiki.py --check
+      - name: Fetch the wiki
+        env:
+          # A personal access token in WIKI_TOKEN is used instead, if the
+          # workflow's own token is not allowed to push to the wiki.
+          TOKEN: ${{ secrets.WIKI_TOKEN || github.token }}
+        run: |
+          if ! git clone --quiet --depth 1 "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" "$RUNNER_TEMP/wiki"; then
+            echo "::error::The wiki is not set up yet. In the repository, open Settings → Features and tick Wikis, then open the Wiki tab, save a first page (any text) and run this workflow again."
+            exit 1
+          fi
+      - name: Write the pages
+        run: |
+          # Start from an empty wiki, so pages removed from docs/ disappear too.
+          find "$RUNNER_TEMP/wiki" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          python3 .github/scripts/wiki.py "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$RUNNER_TEMP/wiki"
+      - name: Publish
+        working-directory: ${{ runner.temp }}/wiki
+        run: |
+          git add --all
+          if git diff --cached --quiet; then
+            echo "The wiki is already up to date." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          sha=$(git -C "$GITHUB_WORKSPACE" rev-parse --short HEAD)
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -m "Update from $sha"
+          git push --quiet
+          echo "**Wiki updated:** https://github.com/$GITHUB_REPOSITORY/wiki" >> "$GITHUB_STEP_SUMMARY"

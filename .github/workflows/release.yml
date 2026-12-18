@@ -140,10 +140,9 @@ jobs:
     needs: plan
     uses: ./.github/workflows/check.yml
     # Allowed, not given: each job of check.yml asks for what it needs (only
-    # Screenshots, never run here, writes; the rest read).
+    # Screenshots and Wiki, never run here, write; the rest read).
     permissions:
       contents: write
-      pull-requests: write
     with:
       scale: true
 
