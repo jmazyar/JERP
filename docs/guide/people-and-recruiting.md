@@ -38,6 +38,8 @@
 
 <img src="../icons/payroll.svg" width="40" align="right"/>
 
+<img src="../screenshots/payroll.png" alt="Payroll: this month's payslips as a preview, before the payroll is run" width="100%"/>
+
 1. Open **Payroll** and choose the month. Until it is booked you see a preview, with anything that should be checked first.
 2. Click **Run payroll**. JERP creates a payslip for everyone employed in that month: gross pay, income tax, social contributions and net pay, by your [payroll rules](#payroll-by-the-rules-of-your-country), or with the two flat rates in **Company settings** if there are none. The salary cost is booked.
    - People who join or leave during the month are paid pro rata by calendar days. Set **Last working day** on a leaver (and the status *Terminated*); earlier months can still be run for them afterwards.

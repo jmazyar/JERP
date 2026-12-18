@@ -81,7 +81,12 @@ pub fn Dashboard() -> impl IntoView {
                     let mut cards = Vec::new();
                     if fin() {
                         let delta = if k.revenue_prev_month > 0.0 {
-                            format!("{:+.0}% vs this time last month", (k.revenue_month / k.revenue_prev_month - 1.0) * 100.0)
+                            // The same days of last month, short enough for the card: "vs 1–18 Nov".
+                            let same_day = fmt::date(&jerp_core::util::add_months(&api::today(), -1));
+                            let mut part = same_day.split(' ');
+                            let (day, month) = (part.next().unwrap_or_default(), part.next().unwrap_or_default());
+                            let days = if day == "1" { format!("1 {month}") } else { format!("1–{day} {month}") };
+                            format!("{:+.0}% vs {days}", (k.revenue_month / k.revenue_prev_month - 1.0) * 100.0)
                         } else {
                             "this month".to_string()
                         };
