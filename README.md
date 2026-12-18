@@ -371,7 +371,7 @@ cargo tauri ios build
 
 There are two workflows:
 
-- **Check** runs the tests and updates the [wiki](https://github.com/jmazyar/JERP/wiki): the wiki after every documentation change on `main`, the tests when a commit message ends with *check* or when you start it.
+- **Check** runs the tests and updates the [wiki](https://github.com/jmazyar/JERP/wiki): the wiki after every documentation change on `main`, the tests when a commit message ends with `, check` or when you start it.
 - **Build / Release** builds and publishes the apps, only when you start it.
 
 ### Check: the tests and the wiki
@@ -389,8 +389,8 @@ It builds nothing. After a push to `main`:
 | What changed | What runs | Time |
 |---|---|---|
 | The documentation (README.md, `docs/`) | link check, then the wiki | under a minute |
-| Code, and the latest commit's message ends with the word *check* (e.g. `payroll fixes check`) | engine, company server and real browser, side by side | about 8 minutes |
-| Code, without *check* at the end | no tests | — |
+| Code, and the latest commit's message ends with `, check` (e.g. `payroll fixes, check`) | engine, company server and real browser, side by side | about 8 minutes |
+| Code, without `, check` at the end | no tests | — |
 
 The load and upgrade tests run before every build. Start Check under **Actions → Check → Run workflow** to tick what to run: load test, screenshots, soak, benchmark and wiki too. **Screenshots** retakes the guide's pictures, commits those that changed in your name, and updates the wiki. Every **Build / Release** run passes the essential tests first and stops if one fails.
 
