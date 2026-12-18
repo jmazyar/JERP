@@ -84,12 +84,31 @@ pub fn num(x: f64) -> String {
     }
 }
 
+/// An amount with its unit: `1 day`, `0 days`, `2.5 days`.
+fn units(x: f64, one: &str, many: &str) -> String {
+    if (x - 1.0).abs() < 1e-9 {
+        format!("1 {one}")
+    } else {
+        format!("{} {many}", num(x))
+    }
+}
+
 /// A number of days: `1 day`, `0 days`, `2.5 days`.
 pub fn days(x: f64) -> String {
-    if (x - 1.0).abs() < 1e-9 {
-        "1 day".into()
+    units(x, "day", "days")
+}
+
+/// A number of hours: `1 hour`, `7.5 hours`.
+pub fn hours(x: f64) -> String {
+    units(x, "hour", "hours")
+}
+
+/// A count with its noun: `count(1, "line", "lines")` → `1 line`, `3 lines`.
+pub fn count(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
     } else {
-        format!("{} days", num(x))
+        format!("{} {many}", group(n as f64, 0))
     }
 }
 
@@ -270,6 +289,11 @@ pub fn bytes(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts() {
+        assert_eq!((count(1, "line", "lines"), count(0, "line", "lines"), count(1200, "line", "lines")), ("1 line".into(), "0 lines".into(), "1,200 lines".into()));
+    }
 
     #[test]
     fn day_counts() {

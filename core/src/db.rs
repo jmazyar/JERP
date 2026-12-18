@@ -478,6 +478,11 @@ impl Command {
 /// Suggested hourly rate of a new project.
 const NEW_PROJECT_RATE: f64 = 95.0;
 
+/// A stock quantity to 4 decimals (what [`Database::on_hand`] reports).
+fn round_qty(q: f64) -> f64 {
+    (q * 10_000.0).round() / 10_000.0
+}
+
 /// Does a field of `r` (its lines included) refer to the record?
 fn refers_to<T: Record>(r: &T, kind: EntityKind, id: Id) -> bool {
     let mut found = false;
@@ -794,7 +799,8 @@ impl Database {
             }
             E::Quota => {
                 v["year"] = today.get(..4).unwrap_or("2026").into();
-                let month: u32 = today.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(1);
+                // A month out of range (a malformed `today`) must not underflow below.
+                let month: u32 = today.get(5..7).and_then(|m| m.parse().ok()).filter(|m| (1..=12).contains(m)).unwrap_or(1);
                 v["quarter"] = ((month - 1) / 3 + 1).into();
             }
             E::PayrollRules => {
@@ -839,6 +845,29 @@ Probation period: 6 months. Vacation: 30 days per year."
         v
     }
 
+    // ───────────────────────── loading ─────────────────────────
+
+    /// Read a data file or backup (refused if a newer version made it).
+    pub fn from_json(text: &str) -> Result<Database, String> {
+        let v: Value = serde_json::from_str(text).map_err(|e| format!("This is not a JERP data file: {e}"))?;
+        Database::from_value(v)
+    }
+
+    /// Like [`Database::from_json`], from parsed JSON.
+    pub fn from_value(v: Value) -> Result<Database, String> {
+        let version = v.get("schema_version").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+        if version > SCHEMA_VERSION {
+            return Err("This file was made by a newer version of JERP. Please update the app.".into());
+        }
+        // No upgrades of older data yet: nobody runs an older version. Once
+        // the format changes after JERP is in use, upgrade older data here
+        // (by `version`) before and after reading it.
+        let mut db: Database = serde_json::from_value(v).map_err(|e| format!("The data file is damaged: {e}"))?;
+        db.schema_version = SCHEMA_VERSION;
+        db.settle_ids()?;
+        Ok(db)
+    }
+
     // ───────────────────────── lookups ─────────────────────────
 
     /// The account with `code` from the standard chart, added first if this
@@ -859,6 +888,11 @@ Probation period: 6 months. Vacation: 30 days per year."
             .ok_or_else(|| format!("Account {code} is missing from the chart of accounts"))
     }
 
+    /// The warehouse a document names, or else the first one.
+    pub(crate) fn warehouse_or_first(&self, chosen: Option<Id>) -> Result<Id, String> {
+        chosen.or_else(|| self.warehouses.first().map(|w| w.id)).ok_or_else(|| "Create a warehouse first".into())
+    }
+
     pub fn user_by_name(&self, username: &str) -> Option<&User> {
         let u = username.trim().to_lowercase();
         self.users.iter().find(|x| x.username == u)
@@ -872,7 +906,19 @@ Probation period: 6 months. Vacation: 30 days per year."
             .filter(|m| m.product_id == Some(product_id) && (warehouse.is_none() || m.warehouse_id == warehouse))
             .map(|m| m.quantity)
             .sum_exact();
-        (q * 10_000.0).round() / 10_000.0
+        round_qty(q)
+    }
+
+    /// [`on_hand`](Self::on_hand) in all warehouses of every product that has
+    /// moves, in one pass over the moves instead of one per product.
+    pub(crate) fn on_hand_all(&self) -> std::collections::HashMap<Id, f64> {
+        let mut q: std::collections::HashMap<Id, crate::money::Total> = std::collections::HashMap::new();
+        for m in &self.stock_moves {
+            if let Some(p) = m.product_id {
+                q.entry(p).or_default().push(m.quantity);
+            }
+        }
+        q.into_iter().map(|(p, t)| (p, round_qty(t.value()))).collect()
     }
 
     /// Approved vacation days of an employee in a year (`YYYY`). Leave over
@@ -1720,6 +1766,12 @@ mod tests {
         }
         db.execute(env(Command::SetStage { kind: EntityKind::Opportunity, id: opp, stage: "ClosedLost".into() })).unwrap();
         assert_eq!(db.get::<SalesOrder>(q.id).unwrap().status, OrderStatus::Cancelled);
+    }
+
+    #[test]
+    fn files_from_a_newer_version_are_refused() {
+        assert!(Database::from_json(r#"{"schema_version": 99}"#).is_err());
+        assert_eq!(Database::from_json("{}").unwrap().schema_version, SCHEMA_VERSION);
     }
 
     #[test]

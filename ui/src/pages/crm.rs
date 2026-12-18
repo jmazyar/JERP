@@ -204,9 +204,9 @@ pub fn ForecastPage() -> impl IntoView {
         let c = cur();
         view! {
             <Kpi label="Open pipeline" value=fmt::compact(k.open_pipeline, &c) icon="trending-up" tone="violet"
-                sub=format!("{} deals · weighted {}", k.open_opportunities, fmt::compact(k.weighted_pipeline, &c))/>
+                sub=format!("{} · weighted {}", fmt::count(k.open_opportunities, "deal", "deals"), fmt::compact(k.weighted_pipeline, &c))/>
             <Kpi label="Won this year" value=fmt::compact(k.won_ytd, &c) icon="check" tone="teal"
-                sub=format!("{} deals · average {}", k.won_count_ytd, fmt::compact(k.avg_deal, &c))/>
+                sub=format!("{} · average {}", fmt::count(k.won_count_ytd, "deal", "deals"), fmt::compact(k.avg_deal, &c))/>
             <Kpi label="Win rate" value=format!("{}%", fmt::num(k.win_rate)) icon="target" tone="blue"
                 sub=format!("{} won · {} lost", k.won_count_ytd, k.lost_count_ytd)/>
             <Kpi label="Open leads" value=k.open_leads.to_string() icon="user-plus" tone="amber"
@@ -214,7 +214,7 @@ pub fn ForecastPage() -> impl IntoView {
             <Kpi label="Open cases" value=k.open_cases.to_string() icon="headset" tone="rose"
                 sub=format!("{} overdue · {} urgent", k.overdue_cases, k.urgent_cases)/>
             <Kpi label="Service level met" value=format!("{}%", fmt::num(k.sla_met)) icon="shield" tone="teal"
-                sub=format!("{} days to resolve on average", fmt::num(k.avg_resolution_days))/>
+                sub=format!("{} to resolve on average", fmt::days(k.avg_resolution_days))/>
         }
     };
 
@@ -301,7 +301,7 @@ pub fn ForecastPage() -> impl IntoView {
                 let rate = if n > 0 { conv as f64 * 100.0 / n as f64 } else { 0.0 };
                 view! {
                     <div class="stage-bar">
-                        <div class="stage-label"><span>{fmt::humanize(&src)}</span><span class="muted">{format!("{n} leads · {conv} converted")}</span></div>
+                        <div class="stage-label"><span>{fmt::humanize(&src)}</span><span class="muted">{format!("{} · {conv} converted", fmt::count(n, "lead", "leads"))}</span></div>
                         <div class="bar-track"><span class="bar-fill" style={format!("width:{:.1}%", rate.max(3.0))}></span></div>
                     </div>
                 }

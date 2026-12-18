@@ -282,11 +282,15 @@ jobs:
         run: |
           printf 'POSTGRES_PASSWORD=jerp-ci-db\nJERP_MODE=development\nJERP_START=demo\n' > ci.env
           mkdir -p backups && sudo chown 10001 backups
-          last=$(git describe --tags --abbrev=0 2>/dev/null || true)
+          # The release before this commit: a tag on this very commit is the
+          # release being built (Build / Release), not the one to upgrade from.
+          from=HEAD; [ -n "$(git tag --points-at HEAD)" ] && from=HEAD^
+          last=$(git describe --tags --abbrev=0 "$from" 2>/dev/null || true)
           if [ -z "$last" ]; then echo "No release yet: skipping the upgrade test"; exit 0; fi
           echo "Upgrading from $last"
-          mkdir old && git archive "$last" | tar -x -C old
-          docker build -q -t jerp-server:upgrade-from -f old/docker/server.Dockerfile old
+          # Outside the workspace, so the new image's build context stays clean.
+          old="$RUNNER_TEMP/old" && mkdir "$old" && git archive "$last" | tar -x -C "$old"
+          docker build -q -t jerp-server:upgrade-from -f "$old/docker/server.Dockerfile" "$old"
           # Older images may lack the health check: upgrade.py waits for the server itself.
           JERP_IMAGE=jerp-server:upgrade-from docker compose -p jerp-ci --env-file ci.env up -d db app
           (cd server/tests && python3 upgrade.py before http://localhost:8080)

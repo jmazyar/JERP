@@ -76,6 +76,7 @@ jobs:
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
       version: ${{ steps.plan.outputs.version }}
+      semver: ${{ steps.plan.outputs.semver }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v5
@@ -126,8 +127,13 @@ jobs:
             echo "tag=$tag"
             # Installers (Windows MSI, macOS) take numbers only: v1.2.0-beta.1 builds as 1.2.0.
             echo "version=${version%%-*}"
+            # The web app and the server image take the full version (1.2.0-beta.1).
+            echo "semver=$version"
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
+          if [[ "$MODE" == 'Build only' && "$PLATFORMS" == *server=true* ]]; then
+            echo '::notice::Build only does not make the company server image: it is built and pushed only when publishing. The Check jobs build it from the same Dockerfile.'
+          fi
           chosen=$(tr ' ' '\n' <<< "$PLATFORMS" | sed -n 's/=true$//p' | paste -sd, - | sed 's/,/, /g')
           {
             echo "### $MODE: ${tag:-development build}"
@@ -153,7 +159,7 @@ jobs:
     if: ${{ inputs.web }}
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ needs.plan.outputs.version }}
+      VERSION: ${{ needs.plan.outputs.semver }}
     steps:
       - uses: actions/checkout@v5
       - name: Set version
@@ -308,16 +314,18 @@ jobs:
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > release.jks
           else
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret – signing with a throw-away key (fine for testing, not for Play Store)."
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: signed with a throw-away key. Fine for testing; phones cannot update an installed JERP from it (each build has a new key), and the Play Store refuses it."
             KEYSTORE_PASSWORD=jerp-test KEY_PASSWORD=jerp-test KEY_ALIAS=jerp
             keytool -genkeypair -v -keystore release.jks -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 \
               -validity 10000 -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" -dname "CN=JERP Test"
           fi
+          # Passwords go to apksigner through the environment, not its command line.
+          export KEYSTORE_PASSWORD KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
           BT="$ANDROID_SDK_ROOT/build-tools/34.0.0"
           mkdir -p out
           "$BT/zipalign" -f -p 4 "$APK" aligned.apk
           "$BT/apksigner" sign --ks release.jks --ks-key-alias "$KEY_ALIAS" \
-            --ks-pass "pass:$KEYSTORE_PASSWORD" --key-pass "pass:${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
             --out out/JERP-android-universal.apk aligned.apk
           "$BT/apksigner" verify out/JERP-android-universal.apk
           rm -f release.jks
@@ -465,7 +473,7 @@ jobs:
       contents: read
       packages: write
     env:
-      VERSION: ${{ needs.plan.outputs.version }}
+      VERSION: ${{ needs.plan.outputs.semver }}
       TAG: ${{ needs.plan.outputs.tag }}
       PRERELEASE: ${{ needs.plan.outputs.prerelease }}
     steps:
@@ -478,7 +486,7 @@ jobs:
           name="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/jerp-server"
           {
             echo "tags<<EOF"
-            echo "$name:${TAG#v}"
+            echo "$name:$VERSION"
             [[ "$PRERELEASE" == true ]] || echo "$name:latest"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"

@@ -37,10 +37,7 @@ impl Database {
         if po.status != PoStatus::Ordered {
             return Err("Send the order to the vendor before receiving goods".into());
         }
-        let wh = po
-            .warehouse_id
-            .or_else(|| self.warehouses.first().map(|w| w.id))
-            .ok_or("Create a warehouse first")?;
+        let wh = self.warehouse_or_first(po.warehouse_id)?;
         let (mut stock_value, mut other) = (0.0, 0.0);
         for l in &po.lines {
             let sub = l.subtotal();
@@ -67,7 +64,7 @@ impl Database {
         let lines = vec![
             (self.acct("1200")?, stock_value, 0.0),
             (self.acct("6900")?, other, 0.0),
-            (self.acct("2050")?, 0.0, stock_value + other),
+            (self.acct("2050")?, 0.0, money::add(stock_value, other)),
         ];
         self.post_je(&ctx.today, &format!("Goods receipt {}", po.number), "Purchasing", &po.number, lines)?;
         if let Some(p) = self.get_mut::<PurchaseOrder>(id) {
@@ -121,10 +118,7 @@ impl Database {
         if self.get::<Product>(finished).is_some_and(|p| p.kind == ProductKind::Service) {
             return Err(format!("{} is a service and cannot be produced into stock", self.title_of(EntityKind::Product, finished)));
         }
-        let wh = wo
-            .warehouse_id
-            .or_else(|| self.warehouses.first().map(|w| w.id))
-            .ok_or("Create a warehouse first")?;
+        let wh = self.warehouse_or_first(wo.warehouse_id)?;
         let factor = wo.quantity / bom.quantity.max(0.0001);
         // Added up per product: a component may be on several lines. Services
         // (labour, for example) are not kept in stock, so there is nothing to

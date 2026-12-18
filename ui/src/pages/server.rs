@@ -133,7 +133,7 @@ pub fn ServerConsole() -> impl IntoView {
             }
             match res {
                 Ok(v) => {
-                    let msg = if v.message.is_empty() { format!("{} records checked", v.records) } else { v.message };
+                    let msg = if v.message.is_empty() { format!("{} checked", fmt::count(v.records as usize, "record", "records")) } else { v.message };
                     st.toast(v.ok, if v.ok { format!("Backup is readable: {msg}") } else { format!("Backup check failed: {msg}") });
                     refresh();
                 }

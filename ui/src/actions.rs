@@ -585,7 +585,7 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
             a.push(act("Log time", "clock", false, ActKind::New { kind: E::TimeEntry, prefill: json!({"project_id": id}) }));
             let waiting = hours(&d.hours_to_approve(user, id));
             if waiting > 0.0 {
-                let text = format!("{} hours are waiting on this project. Approved hours can be invoiced and no longer be changed. To look at them first, open Timesheets.", crate::fmt::num(waiting));
+                let text = format!("{} waiting on this project. Approved hours can be invoiced and no longer be changed. To look at them first, open Timesheets.", crate::fmt::hours(waiting));
                 a.push(confirm("Approve hours", "check", Command::ApproveProjectTime { id, hours: waiting }, &text));
             }
             if vid(v, "customer_id").is_some() && d.may_invoice_project(user, id) && d.hours_to_invoice(id) > 0.0 {

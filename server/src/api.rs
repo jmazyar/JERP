@@ -29,6 +29,13 @@ pub fn failure(status: StatusCode, msg: impl Into<String>) -> Failure {
     (status, msg.into())
 }
 
+/// A task that stopped unexpectedly (a bug): logged, but its message (which
+/// may quote data) is not shown.
+pub fn crashed(e: tokio::task::JoinError) -> Failure {
+    tracing::error!("a request stopped unexpectedly: {e}");
+    (StatusCode::INTERNAL_SERVER_ERROR, "The server could not answer this request (an internal error). Try again.".into())
+}
+
 pub fn json<T: serde::Serialize + ?Sized>(v: &T) -> Result<String, Failure> {
     serde_json::to_string(v).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
@@ -116,7 +123,7 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
         let (env, hash) = match parsed.await {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => return reply(Err((StatusCode::BAD_REQUEST, format!("Bad request: {e}"))), 0, None),
-            Err(e) => return reply(Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())), 0, None),
+            Err(e) => return reply(Err(crashed(e)), 0, None),
         };
         let since = args.get("since").is_some().then(|| (arg("since"), arg("audit_after")));
         let request = ExecRequest { env, rev: arg("rev"), request_id: request_id.clone(), hash, since };
@@ -163,7 +170,7 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
                 Reply::Sync(r) => json(&r),
             })
             .await
-            .unwrap_or_else(|e| Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))),
+            .unwrap_or_else(|e| Err(crashed(e))),
             Err(e) => Err(e),
         };
         let status = result.as_ref().map(|_| 200).unwrap_or_else(|(s, _)| s.as_u16());
@@ -187,6 +194,11 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
     } else {
         None
     };
+    // A whole copy of the company takes a processor and a lot of memory
+    // until it is written out: only a few at a time (waited for before
+    // taking the data, never while holding it).
+    let whole = (matches!(cmd.as_str(), "load" | "export_backup") && token.is_some()) || signing_in.is_some();
+    let _copying = if whole { Some(app.copies.acquire().await) } else { None };
     let waiting = Instant::now();
     let data = app.data.read().await;
     app.metrics.lock_wait(metrics::Lock::Read, waiting.elapsed());
@@ -233,6 +245,7 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
     if failed_login {
         app.events.warn("A sign-in failed (wrong username or password)");
         app.metrics.sign_in(false);
+        app.throttle.failed(from);
         // Slow down password guessing (after releasing the data).
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -246,7 +259,7 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
             Body::Text(_) => unreachable!("answered above"),
         })
         .await
-        .unwrap_or_else(|e| Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))),
+        .unwrap_or_else(|e| Err(crashed(e))),
     };
     reply(result, rev, cookie)
 }

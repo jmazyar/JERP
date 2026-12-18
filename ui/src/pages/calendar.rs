@@ -302,7 +302,7 @@ pub fn CalendarPage() -> impl IntoView {
         let heading = fmt::date(&day);
         view! {
             <div class="card cal-agenda">
-                <div class="card-head"><h3>{heading}</h3><span class="muted small">{format!("{} items", list.len())}</span></div>
+                <div class="card-head"><h3>{heading}</h3><span class="muted small">{fmt::count(list.len(), "item", "items")}</span></div>
                 {if list.is_empty() {
                     view! { <p class="muted pad">"Nothing scheduled."</p> }.into_any()
                 } else {

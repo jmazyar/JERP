@@ -109,19 +109,20 @@ impl Database {
         // Stored dates are plain dates; compare the bounds in the same form.
         let (from, to) = (from.map(range_bound), to.map(range_bound));
         let (from, to) = (from.as_deref(), to.as_deref());
-        let mut sums: BTreeMap<Id, (f64, f64)> = BTreeMap::new();
+        // Exact running totals per account (no float after every line).
+        let mut sums: BTreeMap<Id, (money::Total, money::Total)> = BTreeMap::new();
         for je in &self.journal_entries {
             if !je.counts() {
                 continue;
             }
-            if from.map(|f| je.date.as_str() < f).unwrap_or(false) || to.map(|t| je.date.as_str() > t).unwrap_or(false) {
+            if from.is_some_and(|f| je.date.as_str() < f) || to.is_some_and(|t| je.date.as_str() > t) {
                 continue;
             }
             for l in &je.lines {
                 if let Some(a) = l.account_id {
-                    let e = sums.entry(a).or_insert((0.0, 0.0));
-                    e.0 = money::add(e.0, l.debit);
-                    e.1 = money::add(e.1, l.credit);
+                    let e = sums.entry(a).or_default();
+                    e.0.push(l.debit);
+                    e.1.push(l.credit);
                 }
             }
         }
@@ -134,8 +135,8 @@ impl Database {
                     code: a.code.clone(),
                     name: a.name.clone(),
                     kind: a.kind,
-                    debit: round2(*d),
-                    credit: round2(*c),
+                    debit: round2(d.value()),
+                    credit: round2(c.value()),
                 })
             })
             .collect();

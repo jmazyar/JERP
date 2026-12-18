@@ -642,7 +642,7 @@ impl Database {
         if r.lines.is_empty() {
             return Err("Add the returned items first".into());
         }
-        let wh = r.warehouse_id.or_else(|| self.warehouses.first().map(|w| w.id)).ok_or("Create a warehouse first")?;
+        let wh = self.warehouse_or_first(r.warehouse_id)?;
         // Only a sales order's delivery takes goods out of stock. Those of an
         // invoice written directly are still on the books, so nothing goes back in.
         let never_left = invoice.is_some_and(|i| i.sales_order_id.is_none());
@@ -1180,7 +1180,15 @@ impl Database {
                 }
             }
         }
-        let bom_of = |pid: Id| self.boms.iter().find(|b| b.product_id == Some(pid));
+        // The first bill of materials of each product, looked up once.
+        let mut boms: HashMap<Id, &Bom> = HashMap::new();
+        for b in self.boms.iter() {
+            if let Some(p) = b.product_id {
+                boms.entry(p).or_insert(b);
+            }
+        }
+        let bom_of = |pid: Id| boms.get(&pid).copied();
+        let levels = self.on_hand_all();
         let products: Vec<&Product> =
             self.products.iter().filter(|p| p.active && p.kind != ProductKind::Service).collect();
         // A product comes before its components, so that planned production
@@ -1197,7 +1205,7 @@ impl Database {
         made.sort_by_key(|p| std::cmp::Reverse(order.get(&p.id).copied()));
         let mut rows = Vec::new();
         for p in made.into_iter().chain(bought) {
-            let on_hand = self.on_hand(p.id, None);
+            let on_hand = levels.get(&p.id).copied().unwrap_or(0.0);
             let d = round2(*demand.get(&p.id).unwrap_or(&0.0));
             let s = round2(*supply.get(&p.id).unwrap_or(&0.0));
             let projected = round2(on_hand + s - d);
@@ -1493,16 +1501,19 @@ impl Database {
     pub fn budget_actual(&self, b: &Budget) -> f64 {
         let Some(acc) = b.account_id.and_then(|a| self.get::<Account>(a)) else { return 0.0 };
         let natural_debit = matches!(acc.kind, AccountKind::Asset | AccountKind::Expense);
-        let mut sum = 0.0;
+        let (mut debit, mut credit) = (crate::money::Total::default(), crate::money::Total::default());
         for je in self.journal_entries.iter().filter(|j| j.counts() && j.date.starts_with(&b.year)) {
             for l in je.lines.iter().filter(|l| l.account_id == Some(acc.id)) {
                 if b.cost_center_id.is_some() && l.cost_center_id != b.cost_center_id {
                     continue;
                 }
-                sum += if natural_debit { l.debit - l.credit } else { l.credit - l.debit };
+                debit.push(l.debit);
+                credit.push(l.credit);
             }
         }
-        round2(sum)
+        let (debit, credit) = (debit.value(), credit.value());
+        // Exact: no float drift over a year of entries.
+        round2(if natural_debit { crate::money::add(debit, -credit) } else { crate::money::add(credit, -debit) })
     }
 
     pub fn budget_report(&self, year: &str, today: &str) -> Vec<BudgetRow> {

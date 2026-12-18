@@ -213,6 +213,23 @@ fn number(prefix: &str, id: Id, current: &mut String) {
     }
 }
 
+/// The due date of a document dated `date`: after the partner's payment
+/// terms, or the company's when the partner has none.
+fn due_after_terms(date: &str, partner_terms: Option<u32>, db: &Database) -> String {
+    let terms = partner_terms.filter(|t| *t > 0).unwrap_or(db.settings.payment_terms_days);
+    add_days(date, i64::from(terms))
+}
+
+/// Name, e-mail and payment terms of a customer or vendor.
+fn check_partner(name: &str, email: &str, terms: &mut u32, db: &Database) -> Result<(), String> {
+    required(name, "Name")?;
+    optional_email(email)?;
+    if *terms == 0 {
+        *terms = db.settings.payment_terms_days;
+    }
+    Ok(())
+}
+
 fn check_lines(lines: &mut Vec<DocLine>, db: &Database) -> Result<(), String> {
     lines.retain(|l| l.product_id.is_some() || !l.description.trim().is_empty() || l.unit_price != 0.0);
     for l in lines.iter_mut() {
@@ -241,12 +258,7 @@ impl Hooks for Customer {
         self.name.clone()
     }
     fn check(&mut self, db: &Database) -> Result<(), String> {
-        required(&self.name, "Name")?;
-        optional_email(&self.email)?;
-        if self.payment_terms_days == 0 {
-            self.payment_terms_days = db.settings.payment_terms_days;
-        }
-        Ok(())
+        check_partner(&self.name, &self.email, &mut self.payment_terms_days, db)
     }
 }
 
@@ -255,12 +267,7 @@ impl Hooks for Vendor {
         self.name.clone()
     }
     fn check(&mut self, db: &Database) -> Result<(), String> {
-        required(&self.name, "Name")?;
-        optional_email(&self.email)?;
-        if self.payment_terms_days == 0 {
-            self.payment_terms_days = db.settings.payment_terms_days;
-        }
-        Ok(())
+        check_partner(&self.name, &self.email, &mut self.payment_terms_days, db)
     }
 }
 
@@ -765,13 +772,8 @@ impl Hooks for Invoice {
             db.apply_prices(self.customer_id, &self.date, &mut self.lines);
         }
         if self.due_date.is_empty() {
-            let terms = self
-                .customer_id
-                .and_then(|id| db.get::<Customer>(id))
-                .map(|c| c.payment_terms_days)
-                .filter(|t| *t > 0)
-                .unwrap_or(db.settings.payment_terms_days);
-            self.due_date = add_days(&self.date, terms as i64);
+            let terms = self.customer_id.and_then(|id| db.get::<Customer>(id)).map(|c| c.payment_terms_days);
+            self.due_date = due_after_terms(&self.date, terms, db);
         }
         Ok(())
     }
@@ -813,13 +815,8 @@ impl Hooks for Bill {
         required(&self.date, "Date")?;
         check_lines(&mut self.lines, db)?;
         if self.due_date.is_empty() {
-            let terms = self
-                .vendor_id
-                .and_then(|id| db.get::<Vendor>(id))
-                .map(|v| v.payment_terms_days)
-                .filter(|t| *t > 0)
-                .unwrap_or(db.settings.payment_terms_days);
-            self.due_date = add_days(&self.date, terms as i64);
+            let terms = self.vendor_id.and_then(|id| db.get::<Vendor>(id)).map(|v| v.payment_terms_days);
+            self.due_date = due_after_terms(&self.date, terms, db);
         }
         Ok(())
     }

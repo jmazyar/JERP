@@ -307,14 +307,16 @@ pub fn Board(kind: EntityKind) -> impl IntoView {
             <PageHeader title=title icon=m.icon subtitle=subtitle>
                 {filter_view}
                 <div class="segmented">
-                    <button title="Board" class=move || if list_view.get() { "" } else { "active" } on:click=move |_| list_view.set(false)>
+                    <button title="Board" class=move || if list_view.get() { "" } else { "active" } aria-pressed=move || (!list_view.get()).to_string() on:click=move |_| list_view.set(false)>
                         <Icon name="kanban"/><span class="hide-sm">"Board"</span>
                     </button>
-                    <button title="List" class=move || if list_view.get() { "active" } else { "" } on:click=move |_| list_view.set(true)>
+                    <button title="List" class=move || if list_view.get() { "active" } else { "" } aria-pressed=move || list_view.get().to_string() on:click=move |_| list_view.set(true)>
                         <Icon name="list"/><span class="hide-sm">"List"</span>
                     </button>
                 </div>
-                <button class="btn primary" on:click=new_click><Icon name="plus"/><span>"New " {m.singular.to_lowercase()}</span></button>
+                {(m.creatable && st.can_edit(kind)).then(|| view! {
+                    <button class="btn primary" on:click=new_click><Icon name="plus"/><span>"New " {m.singular.to_lowercase()}</span></button>
+                })}
             </PageHeader>
             {move || if list_view.get() {
                 let only = Signal::derive(move || filter_kind.zip(filter.get()).map(|((_, key, _), id)| (key, id)));

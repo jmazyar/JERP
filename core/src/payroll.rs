@@ -312,10 +312,11 @@ impl Database {
         }
     }
 
-    /// Have the salaries of this month been paid?
+    /// Have the salaries of this month been paid? A payment that was reversed
+    /// does not count (as in the payroll integrity check).
     pub fn payroll_is_paid(&self, month: AccountingPeriod) -> bool {
         let reference = format!("PAYROLL-{month}-PAID");
-        self.journal_entries.iter().any(|j| j.reference == reference && j.status == DocStatus::Posted)
+        self.journal_entries.iter().any(|j| j.reference == reference && j.status == DocStatus::Posted && j.reversed_by.is_none())
     }
 
     /// Take back a payroll that has not been paid, to correct and repeat it.
@@ -339,6 +340,27 @@ impl Database {
         }
         self.payslips.retain(|p| at(p) != Some(month));
         Ok(Outcome::new(format!("Payroll {month} undone"), Some(EntityKind::Payslip), None))
+    }
+
+    /// Pay the net salaries of a month that has been run.
+    pub(crate) fn pay_payroll(&mut self, period: &str) -> Result<Outcome, String> {
+        let month = AccountingPeriod::parse(period).ok_or("Period must look like 2026-12")?;
+        let period = &month.to_string();
+        let reference = format!("PAYROLL-{period}-PAID");
+        if self.payroll_is_paid(month) {
+            return Err(format!("Salaries for {period} have already been paid"));
+        }
+        let net = round2(
+            self.payslips.iter().filter(|p| AccountingPeriod::parse(&p.period) == Some(month)).map(|p| p.net).sum_exact(),
+        );
+        if net <= 0.0 {
+            return Err(format!("Run payroll for {period} first"));
+        }
+        // Paid at the end of the month, or on the first open day if that month is closed by now.
+        let first_open = self.closed_until().map(|d| add_days(&fmt_iso(d), 1)).unwrap_or_default();
+        let date = period_end(period).max(first_open);
+        self.pay_out(&date, net, self.acct("2300")?, &format!("Salary payment {period}"), "Payroll", &reference)?;
+        Ok(Outcome::new(format!("Net salaries of {net:.2} paid for {period}"), Some(EntityKind::Payslip), None))
     }
 
     /// The net salaries of a month as a list of transfers.

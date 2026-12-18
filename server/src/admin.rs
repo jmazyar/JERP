@@ -178,7 +178,7 @@ fn arg(args: &Value, k: &str) -> String {
 }
 
 fn blocking_err(e: tokio::task::JoinError) -> Failure {
-    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    crate::api::crashed(e)
 }
 
 /// The short fingerprint of a session shown to administrators (never the token).
@@ -513,7 +513,7 @@ async fn restore(app: &App, name: &str, token: Option<&str>) -> (Result<String, 
             return fail(StatusCode::UNPROCESSABLE_ENTITY, format!("Nothing was restored. {}", r.message));
         }
         Ok(Err(e)) => return fail(StatusCode::NOT_FOUND, e),
-        Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => return (Err(blocking_err(e)), 0, None),
     };
     let cmd = Command::Import { data: Box::new(db) };
     let (cmd, hash) = match tokio::task::spawn_blocking(move || {
@@ -523,7 +523,7 @@ async fn restore(app: &App, name: &str, token: Option<&str>) -> (Result<String, 
     .await
     {
         Ok(r) => r,
-        Err(e) => return fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => return (Err(blocking_err(e)), 0, None),
     };
     let env = Envelope { user: String::new(), now: String::new(), cmd };
     let request = ExecRequest { env, rev: String::new(), request_id: uuid::Uuid::new_v4().to_string(), hash, since: None };

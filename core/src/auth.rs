@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 use serde::{Deserialize, Serialize};
 
-use crate::db::{Ctx, Database};
+use crate::db::{Ctx, Database, Table};
 use crate::model::*;
 use crate::records::{with_type, Record};
 use crate::schema::humanize;
@@ -407,14 +407,16 @@ impl Database {
         if role != Role::Admin {
             d.audit_log.clear();
         }
+        // The copy shares its lists with `self`: a list that goes is replaced,
+        // since clearing or filtering it in place would first copy it whole.
         for kind in HIDEABLE {
             if hides(role, kind) {
-                with_type!(kind, T => T::coll_mut(&mut d).clear());
+                with_type!(kind, T => *T::coll_mut(&mut d) = Default::default());
             }
         }
         // Projects show which invoice billed their time, and no others.
         if !role.can(Module::Finance) && !role.can(Module::Sales) {
-            d.invoices.retain(|i| i.project_id.is_some());
+            keep_only(&mut d.invoices, |i| i.project_id.is_some());
         }
         if !role.can(Module::Payroll) {
             for e in &mut d.employees {
@@ -439,7 +441,7 @@ impl Database {
                 l.reason.clear();
             }
         }
-        d.comments.retain(|c| role.sees(c.record_kind));
+        keep_only(&mut d.comments, |c| role.sees(c.record_kind));
         d
     }
 
@@ -492,6 +494,14 @@ impl Role {
     /// May this role open records of `kind`?
     pub fn sees(&self, kind: EntityKind) -> bool {
         self.can(kind.module()) && !hides(*self, kind)
+    }
+}
+
+/// Keep the records for which `keep` is true, copying only those (a shared
+/// list is not copied whole first, as `Table::retain` would).
+fn keep_only<T: Clone>(table: &mut Table<T>, keep: impl Fn(&T) -> bool) {
+    if !table.iter().all(&keep) {
+        *table = table.iter().filter(|r| keep(r)).cloned().collect();
     }
 }
 

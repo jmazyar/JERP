@@ -77,7 +77,8 @@ pub fn EntityPage(
                 .into_iter()
                 .map(|v| {
                     let cells: Vec<Cell> = cols_m.iter().map(|f| cell(d, &sums, kind, f, &v)).collect();
-                    Row { id: vid(&v, "id").unwrap_or(0), value: v, cells }
+                    let search = cells.iter().map(|c| c.text.to_lowercase()).collect::<Vec<_>>().join("\n");
+                    Row { id: vid(&v, "id").unwrap_or(0), value: v, cells, search }
                 })
                 .collect::<Vec<Row>>()
         })
@@ -102,7 +103,7 @@ pub fn EntityPage(
                     Some(f) if !ch.is_empty() => vstr(&r.value, f.key) == ch,
                     _ => true,
                 })
-                .filter(|(_, r)| q.is_empty() || r.cells.iter().any(|x| x.text.to_lowercase().contains(&q)))
+                .filter(|(_, r)| q.is_empty() || r.search.contains(&q))
                 .map(|(i, _)| i)
                 .collect();
             match cols_s.iter().position(|f| f.key == skey) {
@@ -271,6 +272,7 @@ pub fn EntityPage(
                                 let all = view! {
                                     <button
                                         class=move || if chip.get().is_empty() { "chip active" } else { "chip" }
+                                        aria-pressed=move || if chip.get().is_empty() { "true" } else { "false" }
                                         on:click=move |_| { chip.set(String::new()); page_no.set(0); }
                                     >"All"</button>
                                 };
@@ -279,9 +281,11 @@ pub fn EntityPage(
                                     .map(|s| {
                                         let s2 = s.clone();
                                         let s3 = s.clone();
+                                        let s4 = s.clone();
                                         view! {
                                             <button
-                                                class=move || if chip.get() == s2 { "chip active" } else { "chip" }
+                                                class=move || if chip.with(|c| *c == s2) { "chip active" } else { "chip" }
+                                                aria-pressed=move || if chip.with(|c| *c == s4) { "true" } else { "false" }
                                                 on:click=move |_| { chip.set(s3.clone()); page_no.set(0); }
                                             >{fmt::humanize(&s)}</button>
                                         }
@@ -294,11 +298,12 @@ pub fn EntityPage(
                     {has_owner.then(|| view! {
                         <button
                             class=move || if mine.get() { "chip mine active" } else { "chip mine" }
+                            aria-pressed=move || if mine.get() { "true" } else { "false" }
                             title="Show only records you own"
                             on:click=move |_| { mine.update(|m| *m = !*m); page_no.set(0); }
                         ><Icon name="user"/>"Mine"</button>
                     })}
-                    <span class="muted count">{move || match count() { 1 => "1 record".to_string(), n => format!("{n} records") }}</span>
+                    <span class="muted count">{move || fmt::count(count(), "record", "records")}</span>
                     {hide_header.then(move || view! {
                         <button class="btn ghost sm" aria-label="Export" on:click=export2 title="Export the current list as CSV">
                             <Icon name="download"/><span class="hide-sm">"Export"</span>

@@ -678,7 +678,8 @@ fn Toasts() -> impl IntoView {
                     .map(|t| {
                         let id = t.id;
                         view! {
-                            <div class={if t.ok { "toast ok" } else { "toast err" }} on:click=move |_| st.toasts.update(|v| v.retain(|x| x.id != id))>
+                            // Errors are read out at once, not after what is being read.
+                            <div class={if t.ok { "toast ok" } else { "toast err" }} role={(!t.ok).then_some("alert")} on:click=move |_| st.toasts.update(|v| v.retain(|x| x.id != id))>
                                 <Icon name={if t.ok { "check" } else { "alert" }}/>
                                 <span>{t.text}</span>
                             </div>

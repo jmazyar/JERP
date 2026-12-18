@@ -32,7 +32,8 @@ ROOT=$PWD
 PORT=${JERP_TEST_PORT:-18080}
 PROJECT=jerp-test
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+# On any exit (a failed start, Ctrl-C), stop the test server too.
+trap '[ -f "$WORK/test.env" ] && stop; rm -rf "$WORK"' EXIT
 FAILED=()
 
 say() { printf '\n\033[1m── %s\033[0m\n' "$*"; }
@@ -129,7 +130,10 @@ screenshots() {
 
 scale() {
   local last
-  last=$(git describe --tags --abbrev=0 2>/dev/null || true)
+  local from=HEAD
+  # A tag on this very commit is this release, not the one to upgrade from.
+  [ -n "$(git tag --points-at HEAD)" ] && from=HEAD^
+  last=$(git describe --tags --abbrev=0 "$from" 2>/dev/null || true)
   if [ -n "$last" ]; then
     prepare
     mkdir "$WORK/old" && git archive "$last" | tar -x -C "$WORK/old"

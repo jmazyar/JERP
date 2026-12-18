@@ -158,6 +158,12 @@ struct App {
     /// Passwords checked at the same time: each takes a processor and about
     /// 20 MB for a moment.
     password_checks: Arc<tokio::sync::Semaphore>,
+    /// Whole copies of the company being made and written out (sign-in,
+    /// loading, a backup download): one per processor. Each takes a
+    /// processor and as much memory as the data for a moment; without a
+    /// limit, everybody signing in at nine would fill the memory and finish
+    /// late together instead of one after the other.
+    copies: Arc<tokio::sync::Semaphore>,
     backups: Arc<backup::Config>,
     /// One backup or restore at a time.
     backup_ops: Arc<tokio::sync::Mutex<()>>,
@@ -271,6 +277,7 @@ async fn run() -> Result<(), String> {
         integrity: Arc::default(),
         throttle: Arc::default(),
         password_checks: Arc::new(tokio::sync::Semaphore::new(4)),
+        copies: Arc::new(tokio::sync::Semaphore::new(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(2))),
         backups: Arc::new(backup::Config::from_env()),
         backup_ops: Arc::default(),
         started_at: now(),

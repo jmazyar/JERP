@@ -124,18 +124,20 @@ pub fn Payroll() -> impl IntoView {
         <div class="page">
             <PageHeader title="Payroll" icon="banknote" subtitle="Run monthly payroll, post it to the ledger and print payslips.">
                 <input type="month" class="month-input" aria-label="Payroll period" max=api::today()[..7].to_string() prop:value=move || period.get() on:input=move |ev| period.set(event_target_value(&ev))/>
+                // Booked but not paid yet: undo, payment file and paying are what is left to do.
                 {move || (booked() && !month.with(|m| m.paid)).then(|| view! {
                     <button class="btn ghost" aria-label="Undo" on:click=undo><Icon name="undo"/><span class="hide-sm">"Undo"</span></button>
-                })}
-                {move || (booked() && !month.with(|m| m.paid)).then(|| view! {
                     <button class="btn ghost" aria-label="Payment file" on:click=move |_| payment_file(st, &period.get_untracked())><Icon name="download"/><span class="hide-sm">"Payment file"</span></button>
+                    <button class="btn ghost" aria-label="Pay salaries" on:click=pay><Icon name="wallet"/><span class="hide-sm">"Pay salaries"</span></button>
                 })}
-                <button class="btn ghost" aria-label="Pay salaries" on:click=pay><Icon name="wallet"/><span class="hide-sm">"Pay salaries"</span></button>
                 {move || if by_provider.get() {
                     view! {
                         <button class="btn ghost" aria-label="Export for the provider" on:click=move |_| export_inputs(st, &period.get_untracked())><Icon name="download"/><span class="hide-sm">"Export for the provider"</span></button>
-                        <button class="btn primary" on:click=move |_| importing.update(|v| *v = !*v)><Icon name="upload"/><span>"Import results"</span></button>
+                        <button class="btn primary" aria-expanded=move || importing.get().to_string() on:click=move |_| importing.update(|v| *v = !*v)><Icon name="upload"/><span>"Import results"</span></button>
                     }.into_any()
+                } else if booked() {
+                    // A month is run once; "Undo" makes it possible again.
+                    ().into_any()
                 } else {
                     view! { <button class="btn primary" on:click=run><Icon name="play"/><span>"Run payroll"</span></button> }.into_any()
                 }}
@@ -143,14 +145,18 @@ pub fn Payroll() -> impl IntoView {
             {move || (by_provider.get() && importing.get()).then(|| view! { <ImportResults period=period open=importing/> })}
             <div class="kpi-grid">
                 {move || {
-                    let s = slips();
                     let c = st.currency();
-                    let gross: f64 = s.iter().map(|x| x.2).sum_exact();
-                    let tax: f64 = s.iter().map(|x| x.3 + x.4).sum_exact();
-                    let net: f64 = s.iter().map(|x| x.5).sum_exact();
-                    let employer: f64 = s.iter().map(|x| x.6).sum_exact();
+                    // Added up in place: the month can hold thousands of payslips.
+                    let (n, gross, tax, net, employer) = month.with(|m| {
+                        let s = &m.rows;
+                        let gross: f64 = s.iter().map(|x| x.2).sum_exact();
+                        let tax: f64 = s.iter().map(|x| x.3 + x.4).sum_exact();
+                        let net: f64 = s.iter().map(|x| x.5).sum_exact();
+                        let employer: f64 = s.iter().map(|x| x.6).sum_exact();
+                        (s.len(), gross, tax, net, employer)
+                    });
                     view! {
-                        <Kpi label="Employees" value=s.len().to_string() icon="users" tone="blue" sub=fmt::period(&period.get())/>
+                        <Kpi label="Employees" value=n.to_string() icon="users" tone="blue" sub=fmt::period(&period.get())/>
                         <Kpi label="Gross pay" value=fmt::money(gross, &c) icon="banknote" tone="violet"/>
                         <Kpi label="Taxes & deductions" value=fmt::money(tax, &c) icon="shield" tone="amber"
                             sub={if employer > 0.0 { format!("plus {} paid by the employer", fmt::money(employer, &c)) } else { String::new() }}/>
@@ -214,7 +220,7 @@ pub fn Payroll() -> impl IntoView {
                                     view! {
                                         <button class="list-item" on:click=move |_| period.set(p2.clone())>
                                             <span class="li-icon"><Icon name="calendar"/></span>
-                                            <span class="li-text">{fmt::period(&p)}<small class="muted">{format!("{n} employees · gross {}", fmt::money(g, &c))}</small></span>
+                                            <span class="li-text">{fmt::period(&p)}<small class="muted">{format!("{} · gross {}", employees(n), fmt::money(g, &c))}</small></span>
                                             <span class="li-meta">{fmt::money(net, &c)}</span>
                                         </button>
                                     }
@@ -235,6 +241,11 @@ pub fn Payroll() -> impl IntoView {
             </div>
         </div>
     }
+}
+
+/// `1 employee`, `12 employees`.
+fn employees(n: usize) -> String {
+    fmt::count(n, "employee", "employees")
 }
 
 /// Save what the provider needs for the month as a table.
@@ -336,7 +347,7 @@ fn ImportResults(period: RwSignal<String>, open: RwSignal<bool>) -> impl IntoVie
                                     <th class="num">"Other"</th><th class="num">"Net"</th><th class="num">"Employer"</th>
                                 </tr></thead>
                                 <tbody>{rows}</tbody>
-                                <tfoot><tr class="strong"><td>{format!("{} employees", f.lines.len())}</td>{cells(sums)}</tr></tfoot>
+                                <tfoot><tr class="strong"><td>{employees(f.lines.len())}</td>{cells(sums)}</tr></tfoot>
                             </table>
                         </div>
                     }
@@ -409,7 +420,8 @@ fn export_year(st: AppState, period: &str) {
 pub fn PayrollRulesPage() -> impl IntoView {
     let st = use_app();
     let templates = StoredValue::new(jerp_core::payroll_templates());
-    let name = |r: &PayrollRules| format!("{} · {} to {}", r.name, fmt::period(&r.valid_from[..7]), fmt::period(&r.valid_to[..7]));
+    let month = |d: &str| fmt::period(d.get(..7).unwrap_or(d));
+    let name = move |r: &PayrollRules| format!("{} · {} to {}", r.name, month(r.valid_from.as_str()), month(r.valid_to.as_str()));
     let add = move |ev: leptos::ev::Event| {
         let select: web_sys::HtmlSelectElement = event_target(&ev);
         let Some(t) = select.value().parse::<usize>().ok().and_then(|i| templates.with_value(|t| t.get(i).cloned())) else { return };

@@ -8,7 +8,7 @@ impl Database {
     // ───────────────────────── sales ─────────────────────────
 
     pub(crate) fn confirm_so(&mut self, ctx: &Ctx, id: Id) -> Result<Outcome, String> {
-        let so = self.get_mut::<SalesOrder>(id).ok_or("Sales order not found")?;
+        let so = self.get::<SalesOrder>(id).ok_or("Sales order not found")?;
         if so.status != OrderStatus::Quotation {
             return Err("Only quotations can be confirmed".into());
         }
@@ -116,10 +116,7 @@ impl Database {
         if so.status != OrderStatus::Confirmed {
             return Err("Confirm the order before delivering it".into());
         }
-        let wh = so
-            .warehouse_id
-            .or_else(|| self.warehouses.first().map(|w| w.id))
-            .ok_or("Create a warehouse first")?;
+        let wh = self.warehouse_or_first(so.warehouse_id)?;
         let need = self.stock_needs(&so.lines);
         self.ensure_stock(&need, wh)?;
         let mut cogs = 0.0;

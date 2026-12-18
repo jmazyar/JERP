@@ -272,8 +272,8 @@ pub fn DataPage() -> impl IntoView {
     let export = move |_| {
         let name = format!("jerp-backup-{}.json", api::today());
         leptos::task::spawn_local(async move {
-            let db = st.db.get_untracked();
-            match api::export_backup(&db).await {
+            let here = move || st.db.with_untracked(|d| serde_json::to_string_pretty(d).map_err(|e| e.to_string()));
+            match api::export_backup(here).await {
                 Ok(json) => st.save_file(name, json, "application/json"),
                 Err(e) => st.toast(false, e),
             }

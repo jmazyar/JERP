@@ -1,4 +1,4 @@
-//! CRM and customer service: workflows, analytics and reading data files.
+//! CRM and customer service: workflows and analytics.
 //!
 //! The flow follows the classic CRM model and continues into the ERP:
 //!
@@ -14,11 +14,9 @@
 //! Activities (calls, e-mails, meetings, to-dos, notes) attach to any CRM
 //! record and roll up to the account, so every account has one timeline.
 
-
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use crate::db::{Ctx, Database, Outcome, SCHEMA_VERSION};
+use crate::db::{Ctx, Database, Outcome};
 use crate::model::*;
 use crate::records::Hooks;
 use crate::schema::humanize;
@@ -95,7 +93,7 @@ impl Database {
     // ───────────────────────── housekeeping ─────────────────────────
 
     /// Rules that need the acting user or today's date after a save.
-    pub(crate) fn after_save(&mut self, ctx: &Ctx, kind: EntityKind, id: crate::model::Id) {
+    pub(crate) fn after_save(&mut self, ctx: &Ctx, kind: EntityKind, id: Id) {
         let me = self.user_by_name(&ctx.user).map(|u| u.id);
         let today = ctx.today.clone();
         macro_rules! owner {
@@ -132,7 +130,7 @@ impl Database {
     }
 
     /// A lost deal's open quotations are cancelled with it; returns how many.
-    fn cancel_open_quotes(&mut self, opportunity: crate::model::Id) -> usize {
+    fn cancel_open_quotes(&mut self, opportunity: Id) -> usize {
         self.sales_orders.update_where(
             |q| q.opportunity_id == Some(opportunity) && q.status == OrderStatus::Quotation,
             |q| q.status = OrderStatus::Cancelled,
@@ -140,7 +138,7 @@ impl Database {
     }
 
     /// Remove the activities of a deleted record.
-    pub(crate) fn drop_activities(&mut self, kind: EntityKind, id: crate::model::Id) {
+    pub(crate) fn drop_activities(&mut self, kind: EntityKind, id: Id) {
         let s = Some(id);
         match kind {
             EntityKind::Lead => self.activities.retain(|a| a.lead_id != s),
@@ -155,7 +153,7 @@ impl Database {
     // ───────────────────────── workflows ─────────────────────────
 
     /// Turn a lead into an account, a contact and an opportunity.
-    pub(crate) fn convert_lead(&mut self, ctx: &Ctx, id: crate::model::Id) -> Result<Outcome, String> {
+    pub(crate) fn convert_lead(&mut self, ctx: &Ctx, id: Id) -> Result<Outcome, String> {
         let lead = self.get::<Lead>(id).cloned().ok_or("Lead not found")?;
         match lead.status {
             LeadStatus::Converted => return Err("This lead has already been converted".into()),
@@ -263,7 +261,7 @@ impl Database {
     }
 
     /// Create a quotation (sales order) from an opportunity.
-    pub(crate) fn quote_opportunity(&mut self, ctx: &Ctx, id: crate::model::Id) -> Result<Outcome, String> {
+    pub(crate) fn quote_opportunity(&mut self, ctx: &Ctx, id: Id) -> Result<Outcome, String> {
         let o = self.get::<Opportunity>(id).cloned().ok_or("Opportunity not found")?;
         if o.stage.is_closed() {
             return Err("This opportunity is closed".into());
@@ -310,7 +308,7 @@ impl Database {
     }
 
     /// Net value of an opportunity's confirmed orders; `None` without any.
-    pub(crate) fn confirmed_value(&self, opportunity: crate::model::Id) -> Option<f64> {
+    pub(crate) fn confirmed_value(&self, opportunity: Id) -> Option<f64> {
         let mut orders = self
             .sales_orders
             .iter()
@@ -323,7 +321,7 @@ impl Database {
 
     /// When a quote is confirmed its opportunity is won, for the value of the
     /// order. Returns its name.
-    pub(crate) fn win_from_quote(&mut self, ctx: &Ctx, so_id: crate::model::Id) -> Option<String> {
+    pub(crate) fn win_from_quote(&mut self, ctx: &Ctx, so_id: Id) -> Option<String> {
         let oid = self.get::<SalesOrder>(so_id)?.opportunity_id?;
         let value = self.confirmed_value(oid);
         let o = self.get_mut::<Opportunity>(oid)?;
@@ -341,7 +339,7 @@ impl Database {
 
     /// A confirmed order was cancelled: a won deal is worth what is left.
     /// Returns a note about it.
-    pub(crate) fn unwin_order(&mut self, opportunity: Option<crate::model::Id>) -> String {
+    pub(crate) fn unwin_order(&mut self, opportunity: Option<Id>) -> String {
         let Some(id) = opportunity else { return String::new() };
         let left = self.confirmed_value(id).unwrap_or(0.0);
         match self.get_mut::<Opportunity>(id) {
@@ -361,7 +359,7 @@ impl Database {
         &mut self,
         ctx: &Ctx,
         kind: EntityKind,
-        id: crate::model::Id,
+        id: Id,
         stage: &str,
     ) -> Result<Outcome, String> {
         let today = ctx.today.clone();
@@ -565,7 +563,7 @@ impl Database {
 
     pub fn sales_by_owner(&self, today: &str) -> Vec<OwnerRow> {
         let ys = year_start(today);
-        let mut owners: Vec<Option<crate::model::Id>> = Vec::new();
+        let mut owners: Vec<Option<Id>> = Vec::new();
         for o in &self.opportunities {
             if !owners.contains(&o.owner_id) {
                 owners.push(o.owner_id);
@@ -609,7 +607,7 @@ impl Database {
             .collect()
     }
 
-    pub fn campaign_results(&self, id: crate::model::Id) -> CampaignResult {
+    pub fn campaign_results(&self, id: Id) -> CampaignResult {
         let s = Some(id);
         let leads: Vec<&Lead> = self.leads.iter().filter(|l| l.campaign_id == s).collect();
         let opps: Vec<&Opportunity> = self.opportunities.iter().filter(|o| o.campaign_id == s).collect();
@@ -626,7 +624,7 @@ impl Database {
     }
 
     /// Activities of a record: open ones first (soonest first), then history (newest first).
-    pub fn timeline(&self, kind: EntityKind, id: crate::model::Id) -> Vec<Activity> {
+    pub fn timeline(&self, kind: EntityKind, id: Id) -> Vec<Activity> {
         let s = Some(id);
         let mut v: Vec<Activity> = self
             .activities
@@ -642,38 +640,15 @@ impl Database {
             .cloned()
             .collect();
         v.sort_by(|a, b| {
-            let ka = (a.status == ActivityStatus::Done, a.date.clone(), a.time.clone());
-            let kb = (b.status == ActivityStatus::Done, b.date.clone(), b.time.clone());
-            match (ka.0, kb.0) {
+            let (done_a, done_b) = (a.status == ActivityStatus::Done, b.status == ActivityStatus::Done);
+            let (ka, kb) = ((&a.date, &a.time), (&b.date, &b.time));
+            match (done_a, done_b) {
                 (false, false) => ka.cmp(&kb),
                 (true, true) => kb.cmp(&ka),
-                _ => ka.0.cmp(&kb.0),
+                _ => done_a.cmp(&done_b),
             }
         });
         v
-    }
-
-    // ───────────────────────── loading ─────────────────────────
-
-    /// Read a data file or backup (refused if a newer version made it).
-    pub fn from_json(text: &str) -> Result<Database, String> {
-        let v: Value = serde_json::from_str(text).map_err(|e| format!("This is not a JERP data file: {e}"))?;
-        Database::from_value(v)
-    }
-
-    /// Like [`Database::from_json`], from parsed JSON.
-    pub fn from_value(v: Value) -> Result<Database, String> {
-        let version = v.get("schema_version").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-        if version > SCHEMA_VERSION {
-            return Err("This file was made by a newer version of JERP. Please update the app.".into());
-        }
-        // No upgrades of older data yet: nobody runs an older version. Once
-        // the format changes after JERP is in use, upgrade older data here
-        // (by `version`) before and after reading it.
-        let mut db: Database = serde_json::from_value(v).map_err(|e| format!("The data file is damaged: {e}"))?;
-        db.schema_version = SCHEMA_VERSION;
-        db.settle_ids()?;
-        Ok(db)
     }
 }
 
@@ -681,7 +656,7 @@ impl Database {
 mod tests {
     use super::*;
     use crate::db::{Command, Envelope};
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     const NOW: &str = "2026-12-13T10:00:00";
 
@@ -689,7 +664,7 @@ mod tests {
         db.execute(Envelope { user: "admin".into(), now: NOW.into(), cmd })
     }
 
-    fn save(db: &mut Database, kind: EntityKind, record: Value) -> crate::model::Id {
+    fn save(db: &mut Database, kind: EntityKind, record: Value) -> Id {
         run(db, Command::Save { kind, record }).expect("save").id.expect("id")
     }
 
@@ -784,11 +759,5 @@ mod tests {
         assert_eq!(f[0].commit, 100.0);
         assert_eq!(f[0].pipeline, 30.0, "slipped deals count in the current month");
         assert_eq!(f[1].best_case, 50.0);
-    }
-
-    #[test]
-    fn files_from_a_newer_version_are_refused() {
-        assert!(Database::from_json(r#"{"schema_version": 99}"#).is_err());
-        assert_eq!(Database::from_json("{}").unwrap().schema_version, SCHEMA_VERSION);
     }
 }

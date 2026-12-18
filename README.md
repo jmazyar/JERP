@@ -404,7 +404,7 @@ The wiki is written from `docs/` and README.md: write the guides there. Edits ma
    | Field | What to enter |
    |---|---|
    | **Tag** | The version, e.g. `v1.2.0`. A suffix such as `v1.2.0-beta.1` makes a **pre-release**. You need a tag to publish; without one, *Build only* makes a development build. |
-   | **Mode** | **Publish release** (default): tests, builds and publishes the release with every file. It also pushes the company server image and updates the web app on GitHub Pages.<br>**Build only**: tests and builds; download the files from the run's **Artifacts**. Nothing is published. |
+   | **Mode** | **Publish release** (default): tests, builds and publishes the release with every file. It also pushes the company server image and updates the web app on GitHub Pages.<br>**Build only**: tests and builds; download the files from the run's **Artifacts**. Nothing is published, and the server image is not made (it is built only to publish). |
    | **Platforms** | Tick what to build: Windows, macOS, Linux, Android, iOS, Web, and the company server image. |
 
 3. Click **Run workflow**.
@@ -413,7 +413,7 @@ The release page lists every download with its size and a direct link, then the 
 
 - **From a terminal** with the [GitHub CLI](https://cli.github.com): `gh workflow run release.yml -f tag=v1.2.0`. For a test build: `gh workflow run release.yml -f mode="Build only" -f ios=false`.
 - **Safety checks.** Before anything is built, the workflow refuses a tag that is already published, a tag on another commit, or a publish request without a tag. Publishing tags the commit the run was started on. If an earlier run left an unpublished release for the same tag, it is replaced.
-- **Pre-releases** don't become the "latest" release. They don't move the server image's `:latest` tag or update GitHub Pages. The installers carry the plain number (1.2.0), because Windows and macOS installers take numbers only.
+- **Pre-releases** don't become the "latest" release. They don't move the server image's `:latest` tag or update GitHub Pages. The installers and the Android app carry the plain number (1.2.0), because Windows and macOS installers take numbers only; the web app and the server image show the full version (1.2.0-beta.1).
 - **Server image.** It is published as `ghcr.io/<owner>/jerp-server:<version>`, and `:latest` for regular releases. A new package starts private: to let others pull it without signing in, make it public under **Packages → jerp-server → Package settings**.
 
 ### One-time repository setup

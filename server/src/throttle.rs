@@ -8,8 +8,12 @@
 //!   addresses, or with made-up ones.
 //!
 //! An attempt counts when it starts (many at once do not slip through), and
-//! a successful sign-in clears the counts. They live in memory: a restart
-//! forgets them.
+//! a successful sign-in clears the counts. A third count, wrong passwords
+//! from one address whatever the name ([`WRONG_PER_ADDRESS`]), stops one
+//! address trying name after name (each check takes a processor for a
+//! moment); it counts only wrong passwords, so a whole office behind one
+//! address can still sign in, and a sign-in does not clear it. The counts
+//! live in memory: a restart forgets them.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -21,11 +25,21 @@ use axum::http::HeaderMap;
 const WINDOW: Duration = Duration::from_secs(15 * 60);
 const PER_ADDRESS: u32 = 10;
 const PER_NAME: u32 = 100;
+const WRONG_PER_ADDRESS: u32 = 100;
 /// Most names and addresses remembered at a time.
 const REMEMBERED: usize = 20_000;
 
-/// A name, from one address or (`None`) from anywhere.
-type Key = (String, Option<IpAddr>);
+/// A name (`None`: any name), from one address or (`None`) from anywhere.
+type Key = (Option<String>, Option<IpAddr>);
+
+/// Count one more in the window of `key`.
+fn bump(seen: &mut HashMap<Key, (u32, Instant)>, key: Key) {
+    let count = seen.entry(key).or_insert((0, Instant::now()));
+    if count.1.elapsed() >= WINDOW {
+        *count = (0, Instant::now());
+    }
+    count.0 += 1;
+}
 
 #[derive(Default)]
 pub struct Throttle(Mutex<HashMap<Key, (u32, Instant)>>);
@@ -34,7 +48,11 @@ impl Throttle {
     fn keys(name: &str, from: IpAddr) -> [(Key, u32); 2] {
         // Like the engine compares names; cut off, as anybody can send any text.
         let name: String = name.trim().to_lowercase().chars().take(100).collect();
-        [((name.clone(), Some(from)), PER_ADDRESS), ((name, None), PER_NAME)]
+        [((Some(name.clone()), Some(from)), PER_ADDRESS), ((Some(name), None), PER_NAME)]
+    }
+
+    fn any_name(from: IpAddr) -> Key {
+        (None, Some(from))
     }
 
     /// Count an attempt. `Err`: too many, with the time to wait.
@@ -48,21 +66,25 @@ impl Throttle {
             }
         }
         let keys = Self::keys(name, from);
-        for (key, most) in &keys {
+        let any = Self::any_name(from);
+        let limits = keys.iter().map(|(k, most)| (k, *most)).chain([(&any, WRONG_PER_ADDRESS)]);
+        for (key, most) in limits {
             if let Some((n, since)) = seen.get(key) {
-                if *n >= *most && since.elapsed() < WINDOW {
+                if *n >= most && since.elapsed() < WINDOW {
                     return Err(WINDOW.saturating_sub(since.elapsed()));
                 }
             }
         }
         for (key, _) in keys {
-            let count = seen.entry(key).or_insert((0, Instant::now()));
-            if count.1.elapsed() >= WINDOW {
-                *count = (0, Instant::now());
-            }
-            count.0 += 1;
+            bump(&mut seen, key);
         }
         Ok(())
+    }
+
+    /// The password was wrong: counts against the address, whatever the name.
+    pub fn failed(&self, from: IpAddr) {
+        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        bump(&mut seen, Self::any_name(from));
     }
 
     /// The password was right: forget the attempts.
@@ -121,6 +143,19 @@ mod tests {
             assert!(t.attempt("admin", ip((i / 5) as u8)).is_ok());
         }
         assert!(t.attempt("admin", ip(250)).is_err());
+    }
+
+    #[test]
+    fn many_names_from_one_address_are_stopped() {
+        let t = Throttle::default();
+        for i in 0..WRONG_PER_ADDRESS {
+            assert!(t.attempt(&format!("name{i}"), ip(1)).is_ok());
+            t.failed(ip(1));
+        }
+        assert!(t.attempt("someone else", ip(1)).is_err(), "one address, name after name");
+        assert!(t.attempt("someone else", ip(2)).is_ok(), "other addresses are not affected");
+        t.succeeded("someone else", ip(1));
+        assert!(t.attempt("admin", ip(1)).is_err(), "a sign-in does not clear the count of wrong passwords");
     }
 
     #[test]

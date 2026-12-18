@@ -176,14 +176,22 @@ pub fn RecruitingReports() -> impl IntoView {
         let text = if months == 0 {
             "Rejected candidates are kept forever. Set a retention period in Company settings to clean them up.".to_string()
         } else if n == 0 {
-            format!("No rejected candidates are older than {months} months. Nothing to clean up.")
+            format!("No rejected candidates are older than {}. Nothing to clean up.", fmt::count(months as usize, "month", "months"))
         } else {
-            format!("{n} rejected candidates are older than {months} months. Anonymizing removes their personal data but keeps the statistics.")
+            format!(
+                "{} older than {}. Anonymizing removes their personal data but keeps the statistics.",
+                fmt::count(n, "rejected candidate is", "rejected candidates are"),
+                fmt::count(months as usize, "month", "months")
+            )
         };
         let ask = move |_| {
             st.modal.set(Some(Modal::Confirm {
                 title: "Anonymize old candidates?".into(),
-                message: format!("Personal data of {n} rejected candidates older than {months} months is removed for good."),
+                message: format!(
+                    "Personal data of {} older than {} is removed for good.",
+                    fmt::count(n, "rejected candidate", "rejected candidates"),
+                    fmt::count(months as usize, "month", "months")
+                ),
                 confirm: "Anonymize".into(),
                 cmd: Command::PurgeCandidates { months: 0 },
                 base: api::rev(),

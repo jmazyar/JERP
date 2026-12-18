@@ -462,6 +462,8 @@ impl Database {
         c.expected_salary = 0.0;
         c.anonymized = true;
         self.close_open_offers(id);
+        // Terms may name personal arrangements; the amounts stay for the reports.
+        self.offers.update_where(|o| o.candidate_id == Some(id), |o| o.terms.clear());
         self.interviews.update_where(|i| i.candidate_id == Some(id), |i| i.feedback.clear());
         self.comments.retain(|m| !(m.record_kind == EntityKind::Candidate && m.record_id == id));
         Ok(Outcome::new(format!("Candidate #{id} anonymized"), Some(EntityKind::Candidate), Some(id)))

@@ -1,10 +1,9 @@
-//! People: time off, expense claims and payroll.
+//! People: time off and expense claims. Payroll is in `payroll`.
 
 use crate::auth::first_approval;
 use crate::db::{Ctx, Database, Outcome};
 use crate::model::*;
-use crate::util::*;
-use crate::money::{self, SumExact};
+use crate::money;
 
 impl Database {
     // ───────────────────────── people ─────────────────────────
@@ -57,25 +56,5 @@ impl Database {
         }
         let verb = if approve { "approved and booked" } else { "rejected" };
         Ok(Outcome::new(format!("{} {verb}", claim.number), Some(EntityKind::ExpenseClaim), Some(id)))
-    }
-
-    pub(crate) fn pay_payroll(&mut self, period: &str) -> Result<Outcome, String> {
-        let month = AccountingPeriod::parse(period).ok_or("Period must look like 2026-12")?;
-        let period = &month.to_string();
-        let reference = format!("PAYROLL-{period}-PAID");
-        if self.payroll_is_paid(month) {
-            return Err(format!("Salaries for {period} have already been paid"));
-        }
-        let net = round2(
-            self.payslips.iter().filter(|p| AccountingPeriod::parse(&p.period) == Some(month)).map(|p| p.net).sum_exact(),
-        );
-        if net <= 0.0 {
-            return Err(format!("Run payroll for {period} first"));
-        }
-        // Paid at the end of the month, or on the first open day if that month is closed by now.
-        let first_open = self.closed_until().map(|d| add_days(&fmt_iso(d), 1)).unwrap_or_default();
-        let date = period_end(period).max(first_open);
-        self.pay_out(&date, net, self.acct("2300")?, &format!("Salary payment {period}"), "Payroll", &reference)?;
-        Ok(Outcome::new(format!("Net salaries of {net:.2} paid for {period}"), Some(EntityKind::Payslip), None))
     }
 }

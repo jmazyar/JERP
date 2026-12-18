@@ -495,12 +495,13 @@ pub async fn session(db: &Database) -> Option<User> {
 }
 
 /// The complete data as backup JSON. Desktop: from the backend (the screen
-/// only holds what the role may see, without passwords). Browser: local data.
-pub async fn export_backup(db: &Database) -> Result<String, String> {
+/// only holds what the role may see, without passwords). Browser: `here`
+/// writes the local data (only called there, so the data is not copied for nothing).
+pub async fn export_backup(here: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
     if remote() {
         return call("export_backup", &[]).await;
     }
-    serde_json::to_string_pretty(db).map_err(|e| e.to_string())
+    here()
 }
 
 /// A message from start-up, e.g. that a damaged file was set aside.

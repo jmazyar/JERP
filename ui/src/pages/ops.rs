@@ -387,7 +387,7 @@ pub fn pending(d: &Database, user: &User) -> Vec<Pending> {
         v.push(Pending {
             kind: EntityKind::Project,
             id: p.id,
-            what: format!("{} hours · {}", fmt::num(hours(&waiting)), p.name),
+            what: format!("{} · {}", fmt::hours(hours(&waiting)), p.name),
             who: people.join(", "),
             detail: String::new(),
             amount: None,

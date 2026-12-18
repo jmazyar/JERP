@@ -25,6 +25,15 @@ pub fn dec(x: f64) -> Decimal {
     if !x.is_finite() {
         return Decimal::ZERO;
     }
+    // Fast path for whole cents (nearly every amount and quantity): when
+    // `x` is the number closest to `c / 100`, that is also its shortest
+    // decimal form (below 10^13 two cent values are never that close), so
+    // the result is the same as reading the text, without formatting it.
+    // `normalize` drops trailing zeros, as the text has none.
+    let c = (x * 100.0).round();
+    if c != 0.0 && c.abs() < 1e15 && c / 100.0 == x {
+        return Decimal::new(c as i64, 2).normalize();
+    }
     // `Display` for f64 prints the shortest form that reads back as the same
     // number, never in exponent notation: 0.1 → "0.1", 1e21 → "1000…".
     Decimal::from_str(&x.to_string()).ok().or_else(|| Decimal::from_f64(x)).unwrap_or(Decimal::ZERO)
@@ -67,6 +76,23 @@ pub fn add(a: f64, b: f64) -> f64 {
 /// Exact sum of amounts.
 pub fn sum<I: IntoIterator<Item = f64>>(xs: I) -> f64 {
     num(xs.into_iter().map(dec).fold(Decimal::ZERO, |acc, x| acc.checked_add(x).unwrap_or(acc)))
+}
+
+/// A running exact total, for sums kept per key (per account, per partner)
+/// without going back to a float after every step.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Total(Decimal);
+
+impl Total {
+    /// Add an amount.
+    pub fn push(&mut self, x: f64) {
+        self.0 = self.0.checked_add(dec(x)).unwrap_or(self.0);
+    }
+
+    /// The total as a number.
+    pub fn value(self) -> f64 {
+        num(self.0)
+    }
 }
 
 /// `iter.sum_exact()`: exact sum of an iterator of amounts.
@@ -118,6 +144,22 @@ mod tests {
         assert_eq!(vec![0.1, 0.2].into_iter().sum_exact(), 0.3);
         assert!(same(0.1 + 0.2, 0.3));
         assert_eq!(cents(19.99), 1999);
+    }
+
+    #[test]
+    fn whole_cents_read_exactly_like_their_text() {
+        let whole = [-1_000_000_007_i64, -12_345, -100, -1, 1, 5, 10, 30, 150, 1_999, 100_000, 123_456_789, 99_999_999_999_999];
+        let numbers = whole.iter().map(|c| *c as f64 / 100.0).chain([1.0, 2.0, 1e6, -3.0, 0.5, 0.25, 19.99, 0.07, 1e12]);
+        for x in numbers {
+            let text = Decimal::from_str(&x.to_string()).unwrap();
+            assert_eq!(dec(x), text, "{x}");
+            assert_eq!(dec(x).to_string(), text.to_string(), "{x}");
+        }
+        let mut t = Total::default();
+        for x in [0.1, 0.2, -0.05, 1.005] {
+            t.push(x);
+        }
+        assert_eq!(t.value(), 1.255);
     }
 
     #[test]

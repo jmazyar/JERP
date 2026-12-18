@@ -97,11 +97,11 @@ pub fn Dashboard() -> impl IntoView {
                         cards.push(view! { <Kpi label="Payables" value=fmt::compact(k.payables, &c) icon="file" tone="rose"/> }.into_any());
                     }
                     if st.can(Module::Inventory) {
-                        cards.push(view! { <Kpi label="Inventory value" value=fmt::compact(k.inventory_value, &c) icon="box" tone="teal" sub=format!("{} items low on stock", k.low_stock)/> }.into_any());
+                        cards.push(view! { <Kpi label="Inventory value" value=fmt::compact(k.inventory_value, &c) icon="box" tone="teal" sub=format!("{} low on stock", fmt::count(k.low_stock, "item", "items"))/> }.into_any());
                     }
                     let cs = crm.get();
                     if st.can(Module::Sales) {
-                        cards.push(view! { <Kpi label="Weighted pipeline" value=fmt::compact(k.pipeline_value, &c) icon="trending-up" tone="violet" sub=format!("{} open deals · {} open orders", cs.open_opportunities, k.open_sales_orders)/> }.into_any());
+                        cards.push(view! { <Kpi label="Weighted pipeline" value=fmt::compact(k.pipeline_value, &c) icon="trending-up" tone="violet" sub=format!("{} · {}", fmt::count(cs.open_opportunities, "open deal", "open deals"), fmt::count(k.open_sales_orders, "open order", "open orders"))/> }.into_any());
                         cards.push(view! { <Kpi label="Won this year" value=fmt::compact(cs.won_ytd, &c) icon="target" tone="teal" sub=format!("win rate {}%", fmt::num(cs.win_rate))/> }.into_any());
                     }
                     if st.can(Module::Service) {
@@ -109,11 +109,11 @@ pub fn Dashboard() -> impl IntoView {
                     }
                     cards.push(view! { <Kpi label="Activities due today" value=cs.activities_today.to_string() icon="activity" tone="blue" sub=format!("{} overdue", cs.activities_overdue)/> }.into_any());
                     if people() {
-                        cards.push(view! { <Kpi label="Headcount" value=k.headcount.to_string() icon="users" tone="blue" sub=format!("{} open positions", k.open_positions)/> }.into_any());
-                        cards.push(view! { <Kpi label="Active candidates" value=k.active_candidates.to_string() icon="user-plus" tone="amber" sub=format!("{} approvals pending", k.pending_approvals)/> }.into_any());
+                        cards.push(view! { <Kpi label="Headcount" value=k.headcount.to_string() icon="users" tone="blue" sub=fmt::count(k.open_positions as usize, "open position", "open positions")/> }.into_any());
+                        cards.push(view! { <Kpi label="Active candidates" value=k.active_candidates.to_string() icon="user-plus" tone="amber" sub=format!("{} pending", fmt::count(k.pending_approvals, "approval", "approvals"))/> }.into_any());
                     }
                     if st.can(Module::Projects) {
-                        cards.push(view! { <Kpi label="Active projects" value=k.active_projects.to_string() icon="folder" tone="rose" sub=format!("{} open tasks", k.open_tasks)/> }.into_any());
+                        cards.push(view! { <Kpi label="Active projects" value=k.active_projects.to_string() icon="folder" tone="rose" sub=fmt::count(k.open_tasks, "open task", "open tasks")/> }.into_any());
                     }
                     cards
                 }}
@@ -233,7 +233,7 @@ fn AttentionCard() -> impl IntoView {
                 d.bank_transactions.iter().filter(|b| b.status == jerp_core::BankStatus::Unmatched).collect();
             if let Some(first) = unmatched.first() {
                 let total: f64 = unmatched.iter().map(|b| b.amount).sum_exact();
-                v.push(("landmark".into(), format!("{} bank line(s) to reconcile", unmatched.len()), fmt::money(total, c), EntityKind::BankTransaction, first.id));
+                v.push(("landmark".into(), format!("{} to reconcile", fmt::count(unmatched.len(), "bank line", "bank lines")), fmt::money(total, c), EntityKind::BankTransaction, first.id));
             }
             let soon = jerp_core::util::add_days(&today, 30);
             for k in d

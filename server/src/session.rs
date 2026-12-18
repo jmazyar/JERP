@@ -21,7 +21,7 @@ pub fn session_token(h: &HeaderMap) -> Option<String> {
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .find_map(|c| c.trim().strip_prefix("jerp_session=").map(str::to_string))
+        .find_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('=').map(str::to_string))
         .filter(|t| !t.is_empty())
 }
 

@@ -202,6 +202,8 @@ impl Store {
                      hash    TEXT NOT NULL,
                      at      TIMESTAMPTZ NOT NULL DEFAULT now()
                  );
+                 -- Forgetting old request ids (hourly, while changes wait) needs no full scan.
+                 CREATE INDEX IF NOT EXISTS requests_at ON requests (at);
                  DELETE FROM requests WHERE at < now() - interval '{REQUEST_DAYS} days';"
             ))
             .await

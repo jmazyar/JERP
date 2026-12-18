@@ -123,6 +123,21 @@ def metrics():
     return {k: float(v) for k, v in (l.rsplit(" ", 1) for l in text.splitlines() if l and not l.startswith("#"))}
 
 
+def hold_records(psql, seconds):
+    """Lock the records table for `seconds` in another session (saves wait),
+    returning once the lock is held: starting psql can take a while."""
+    holder = subprocess.Popen(psql, shell=True, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+    holder.stdin.write(f"BEGIN; LOCK TABLE records IN EXCLUSIVE MODE; SELECT pg_sleep({seconds}); COMMIT;\n")
+    holder.stdin.close()
+    held = "COPY (SELECT count(*) FROM pg_locks WHERE relation = 'records'::regclass AND mode = 'ExclusiveLock' AND granted) TO STDOUT;\n"
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if subprocess.run(psql, shell=True, input=held, text=True, capture_output=True).stdout.strip() not in ("", "0"):
+            return holder
+        time.sleep(0.1)
+    sys.exit("The records table could not be locked for the test")
+
+
 def wait_until_up(seconds=90):
     for _ in range(seconds):
         if ready():
@@ -445,10 +460,7 @@ def main():
         db = admin.load()
         target = db["customers"][1]
         # Hold the records table so the save waits in the middle of writing.
-        holder = subprocess.Popen(psql, shell=True, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
-        holder.stdin.write("BEGIN; LOCK TABLE records IN EXCLUSIVE MODE; SELECT pg_sleep(4); COMMIT;\n")
-        holder.stdin.close()
-        time.sleep(1.5)
+        holder = hold_records(psql, 4)
         # Send the save, then close the connection while it waits.
         host, port = BASE.split("//", 1)[1].split("/", 1)[0].split(":")
         args = {"req": json.dumps({"user": "", "now": "", "cmd": {"type": "Save", "kind": "Customer", "record": dict(target, notes="Saved after the browser left")}}),
@@ -468,10 +480,8 @@ def main():
 
         print("The database stops answering for longer than the server waits")
         target = admin.load()["customers"][2]
-        holder = subprocess.Popen(psql, shell=True, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
-        holder.stdin.write("BEGIN; LOCK TABLE records IN EXCLUSIVE MODE; SELECT pg_sleep(23); COMMIT;\n")
-        holder.stdin.close()
-        time.sleep(1.5)
+        # Longer than the server waits for an answer (20 s).
+        holder = hold_records(psql, 23)
         status, _ = admin.run({"type": "Save", "kind": "Customer", "record": dict(target, notes="During the stall")})
         check(status == 503, f"the save is given up ({status})")
         holder.wait(timeout=60)

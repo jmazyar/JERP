@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use jerp_core::money::{add, SumExact};
-use jerp_core::{totals, Bill, Database, DocLine, EntityKind, Field, FieldKind, Id, Invoice};
+use jerp_core::money::{add, round2, SumExact};
+use jerp_core::{totals, Database, DocLine, EntityKind, Field, FieldKind, Id};
 use leptos::prelude::*;
 use serde_json::Value;
 
@@ -67,6 +67,9 @@ pub struct Row {
     pub id: Id,
     pub value: Value,
     pub cells: Vec<Cell>,
+    /// The cell texts in lower case, one per line: what the list search
+    /// looks in (made once per data change, not on every key press).
+    pub search: String,
 }
 
 pub fn vstr(v: &Value, key: &str) -> String {
@@ -114,6 +117,13 @@ impl Sums {
             E::Vendor => total(d.bills.iter().map(|b| (b.vendor_id, b.open_amount()))),
             E::Account => d.trial_balance(None, None).iter().map(|r| (r.account_id, r.balance())).collect(),
             E::Product => d.stock_levels().iter().map(|r| (r.product_id, r.total)).collect(),
+            // What each quota's owner won in its period (once per year, not once per row).
+            E::Quota => {
+                let mut years: Vec<&str> = d.quotas.iter().map(|q| q.year.as_str()).collect();
+                years.sort_unstable();
+                years.dedup();
+                years.into_iter().flat_map(|y| d.quota_rows(y)).map(|r| (r.quota_id, r.won)).collect()
+            }
             _ => HashMap::new(),
         })
     }
@@ -157,7 +167,7 @@ pub fn cell(d: &Database, sums: &Sums, kind: EntityKind, f: &Field, v: &Value) -
             Cell { text: fmt::humanize(&raw), sort: SortKey::Text(raw.clone()), raw, numeric: false }
         }
         FieldKind::Computed => computed(d, sums, kind, f.key, v, id),
-        FieldKind::Lines(_) => Cell::text(format!("{} lines", v.get(f.key).and_then(|a| a.as_array()).map(|a| a.len()).unwrap_or(0))),
+        FieldKind::Lines(_) => Cell::text(fmt::count(v.get(f.key).and_then(|a| a.as_array()).map_or(0, |a| a.len()), "line", "lines")),
         _ => Cell::text(vstr(v, f.key)),
     }
 }
@@ -172,8 +182,12 @@ fn computed(d: &Database, sums: &Sums, kind: EntityKind, key: &str, v: &Value, i
             money(x)
         }
         (_, "total") => money(doc_total(v)),
-        (E::Invoice, "open") => money(serde_json::from_value::<Invoice>(v.clone()).map(|i| i.open_amount()).unwrap_or(0.0)),
-        (E::Bill, "open") => money(serde_json::from_value::<Bill>(v.clone()).map(|b| b.open_amount()).unwrap_or(0.0)),
+        // Same rule as `Invoice::open_amount` / `Bill::open_amount`, read from
+        // the fields: a list of 100,000 invoices need not copy each record.
+        (E::Invoice | E::Bill, "open") => {
+            let open = matches!(v.get("status").and_then(Value::as_str), Some("Posted" | "Partial"));
+            money(if open { round2(doc_total(v) - vnum(v, "paid")) } else { 0.0 })
+        }
         (E::Customer | E::Vendor | E::Account, "balance") => money(sums.of(id)),
         (E::Product, "on_hand") => {
             if vstr(v, "kind") == "Service" {
@@ -242,14 +256,12 @@ fn computed(d: &Database, sums: &Sums, kind: EntityKind, key: &str, v: &Value, i
             Cell::num(n.to_string(), n as f64)
         }
         (E::Contract, "mrr") => money(serde_json::from_value::<jerp_core::Contract>(v.clone()).map(|c| c.mrr()).unwrap_or(0.0)),
-        (E::Quota, "won") | (E::Quota, "attainment") => {
-            let year = vstr(v, "year");
-            let row = d.quota_rows(&year).into_iter().find(|r| r.quota_id == id).unwrap_or_default();
-            if key == "won" {
-                money(row.won)
-            } else {
-                Cell::num(format!("{:.0}%", row.pct), row.pct)
-            }
+        (E::Quota, "won") => money(sums.of(id)),
+        (E::Quota, "attainment") => {
+            // As `Database::quota_rows` works it out.
+            let target = vnum(v, "amount");
+            let pct = if target > 0.0 { round2(sums.of(id) / target * 100.0) } else { 0.0 };
+            Cell::num(format!("{pct:.0}%"), pct)
         }
         (E::Candidate, "interview_score") => {
             let sc = d.scorecard(id);

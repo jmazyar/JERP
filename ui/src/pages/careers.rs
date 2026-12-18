@@ -68,8 +68,9 @@ pub fn Careers(#[prop(optional)] public: bool) -> impl IntoView {
                         <div>
                             <h3>{j.title.clone()}</h3>
                             <p class="muted">
-                                <Icon name="sitemap"/>{j.department.clone()}
-                                <Icon name="map-pin"/>{j.location.clone()}
+                                // A job without a department or place shows no empty icon for it.
+                                {(!j.department.is_empty()).then(|| view! { <Icon name="sitemap"/>{j.department.clone()} })}
+                                {(!j.location.is_empty()).then(|| view! { <Icon name="map-pin"/>{j.location.clone()} })}
                                 <Icon name="clock"/>{j.kind.clone()}
                             </p>
                         </div>
@@ -210,7 +211,10 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
         .collect_view();
     let has_questions = !job.questions.is_empty();
     let privacy = if months > 0 {
-        format!("I agree that {company} stores my data to process this application. It is deleted {months} months after the position is closed if I am not hired.")
+        format!(
+            "I agree that {company} stores my data to process this application. It is deleted {} after the position is closed if I am not hired.",
+            fmt::count(months as usize, "month", "months")
+        )
     } else {
         format!("I agree that {company} stores my data to process this application.")
     };
@@ -220,7 +224,7 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
             <div class="grid-2-1">
                 <div class="card">
                     <h2>{job.title.clone()}</h2>
-                    <p class="muted">{format!("{} · {} · {}", job.department, job.location, job.kind)}</p>
+                    <p class="muted">{[&job.department, &job.location, &job.kind].into_iter().filter(|s| !s.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" · ")}</p>
                     {(!job.salary.is_empty()).then(|| view! { <p class="salary">{job.salary.clone()}</p> })}
                     <h4>"About the role"</h4>
                     {paragraphs(job.description.clone())}
