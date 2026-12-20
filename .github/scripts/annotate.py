@@ -12,7 +12,8 @@ import sys
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 ERROR = re.compile(r"^error(\[\w+\])?: (.+)$")
 WHERE = re.compile(r"^\s*--> (.+?):(\d+):(\d+)$")
-PANIC = re.compile(r"^thread '([^']*)' panicked at (.+?):(\d+):(\d+):$")
+PANIC = re.compile(r"^thread '([^']*)'(?: \(\d+\))? panicked at (.+?):(\d+):(\d+):$")
+FAILED = re.compile(r"^test (\S+) \.\.\. FAILED$")
 LIMIT = 10  # GitHub shows ten error annotations a step
 
 
@@ -22,7 +23,7 @@ def escape(text, prop=False):
 
 
 def main():
-    found, seen = [], set()
+    found, seen, failed = [], set(), []
     error = None
     panic = None
     for raw in sys.stdin:
@@ -46,6 +47,10 @@ def main():
                           "title": "Rust error", "message": error})
             error = None
             continue
+        m = FAILED.match(line)
+        if m:
+            failed.append(m.group(1))
+            continue
         m = PANIC.match(line)
         if m:
             panic = {"file": m.group(2), "line": m.group(3), "col": m.group(4),
@@ -53,15 +58,20 @@ def main():
     if panic is not None:
         found.append(panic)
     sys.stdout.flush()
+    # A failed test whose panic was not recognised is still named.
+    named = {f["title"] for f in found}
+    for test in failed:
+        if not any(t.endswith(test) or t.endswith(test.rsplit("::", 1)[-1]) for t in named):
+            found.append({"file": "", "line": "", "col": "", "title": "Test failed: " + test, "message": ""})
     for f in found:
-        key = (f["file"], f["line"], f["message"])
+        key = (f["file"], f["line"], f["title"], f["message"])
         if key in seen:
             continue
         seen.add(key)
         if len(seen) > LIMIT:
             break
-        print(f"::error file={escape(f['file'], True)},line={f['line']},col={f['col']},"
-              f"title={escape(f['title'], True)}::{escape(f['message'] or f['title'])}")
+        where = f"file={escape(f['file'], True)},line={f['line']},col={f['col']}," if f["file"] else ""
+        print(f"::error {where}title={escape(f['title'], True)}::{escape(f['message'] or f['title'])}")
 
 
 if __name__ == "__main__":
