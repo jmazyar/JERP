@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use jerp_core::{Command, Database, EntityKind, Id, Module, Outcome, PaymentDirection, Role, User};
+use jerp_core::{Command, Database, EntityKind, Id, ImportKind, Module, Outcome, PaymentDirection, Role, User};
 use leptos::prelude::*;
 use serde_json::Value;
 
@@ -354,6 +354,10 @@ pub enum Modal {
         interview_id: Id,
         base: u64,
         refresh: Option<RwSignal<Option<Value>>>,
+    },
+    /// Bring data over from a previous system, starting with `kind`.
+    Import {
+        kind: ImportKind,
     },
     /// Ask before an action that is not a data command (e.g. a server
     /// administration request); `action` runs on confirm.

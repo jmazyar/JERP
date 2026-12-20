@@ -99,6 +99,12 @@ must pass validation, and the integrity check must find nothing critical.
 | `only_finance_and_the_project_manager_bill_…`, `what_a_project_costs_…` | Who may create project invoices, and change a project's customer, rate, budget and manager. |
 | `large_amounts_need_…`, `whoever_…` | Amounts above the company's limits need the chosen role or two people. Payroll is run and paid, and a credit note issued and refunded, by two people. |
 | `a_permission_taken_away_counts_…` | A changed role counts from the next command. |
+| `an_import_dry_run_changes_nothing_…` | Checking an import file changes nothing; bad rows are named by their row number (header = row 1), and an import with a bad row imports nothing. |
+| `importing_again_updates_instead_of_duplicating` | Customers and accounts imported a second time are updated or left alone, never copied. |
+| `products_come_in_with_their_opening_stock_once` | Opening stock is booked once to inventory against 3900 Opening balance at the given cost; the same file again books nothing. |
+| `opening_balances_post_one_balanced_entry_…` | Opening balances become one balanced journal entry with the difference on 3900; not twice, not with mixed dates, not into a closed period, and again after the entry is cancelled. |
+| `open_items_become_posted_invoices_and_bills_…` | Open invoices and bills are posted with their open amount and work with reminders and payments; a number in use is refused, a known one left alone. |
+| `imports_need_the_same_rights_as_entering_the_records` | Each import needs the rights for creating those records; pay fields and credit limits are read only from users who may see them. |
 | `roles_only_reach_their_modules` | Each demo user tries a command outside their role. Every one is refused, and no data changes. |
 | `what_each_role_sees_is_limited` | No role sees password hashes. Only admins see the audit log. Visitors who aren't signed in see no company data. |
 | `undo_restores_exactly` | Undo brings back the exact data from before. |
@@ -123,7 +129,8 @@ command. It never crashes or hangs, and it never leaves half a change.
 - Every command that names a record is refused when the id doesn't exist.
 - Batch commands with extreme parameters finish within 20 seconds. These are
   billing up to the year 9999, maintenance planned `u32::MAX` days ahead and a
-  bank file of 10,000 lines.
+  bank file of 10,000 lines, and checking an import of 5,000 rows (5,001 are
+  refused).
 - Every role's view of the data serializes and parses back.
 
 ### 3. Properties: `core/tests/properties.rs`

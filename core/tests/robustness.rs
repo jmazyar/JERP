@@ -162,7 +162,7 @@ const COMMAND_TYPES: &[&str] = &[
     "DecideTime", "ApproveProjectTime",
     "RejectCandidate", "SubmitOffer", "DecideOffer", "ReviseOffer", "SendOffer", "RespondOffer", "EmailCandidate", "AnonymizeCandidate",
     "PurgeCandidates", "StartWorkOrder", "CompleteWorkOrder", "DecideLeave", "DecideExpense", "RunPayroll", "PayPayroll",
-    "HireCandidate", "Apply", "Attach", "SetPassword", "UpdateSettings", "ClearAll", "RecordFeedback",
+    "HireCandidate", "Apply", "Attach", "SetPassword", "UpdateSettings", "ClearAll", "RecordFeedback", "ImportRecords",
 ];
 
 /// Every command that names a record, given ids that do not exist.
@@ -198,6 +198,8 @@ fn extreme_parameters_finish() {
         Command::CloseBooks { until: "9999-12-31".into() },
         Command::ImportBank { csv: "date,amount\n".repeat(10_000) },
         Command::ImportBank { csv: "\u{0}\u{1}\u{2},,,\n;;;".into() },
+        import_customers(MAX_IMPORT_ROWS, true),
+        import_customers(MAX_IMPORT_ROWS + 1, false),
     ];
     for cmd in cases {
         let label = format!("{:.80}", format!("{cmd:?}"));
@@ -206,6 +208,12 @@ fn extreme_parameters_finish() {
         let _ = execute_safely(&mut db, "admin", cmd);
         assert!(started.elapsed().as_secs() < 20, "{label} took {:?}", started.elapsed());
     }
+}
+
+/// A file of `n` new customers.
+fn import_customers(n: usize, dry_run: bool) -> Command {
+    let rows = (0..n).map(|i| vec![format!("Customer {i}"), format!("c{i}@example.com")]).collect();
+    Command::ImportRecords { kind: ImportKind::Customers, columns: vec!["Name".into(), "E-mail".into()], rows, decimal_comma: false, date: String::new(), dry_run }
 }
 
 /// The data a client gets back always parses again into the same data: the

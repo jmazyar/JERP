@@ -84,6 +84,8 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::ResetDemo
         | C::ClearAll
         | C::Import { .. } => true,
+        // Opening stock and balances, open invoices and bills; a dry run changes nothing.
+        C::ImportRecords { dry_run, .. } => !*dry_run,
         C::ConvertLead { .. }
         | C::QuoteOpportunity { .. }
         | C::RemindInvoice { .. }

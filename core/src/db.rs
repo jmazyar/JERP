@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::files::NewFile;
 use crate::hiring::Application;
+use crate::import::{ImportKind, ImportReport, ImportRequest};
 use crate::model::*;
 use crate::records::{with_type, Hooks, Record};
 use crate::store::kinds;
@@ -131,11 +132,14 @@ pub struct Outcome {
     pub message: String,
     pub entity: Option<EntityKind>,
     pub id: Option<Id>,
+    /// [`Command::ImportRecords`]: what it did (or, in a dry run, would do) row by row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<ImportReport>,
 }
 
 impl Outcome {
     pub fn new(message: impl Into<String>, entity: Option<EntityKind>, id: Option<Id>) -> Self {
-        Outcome { message: message.into(), entity, id }
+        Outcome { message: message.into(), entity, id, import: None }
     }
 }
 
@@ -283,6 +287,22 @@ pub enum Command {
     },
     /// Attach a document to a record (its contents travel next to the command).
     Attach { kind: EntityKind, id: Id, file: NewFile },
+    /// Records or opening balances from a previous system: a table read with
+    /// [`crate::import::read_csv`]. A dry run checks every row and changes
+    /// nothing; otherwise all rows are imported, or none when one is wrong.
+    ImportRecords {
+        kind: ImportKind,
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+        #[serde(default)]
+        decimal_comma: bool,
+        /// Opening stock and opening balances: the date they are booked on
+        /// (empty: today).
+        #[serde(default)]
+        date: String,
+        #[serde(default)]
+        dry_run: bool,
+    },
     // admin
     SetPassword { user_id: Id, password: String },
     UpdateSettings { settings: Settings },
@@ -370,6 +390,7 @@ impl Command {
             | C::Apply { .. }
             // A document does not change its record: no conflict with a colleague's edit.
             | C::Attach { .. }
+            | C::ImportRecords { .. }
             | C::UpdateSettings { .. }
             | C::ResetDemo
             | C::ClearAll
@@ -443,6 +464,8 @@ impl Command {
             C::HireCandidate { .. } => "Hire candidate".into(),
             C::Apply { .. } => "Job application".into(),
             C::Attach { .. } => "Attach document".into(),
+            C::ImportRecords { kind, dry_run: true, .. } => format!("Check {} to import", kind.label().to_lowercase()),
+            C::ImportRecords { kind, .. } => format!("Import {}", kind.label().to_lowercase()),
             C::SetPassword { .. } => "Set password".into(),
             C::UpdateSettings { .. } => "Update settings".into(),
             C::ResetDemo => "Reset demo data".into(),
@@ -509,6 +532,7 @@ impl Command {
             | C::PurgeCandidates { .. } => Module::Recruiting,
             C::UpdateSettings { .. } | C::ResetDemo | C::ClearAll | C::Import { .. } => Module::Admin,
             C::Attach { kind, .. } => kind.module(),
+            C::ImportRecords { kind, .. } => kind.module(),
             // Interviewers without access to recruiting too: see authorize_own.
             C::SetPassword { .. } | C::Apply { .. } | C::RecordFeedback { .. } => return None,
         })
@@ -1026,9 +1050,19 @@ Probation period: 6 months. Vacation: 30 days per year."
         // Every other command changes the data in place: the tables keep a
         // journal of what it changed, to validate, store and take back just
         // that.
+        let dry_run = matches!(env.cmd, Command::ImportRecords { dry_run: true, .. });
         let journal = Journal::begin(self);
         let result = self.apply(&ctx, env.cmd);
         let journal = journal.finish(self);
+        // A dry run only reports what the command would do: nothing stays,
+        // and nothing is audited.
+        if dry_run {
+            let result = result.and_then(|out| self.validate_since(&journal).map(|_| out));
+            journal.restore(self);
+            let nothing = Journal::begin(self).finish(self);
+            let undo = Undo { before: Before(Was::Changed(Box::new(nothing))), audit_last, audit_dropped: Vec::new(), replaced_log: None };
+            return result.map(|out| (out, undo));
+        }
         // Every write passes central validation, or the command is taken back.
         match result.and_then(|out| self.validate_since(&journal).map(|_| out)) {
             Ok(mut out) => {
@@ -1094,6 +1128,9 @@ Probation period: 6 months. Vacation: 30 days per year."
             | Command::Delete { kind: EntityKind::Employee | EntityKind::Department | EntityKind::Review, .. }
                 if !user.role.manages_people() =>
             {
+                Err("Only managers and HR can change employee records".into())
+            }
+            Command::ImportRecords { kind: ImportKind::Employees, .. } if !user.role.manages_people() => {
                 Err("Only managers and HR can change employee records".into())
             }
             Command::Delete { kind: EntityKind::Comment, id }
@@ -1411,6 +1448,9 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::RecordFeedback { id, ratings, recommendation, feedback, score } => {
                 self.record_feedback(ctx, id, ratings, recommendation, feedback, score)
             }
+            C::ImportRecords { kind, columns, rows, decimal_comma, date, dry_run } => {
+                self.import_records(ctx, ImportRequest { kind, columns, rows, decimal_comma, date, dry_run })
+            }
             C::Attach { kind, id, file } => {
                 let aid = self.attach(ctx, kind, id, file)?;
                 Ok(Outcome::new(format!("Document #{aid} attached"), Some(EntityKind::Attachment), Some(aid)))
@@ -1598,7 +1638,8 @@ Probation period: 6 months. Vacation: 30 days per year."
                 let je = self.get::<JournalEntry>(id).cloned().ok_or("Entry not found")?;
                 match je.status {
                     DocStatus::Draft => {}
-                    DocStatus::Posted if je.source == "Manual" => {
+                    // Opening balances too, to import them again.
+                    DocStatus::Posted if je.source == "Manual" || je.source == crate::import::OPENING_SOURCE => {
                         self.reverse_je(Some(id), &ctx.today, &format!("Reversal of {}", je.number))?
                     }
                     DocStatus::Posted => {

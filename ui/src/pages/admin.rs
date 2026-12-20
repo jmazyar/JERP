@@ -1,6 +1,6 @@
 //! Company settings, data & backup, audit log, fixed assets helper.
 
-use jerp_core::{ApprovalLimit, Command, CreditRule, Database, EntityKind, Role, Settings};
+use jerp_core::{ApprovalLimit, Command, CreditRule, Database, EntityKind, ImportKind, Role, Settings};
 use leptos::prelude::*;
 
 use crate::api;
@@ -322,6 +322,22 @@ pub fn DataPage() -> impl IntoView {
         }));
     };
 
+    // What this user may import, one tile each (the dialog can switch).
+    let role = st.user.with_untracked(|u| u.as_ref().map(|u| u.role));
+    let import_tiles = ImportKind::ALL
+        .into_iter()
+        .filter(|k| role.is_some_and(|r| k.allowed(r)))
+        .map(|k| {
+            view! {
+                <button class="tile" on:click=move |_| st.modal.set(Some(Modal::Import { kind: k }))>
+                    <Icon name="upload"/>
+                    <strong>{k.label()}</strong>
+                    <span class="muted">{k.hint()}</span>
+                </button>
+            }
+        })
+        .collect_view();
+
     let stats = move || {
         st.db.with(|d| {
             [
@@ -351,6 +367,11 @@ pub fn DataPage() -> impl IntoView {
                 <div class="card-head"><h3>"Storage"</h3></div>
                 <p class="muted pad"><Icon name="lock"/>" " {move || location.get()}</p>
                 <div class="kpi-grid compact">{stats}</div>
+            </div>
+            <div class="card">
+                <div class="card-head"><h3>"Bring your data over"</h3></div>
+                <p class="muted pad">"Coming from your previous system? Fill in a template (or adjust its export) and import customers, vendors, products with their stock, employees, accounts, opening balances and open invoices and bills. Every file is checked row by row before anything changes."</p>
+                <div class="action-tiles">{import_tiles}</div>
             </div>
             <div class="card">
                 <div class="card-head"><h3>"Backup & restore"</h3></div>

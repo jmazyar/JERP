@@ -21,7 +21,7 @@ pub fn ModalHost() -> impl IntoView {
             // Printing a document leaves out the page behind it (see the print styles).
             let class = match &m {
                 Modal::PrintDoc { .. } | Modal::Payslip { .. } => "modal wide print-doc",
-                Modal::Email { .. } => "modal wide",
+                Modal::Email { .. } | Modal::Import { .. } => "modal wide",
                 _ => "modal",
             };
             let (name, body) = match m {
@@ -48,6 +48,7 @@ pub fn ModalHost() -> impl IntoView {
                     (format!("Disqualify {name}"), reject_view(candidate_id, name, base, refresh))
                 }
                 Modal::Feedback { interview_id, base, refresh } => ("Interview feedback".into(), feedback_view(interview_id, base, refresh)),
+                Modal::Import { kind } => ("Import data".into(), crate::data_import::import_view(kind)),
             };
             let dialog = NodeRef::<leptos::html::Div>::new();
             let trap = crate::focus::trap(dialog);

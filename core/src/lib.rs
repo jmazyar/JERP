@@ -25,6 +25,8 @@
 //!   and service cases
 //! * [`ops`]     – bank reconciliation, dunning, budgets, VAT, price lists,
 //!   returns, contracts, requisitions, MRP, maintenance, project billing
+//! * [`import`]  – bringing master data and opening balances over from a
+//!   previous system (CSV files)
 //! * [`files`]   – documents attached to records: checking uploaded files,
 //!   who may see them, and which stored contents a command released
 //! * [`schema`]  – field metadata used to render generic forms and tables
@@ -42,6 +44,7 @@ pub mod db;
 pub mod files;
 pub mod finance;
 pub mod hiring;
+pub mod import;
 pub mod integrity;
 pub mod model;
 pub mod money;
@@ -66,6 +69,7 @@ pub use crm::*;
 pub use db::*;
 pub use files::{FileLimits, NewFile};
 pub use hiring::*;
+pub use import::{read_csv, CellType, ColumnMatch, CsvTable, ImportColumn, ImportKind, ImportReport, RowAction, RowResult, MAX_IMPORT_ROWS, OPENING_ACCOUNT};
 pub use model::*;
 pub use ops::*;
 pub use payroll::{iban, payroll_templates, PayrollRun, SalaryTransfer};

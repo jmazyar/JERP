@@ -68,6 +68,7 @@ pub fn default_accounts() -> Vec<Account> {
         acc("2400", "Employee reimbursements", Liability, "Approved expense claims to pay"),
         acc("3000", "Share capital", Equity, "Owner investment"),
         acc("3100", "Retained earnings", Equity, "Profits of prior years"),
+        acc("3900", "Opening balance", Equity, "Balances taken over from your previous system; part of equity once everything is in"),
         acc("4000", "Sales revenue", Income, "Revenue from goods and services"),
         acc("4900", "Other income", Income, ""),
         acc("5000", "Cost of goods sold", Expense, "Inventory cost of delivered goods"),

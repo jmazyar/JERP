@@ -6,6 +6,7 @@ mod api;
 mod app;
 mod charts;
 mod components;
+mod data_import;
 mod entity;
 mod fmt;
 mod focus;

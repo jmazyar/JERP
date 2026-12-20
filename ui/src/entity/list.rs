@@ -1,6 +1,6 @@
 //! The list page: search, filters, sorting, paging and CSV export.
 
-use jerp_core::{meta, schema, EntityKind, Field, FieldKind, Id};
+use jerp_core::{meta, schema, EntityKind, Field, FieldKind, Id, ImportKind};
 use leptos::prelude::*;
 use serde_json::Value;
 
@@ -10,7 +10,7 @@ use crate::api;
 use crate::components::PageHeader;
 use crate::fmt;
 use crate::icons::Icon;
-use crate::state::use_app;
+use crate::state::{use_app, Modal};
 
 const PAGE: usize = 25;
 
@@ -140,6 +140,10 @@ pub fn EntityPage(
 
     let new_click = move |_| open.set(Some(st.blank(kind)));
 
+    // Bringing records over from a previous system (see data_import.rs).
+    let role = st.user.with_untracked(|u| u.as_ref().map(|u| u.role));
+    let importable = ImportKind::for_entity(kind).iter().copied().find(|k| st.can_edit(kind) && role.is_some_and(|r| k.allowed(r)));
+
     let cols_csv = cols.clone();
     let plural = m.plural;
     let export = move |_| {
@@ -238,6 +242,12 @@ pub fn EntityPage(
                     <Icon name="download"/>
                     <span class="hide-sm">"Export"</span>
                 </button>
+                {importable.map(|k| view! {
+                    <button class="btn ghost" aria-label="Import" title="Import from a CSV file, for example from your previous system" on:click=move |_| st.modal.set(Some(Modal::Import { kind: k }))>
+                        <Icon name="upload"/>
+                        <span class="hide-sm">"Import"</span>
+                    </button>
+                })}
                 {creatable.then(|| view! {
                     <button class="btn primary" on:click=new_click>
                         <Icon name="plus"/>

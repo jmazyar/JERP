@@ -3067,3 +3067,214 @@ fn interviewers_see_their_own_interviews_and_the_candidates_name() {
     screen.merge(server.delta(&keys, 0, &paul));
     assert_eq!(screen.get::<Interview>(mine).unwrap().time, "08:30");
 }
+
+// ── Bringing data over from a previous system ───────────────────────────────
+
+/// An import of a CSV file, as the app sends it.
+fn import(kind: ImportKind, csv: &str, dry_run: bool) -> Command {
+    let t = read_csv(csv).expect("a readable file");
+    Command::ImportRecords { kind, columns: t.columns, rows: t.rows, decimal_comma: t.decimal_comma, date: String::new(), dry_run }
+}
+
+fn report(out: &Outcome) -> &ImportReport {
+    out.import.as_ref().expect("an import report")
+}
+
+/// Debit minus credit of an account, over all entries that count.
+fn balance_of(db: &Database, code: &str) -> f64 {
+    let id = db.acct(code).unwrap();
+    let lines = db.journal_entries.iter().filter(|j| j.counts()).flat_map(|j| j.lines.iter());
+    money::sum(lines.filter(|l| l.account_id == Some(id)).map(|l| l.debit - l.credit))
+}
+
+#[test]
+fn an_import_dry_run_changes_nothing_and_names_the_bad_rows() {
+    let mut db = demo();
+    let csv = "Name;E-Mail;USt-IdNr.;Zahlungsziel;Kreditlimit;Lieblingsfarbe\n\
+               Nordlicht GmbH;info@nordlicht.example;DE123456789;14;5.000,00;blau\n\
+               Ohne Mail;keine-mail;;;;\n\
+               ;nobody@example.com;;;;\n";
+    let before = without_audit(&db);
+    let audited = db.audit_log.len();
+    let out = run(&mut db, "admin", import(ImportKind::Customers, csv, true));
+    assert_eq!(before, without_audit(&db), "a dry run changes nothing");
+    assert_eq!(db.audit_log.len(), audited, "and is not audited");
+    let r = report(&out);
+    assert_eq!((r.created, r.updated, r.errors), (1, 0, 2), "{r:?}");
+    let bad: Vec<usize> = r.rows.iter().filter(|x| x.action == RowAction::Error).map(|x| x.row).collect();
+    assert_eq!(bad, vec![3, 4], "rows are numbered as in the spreadsheet (the column names are row 1)");
+    assert!(r.rows[1].message.contains("keine-mail"), "{}", r.rows[1].message);
+    assert!(r.rows[2].message.contains("Name is required"), "{}", r.rows[2].message);
+    assert!(r.columns.iter().any(|c| c.column == "Lieblingsfarbe" && c.field.is_empty()), "unknown columns are reported");
+    assert!(r.columns.iter().any(|c| c.column == "USt-IdNr." && c.field == "Tax / VAT ID"), "{:?}", r.columns);
+    assert!(!r.ready());
+    // The real run takes all rows or none.
+    let err = refused(&mut db, "admin", import(ImportKind::Customers, csv, false));
+    assert!(err.contains("row 3") && err.contains("row 4"), "{err}");
+    assert!(!db.customers.iter().any(|c| c.name == "Nordlicht GmbH"));
+    // Without the bad rows it goes in, with the decimal comma read right.
+    let good = csv.lines().take(2).collect::<Vec<_>>().join("\n");
+    run(&mut db, "admin", import(ImportKind::Customers, &good, false));
+    let c = db.customers.iter().find(|c| c.name == "Nordlicht GmbH").unwrap();
+    assert_eq!((c.credit_limit, c.payment_terms_days, c.tax_id.as_str()), (5000.0, 14, "DE123456789"));
+    // Too many rows are refused with a clear message.
+    let rows = (0..=MAX_IMPORT_ROWS).map(|i| vec![format!("Customer {i}")]).collect();
+    let cmd = Command::ImportRecords { kind: ImportKind::Customers, columns: vec!["Name".into()], rows, decimal_comma: false, date: String::new(), dry_run: true };
+    let err = refused(&mut db, "admin", cmd);
+    assert!(err.contains("5000"), "{err}");
+}
+
+#[test]
+fn importing_again_updates_instead_of_duplicating() {
+    let mut db = demo();
+    let n = db.customers.len();
+    let existing = db.customers[0].name.clone();
+    let csv = format!("Name;City;PLZ;Payment terms (days)\n{existing};Hamburg;20095;45\nNew Customer Ltd;Leeds;LS1;30\n");
+    let out = run(&mut db, "admin", import(ImportKind::Customers, &csv, false));
+    assert_eq!(db.customers.len(), n + 1);
+    assert_eq!((report(&out).created, report(&out).updated), (1, 1));
+    assert!(out.message.starts_with("Imported 2 customers"), "{}", out.message);
+    let entry = db.audit_log.last().unwrap();
+    assert_eq!((entry.action.as_str(), entry.details.as_str()), ("Import customers", out.message.as_str()), "one audit entry");
+    let c = db.customers.iter().find(|c| c.name == existing).unwrap();
+    assert_eq!((c.city.as_str(), c.payment_terms_days), ("20095 Hamburg", 45));
+    // The same file again: nothing new, nothing changed.
+    let again = run(&mut db, "admin", import(ImportKind::Customers, &csv, true));
+    let r = report(&again);
+    assert_eq!((r.created, r.updated, r.unchanged), (0, 0, 2), "{r:?}");
+    assert_eq!(db.customers.len(), n + 1);
+
+    // Accounts by code: a new one needs a type, an existing one is renamed.
+    let csv = "Konto;Bezeichnung;Kontoart\n6250;Cleaning;Aufwand\n6100;Office rent;\n7000;No type;\n";
+    let out = run(&mut db, "emma", import(ImportKind::Accounts, csv, true));
+    let r = report(&out);
+    assert_eq!((r.created, r.updated, r.errors), (1, 1, 1), "{r:?}");
+    assert_eq!(r.rows[2].row, 4);
+    let csv = "Konto;Bezeichnung;Kontoart\n6250;Cleaning;Aufwand\n6100;Office rent;\n";
+    run(&mut db, "emma", import(ImportKind::Accounts, csv, false));
+    let cleaning = db.accounts.iter().find(|a| a.code == "6250").unwrap();
+    assert_eq!((cleaning.name.as_str(), cleaning.kind), ("Cleaning", AccountKind::Expense));
+    assert_eq!(db.accounts.iter().filter(|a| a.code == "6100").count(), 1);
+    assert_eq!(db.accounts.iter().find(|a| a.code == "6100").unwrap().name, "Office rent");
+    assert_sound(&db);
+}
+
+#[test]
+fn products_come_in_with_their_opening_stock_once() {
+    let mut db = demo();
+    let wh = db.warehouses[0].clone();
+    let opening_before = balance_of(&db, OPENING_ACCOUNT);
+    let csv = format!(
+        "Artikelnummer;Bezeichnung;Einkaufspreis;Bestand;Lager\nIMP-1;Imported lamp;12,50;40;{}\nIMP-2;Imported cable;0,80;;\n",
+        wh.name
+    );
+    let out = run(&mut db, "lea", import(ImportKind::Products, &csv, false));
+    assert_eq!(report(&out).created, 2);
+    let lamp = db.products.iter().find(|p| p.sku == "IMP-1").unwrap().clone();
+    assert_eq!((db.on_hand(lamp.id, Some(wh.id)), lamp.cost_price), (40.0, 12.5));
+    assert!(util::same_amount(balance_of(&db, OPENING_ACCOUNT) - opening_before, -500.0), "stock against the opening balance account");
+    // Again: the stock is there already and is not booked twice.
+    let again = run(&mut db, "lea", import(ImportKind::Products, &csv, true));
+    assert_eq!(report(&again).unchanged, 2, "{:?}", report(&again));
+    let changed = csv.replace(";40;", ";50;");
+    let err = refused(&mut db, "lea", import(ImportKind::Products, &changed, false));
+    assert!(err.contains("already has 40") && err.contains("stock adjustment"), "{err}");
+    assert_eq!(db.on_hand(lamp.id, None), 40.0);
+    assert_sound(&db);
+}
+
+#[test]
+fn opening_balances_post_one_balanced_entry_against_the_opening_account() {
+    let mut db = Database::fresh(TODAY);
+    let csv = "Konto;Soll;Haben;Datum\n1000;25.000,00;;30.11.2026\n3000;;20.000,00;30.11.2026\n6100;1.200,00;;\n";
+    let dry = run(&mut db, "admin", import(ImportKind::OpeningBalances, csv, true));
+    assert!(db.journal_entries.is_empty(), "a dry run posts nothing");
+    assert!(report(&dry).notes.iter().any(|n| n.contains("6200.00")), "{:?}", report(&dry).notes);
+    run(&mut db, "admin", import(ImportKind::OpeningBalances, csv, false));
+    let je = db.journal_entries.iter().find(|j| j.source == "Opening balance").unwrap().clone();
+    assert_eq!((je.date.as_str(), je.status), ("2026-11-30", DocStatus::Posted));
+    assert!(util::same_amount(je.total_debit(), je.total_credit()) && util::same_amount(je.total_debit(), 26_200.0));
+    assert_eq!(balance_of(&db, "1000"), 25_000.0);
+    assert_eq!(balance_of(&db, OPENING_ACCOUNT), -6_200.0, "the difference goes to the opening balance account");
+    // Receivables, payables and stock come in as documents.
+    let e = refused(&mut db, "admin", import(ImportKind::OpeningBalances, "Account;Debit\n1100;500\n", false));
+    assert!(e.contains("open customer invoices"), "{e}");
+    let e = refused(&mut db, "admin", import(ImportKind::OpeningBalances, "Account;Credit\n2000;500\n", false));
+    assert!(e.contains("open vendor bills"), "{e}");
+    // Once per account; cancelling the entry allows importing it again.
+    let e = refused(&mut db, "admin", import(ImportKind::OpeningBalances, "Account;Debit\n1000;1\n", false));
+    assert!(e.contains("already has an opening balance"), "{e}");
+    run(&mut db, "admin", Command::Cancel { kind: EntityKind::JournalEntry, id: je.id });
+    assert_eq!(balance_of(&db, OPENING_ACCOUNT), 0.0);
+    run(&mut db, "admin", import(ImportKind::OpeningBalances, csv, false));
+    assert_eq!(balance_of(&db, OPENING_ACCOUNT), -6_200.0);
+    // Mixed dates and closed periods are refused.
+    let e = refused(&mut db, "admin", import(ImportKind::OpeningBalances, "Account;Debit;Date\n6200;1;2026-11-01\n6300;1;2026-11-02\n", false));
+    assert!(e.contains("same date"), "{e}");
+    run(&mut db, "admin", Command::CloseBooks { until: "2026-11-30".into() });
+    let e = refused(&mut db, "admin", import(ImportKind::OpeningBalances, "Account;Debit;Date\n6200;100;2026-11-15\n", false));
+    assert!(e.contains("closed up to 2026-11-30"), "{e}");
+    assert_sound(&db);
+}
+
+#[test]
+fn open_items_become_posted_invoices_and_bills_with_their_open_amount() {
+    let mut db = demo();
+    let customer = db.customers[0].clone();
+    let vendor = db.vendors[0].clone();
+    let receivables = balance_of(&db, "1100");
+    let csv = format!("Kunde;Rechnungsnummer;Rechnungsdatum;Fälligkeit;Offener Betrag\n{};ALT-1001;15.10.2026;14.11.2026;1.190,00\n", customer.name);
+    run(&mut db, "emma", import(ImportKind::OpenInvoices, &csv, false));
+    let inv = db.invoices.iter().find(|i| i.number == "ALT-1001").unwrap().clone();
+    assert_eq!((inv.status, inv.customer_id, inv.due_date.as_str()), (InvoiceStatus::Posted, Some(customer.id), "2026-11-14"));
+    assert_eq!(inv.open_amount(), 1190.0);
+    assert!(util::same_amount(balance_of(&db, "1100") - receivables, 1190.0));
+    // Reminders and payments work as for any invoice.
+    run(&mut db, "emma", Command::RemindInvoice { id: inv.id });
+    run(&mut db, "emma", pay(PaymentDirection::Incoming, inv.id, 1190.0));
+    assert_eq!(db.get::<Invoice>(inv.id).unwrap().status, InvoiceStatus::Paid);
+    let again = run(&mut db, "emma", import(ImportKind::OpenInvoices, &csv, true));
+    assert_eq!(report(&again).unchanged, 1, "imported before");
+    let other = csv.replace("1.190,00", "99,00");
+    let e = refused(&mut db, "emma", import(ImportKind::OpenInvoices, &other, false));
+    assert!(e.contains("already used"), "{e}");
+
+    let payables = balance_of(&db, "2000");
+    let csv = format!("Lieferant;Rechnungsnr;Belegdatum;Betrag\n{};V-77;2026-11-20;450.00\nNobody Ltd;V-78;2026-11-20;10.00\n", vendor.name);
+    let dry = run(&mut db, "emma", import(ImportKind::OpenBills, &csv, true));
+    assert!(report(&dry).rows[1].message.contains("Nobody Ltd"), "{:?}", report(&dry).rows);
+    let csv = csv.lines().take(2).collect::<Vec<_>>().join("\n");
+    run(&mut db, "emma", import(ImportKind::OpenBills, &csv, false));
+    let bill = db.bills.iter().find(|b| b.vendor_reference == "V-77").unwrap().clone();
+    assert_eq!((bill.status, bill.open_amount()), (InvoiceStatus::Posted, 450.0));
+    assert!(util::same_amount(balance_of(&db, "2000") - payables, -450.0));
+    run(&mut db, "emma", pay(PaymentDirection::Outgoing, bill.id, 450.0));
+    assert_sound(&db);
+}
+
+#[test]
+fn imports_need_the_same_rights_as_entering_the_records() {
+    let mut db = demo();
+    // Sales imports customers, but sets no credit limits.
+    let out = run(&mut db, "lukas", import(ImportKind::Customers, "Name;Credit limit\nLead Lighting GmbH;99999\n", false));
+    assert_eq!(db.customers.iter().find(|c| c.name == "Lead Lighting GmbH").unwrap().credit_limit, 0.0);
+    assert!(report(&out).columns.iter().any(|c| c.column == "Credit limit" && c.note.contains("credit limits")));
+    // Nor opening balances, open invoices or employees; dry runs neither.
+    refused(&mut db, "lukas", import(ImportKind::OpeningBalances, "Account;Debit\n1000;5\n", true));
+    refused(&mut db, "lukas", import(ImportKind::OpenBills, "Vendor;Number;Date;Amount\nX;1;2026-12-01;5\n", false));
+    let e = refused(&mut db, "paul", import(ImportKind::Employees, "First name;Last name\nAnna;Berg\n", true));
+    assert!(e.contains("managers and HR"), "{e}");
+    // A manager imports people, but not their pay.
+    let n = db.employees.len();
+    let csv = "Vorname;Nachname;E-Mail;Abteilung;Jahresgehalt\nAnna;Berg;anna.berg@example.com;Imported team;80000\n";
+    let out = run(&mut db, "hannah", import(ImportKind::Employees, csv, false));
+    assert!(report(&out).columns.iter().any(|c| c.column == "Jahresgehalt" && c.field.is_empty()));
+    let anna = db.employees.iter().find(|e| e.email == "anna.berg@example.com").unwrap().clone();
+    assert_eq!(anna.salary, 0.0);
+    assert!(anna.department_id.is_some_and(|d| db.get::<Department>(d).unwrap().name == "Imported team"));
+    // HR does, matched by e-mail.
+    run(&mut db, "felix", import(ImportKind::Employees, "E-mail;Annual salary\nanna.berg@example.com;80000\n", false));
+    assert_eq!(db.employees.len(), n + 1);
+    assert_eq!(db.get::<Employee>(anna.id).unwrap().salary, 80000.0);
+    assert_sound(&db);
+}

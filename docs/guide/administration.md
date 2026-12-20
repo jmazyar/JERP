@@ -55,6 +55,7 @@ Posting invoices and registering payments is always up to roles with access to f
 <img src="../screenshots/data.png" alt="Data and backup page" width="100%"/>
 
 - **Storage** shows where your data is kept on this device.
+- **Bring your data over** imports customers, vendors, products with opening stock, employees, accounts, opening balances and open invoices and bills from CSV files, for example from your previous system. Every file is checked row by row first. See [Bringing your data over](getting-started.md#bringing-your-data-over).
 - **Export backup** downloads everything as one JSON file (administrators only). Keep it somewhere safe. The desktop app stores your data in a database (`jerp.sqlite`); the backup file is the portable copy you can import on any device.
 - **Import backup** replaces the current data with a backup after you confirm.
 - **Reset demo company** loads the demo data again.
