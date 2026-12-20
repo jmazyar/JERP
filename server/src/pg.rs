@@ -12,6 +12,10 @@
 //! * Commands sent with a request id are remembered (`requests`) in the same
 //!   transaction, so a repeated request is recognized instead of run twice.
 //! * One server per database: the connection holds an advisory lock.
+//! * The contents of documents (CVs, certificates, contracts) are in the
+//!   table `files`, by SHA-256 fingerprint, written and deleted in the same
+//!   transaction as the change that adds or releases them. Downloads read
+//!   them on a connection of their own ([`FileReader`]).
 //! * After connecting again (the database restarted, a query timed out), the
 //!   stored revision is compared with the last one this server saved. If they
 //!   differ (another writer, or a commit whose answer was lost), writing is
@@ -21,6 +25,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use jerp_core::files::FileContent;
 use jerp_core::store::{Changes, Snapshot};
 use jerp_core::table::Before;
 use jerp_core::{Database, Id};
@@ -89,6 +94,15 @@ pub struct Request<'a> {
     pub hash: &'a str,
     /// The command's outcome as JSON, returned again for a repeated request.
     pub outcome: &'a str,
+}
+
+/// The contents of documents written or deleted with a change.
+#[derive(Default, Clone, Copy)]
+pub struct FileChanges<'a> {
+    /// Contents of new documents (kept if already stored).
+    pub new: &'a [FileContent],
+    /// Fingerprints of contents that no document uses any more.
+    pub released: &'a [String],
 }
 
 /// A request remembered by its id.
@@ -195,6 +209,12 @@ impl Store {
                      PRIMARY KEY (kind, id)
                  );
                  CREATE TABLE IF NOT EXISTS audit (id BIGINT PRIMARY KEY, data TEXT NOT NULL);
+                 -- The contents of attached documents, by SHA-256 fingerprint.
+                 CREATE TABLE IF NOT EXISTS files (
+                     sha256    TEXT PRIMARY KEY,
+                     content   BYTEA NOT NULL,
+                     stored_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                 );
                  CREATE TABLE IF NOT EXISTS requests (
                      id      TEXT PRIMARY KEY,
                      user_id BIGINT NOT NULL,
@@ -337,12 +357,13 @@ impl Store {
         self.diverged = None;
         // Store what reading changed, e.g. a new field's default (usually nothing).
         let rev = revs.values().copied().max().unwrap_or(0).max(committed);
-        self.write(&db, rev, None, None).await?;
+        self.write(&db, rev, None, None, FileChanges::default()).await?;
         Ok((db, revs))
     }
 
     /// Write the changes since the last write, in one transaction, marking
-    /// changed records with `rev` (and remembering `request`). `before`, the
+    /// changed records with `rev` (and remembering `request`, and storing and
+    /// deleting the contents of documents in `files`). `before`, the
     /// data as last written, makes finding the changes much faster. Returns `None`
     /// when there was nothing to write, else the records that were written or
     /// deleted, as `(kind, id)` (empty when only settings or the audit log
@@ -353,6 +374,7 @@ impl Store {
         rev: u64,
         request: Option<Request<'_>>,
         before: Option<&Before>,
+        files: FileChanges<'_>,
     ) -> Result<Option<Vec<(String, Id)>>, SaveError> {
         let (changes, next) = match before {
             Some(b) => self.snapshot.diff_since(b, db),
@@ -369,7 +391,7 @@ impl Store {
             return Err(e);
         }
         let wait = if changes.upserts.len() + changes.deletes.len() > 1000 { BULK_WAIT } else { QUERY_WAIT };
-        let r = within(wait, apply(&mut self.client, &changes, rev as i64, request)).await;
+        let r = within(wait, apply(&mut self.client, &changes, rev as i64, request, files)).await;
         self.check(r).map_err(|e| SaveError::Failed(format!("Could not save data: {e}")))?;
         self.snapshot.commit(next);
         self.expected = rev;
@@ -377,7 +399,7 @@ impl Store {
     }
 }
 
-async fn apply(client: &mut Client, ch: &Changes, rev: i64, request: Option<Request<'_>>) -> Result<(), tokio_postgres::Error> {
+async fn apply(client: &mut Client, ch: &Changes, rev: i64, request: Option<Request<'_>>, files: FileChanges<'_>) -> Result<(), tokio_postgres::Error> {
     // Rows go in batches (one statement each) rather than one round trip per row.
     const BATCH: usize = 2000;
     let tx = client.transaction().await?;
@@ -415,6 +437,12 @@ async fn apply(client: &mut Client, ch: &Changes, rev: i64, request: Option<Requ
         )
         .await?;
     }
+    for f in files.new {
+        tx.execute("INSERT INTO files (sha256, content) VALUES ($1, $2) ON CONFLICT (sha256) DO NOTHING", &[&f.sha256, &f.bytes]).await?;
+    }
+    if !files.released.is_empty() {
+        tx.execute("DELETE FROM files WHERE sha256 = ANY($1)", &[&files.released]).await?;
+    }
     let meta = "INSERT INTO meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value";
     if let Some(m) = &ch.meta {
         tx.execute(meta, &[&"core", m]).await?;
@@ -428,4 +456,53 @@ async fn apply(client: &mut Client, ch: &Changes, rev: i64, request: Option<Requ
         .await?;
     }
     tx.commit().await
+}
+
+/// Reads the contents of documents for downloads, on a connection of its
+/// own: a download never waits for changes to the data, nor holds them up.
+pub struct FileReader {
+    url: String,
+    conn: tokio::sync::Mutex<Option<(Client, AbortHandle)>>,
+}
+
+impl FileReader {
+    pub fn new(url: &str) -> FileReader {
+        FileReader { url: url.to_string(), conn: tokio::sync::Mutex::new(None) }
+    }
+
+    /// The contents stored under a fingerprint (`None`: not stored here).
+    pub async fn read(&self, sha256: &str) -> Result<Option<Vec<u8>>, String> {
+        let mut slot = self.conn.lock().await;
+        if slot.as_ref().is_none_or(|(c, _)| c.is_closed()) {
+            *slot = Some(connect_plain(&self.url).await?);
+        }
+        let Some((client, _)) = slot.as_ref() else {
+            return Err("Database error: not connected".into());
+        };
+        let found = within(QUERY_WAIT, client.query_opt("SELECT content FROM files WHERE sha256 = $1", &[&sha256])).await;
+        match found {
+            Ok(row) => Ok(row.map(|r| r.get::<_, Vec<u8>>(0))),
+            Err(f) => {
+                // Connect again next time (the connection may be dead).
+                if let Some((_, conn)) = slot.take() {
+                    conn.abort();
+                }
+                Err(f.msg)
+            }
+        }
+    }
+}
+
+/// A connection without the one-server lock (for reading only).
+async fn connect_plain(url: &str) -> Result<(Client, AbortHandle), String> {
+    let mut config: tokio_postgres::Config = url.parse().map_err(err)?;
+    config.connect_timeout(Duration::from_secs(10)).keepalives_idle(Duration::from_secs(30));
+    let (client, conn) = config.connect(NoTls).await.map_err(err)?;
+    let conn = tokio::spawn(async move {
+        if let Err(e) = conn.await {
+            tracing::warn!("database connection for downloads closed: {e}");
+        }
+    })
+    .abort_handle();
+    Ok((client, conn))
 }

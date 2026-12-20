@@ -4,10 +4,15 @@
 //! append-only audit log. After every command only the records that changed
 //! are written, inside one transaction: either the whole change is on disk or
 //! none of it is, even if the computer loses power.
+//!
+//! The contents of attached documents (CVs, contracts, scanned bills) are in
+//! the table `files`, by SHA-256 fingerprint, written and deleted in the same
+//! transaction as the change that adds or releases them.
 
 use std::path::Path;
 use std::time::Duration;
 
+use jerp_core::files::FileContent;
 use jerp_core::store::{Changes, Snapshot};
 use jerp_core::table::Before;
 use jerp_core::{Database, EntityKind, Id};
@@ -18,6 +23,15 @@ const AUDIT_IN_MEMORY: i64 = 5000;
 
 fn err(e: rusqlite::Error) -> String {
     format!("Database error: {e}")
+}
+
+/// The contents of documents written or deleted with a change.
+#[derive(Default, Clone, Copy)]
+pub struct FileChanges<'a> {
+    /// Contents of new documents (kept if already stored).
+    pub new: &'a [FileContent],
+    /// Fingerprints of contents that no document uses any more.
+    pub released: &'a [String],
 }
 
 pub struct Store {
@@ -44,7 +58,8 @@ impl Store {
                  data TEXT NOT NULL,
                  PRIMARY KEY (kind, id)
              ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, data TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS files (sha256 TEXT PRIMARY KEY, content BLOB NOT NULL);",
         )
         .map_err(|e| match e.sqlite_error_code() {
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => "JERP is already open. Close the other window first.".into(),
@@ -92,12 +107,21 @@ impl Store {
 
     /// Write the changes since the last write, in one transaction.
     pub fn write(&mut self, db: &Database) -> Result<(), String> {
-        self.write_since(db, None).map(drop)
+        self.write_since(db, None, FileChanges::default()).map(drop)
     }
 
-    /// Like [`Store::write`]; `before`, the data as last written, makes
-    /// finding the changes much faster. Returns the records written or deleted.
-    pub fn write_since(&mut self, db: &Database, before: Option<&Before>) -> Result<Vec<(EntityKind, Id)>, String> {
+    /// The contents stored under a fingerprint (`None`: not stored here).
+    pub fn file(&self, sha256: &str) -> Result<Option<Vec<u8>>, String> {
+        self.conn
+            .query_row("SELECT content FROM files WHERE sha256 = ?1", [sha256], |r| r.get::<_, Vec<u8>>(0))
+            .optional()
+            .map_err(err)
+    }
+
+    /// Like [`Store::write`], with the contents of documents to store and
+    /// delete; `before`, the data as last written, makes finding the changes
+    /// much faster. Returns the records written or deleted.
+    pub fn write_since(&mut self, db: &Database, before: Option<&Before>, files: FileChanges<'_>) -> Result<Vec<(EntityKind, Id)>, String> {
         let (changes, next) = match before {
             Some(b) => self.snapshot.diff_since(b, db)?,
             None => self.snapshot.diff(db)?,
@@ -105,7 +129,7 @@ impl Store {
         if changes.is_empty() {
             return Ok(Vec::new());
         }
-        apply(&mut self.conn, &changes).map_err(|e| format!("Could not save data: {e}"))?;
+        apply(&mut self.conn, &changes, files).map_err(|e| format!("Could not save data: {e}"))?;
         self.snapshot.commit(next);
         Ok(changes
             .upserts
@@ -117,7 +141,7 @@ impl Store {
     }
 }
 
-fn apply(conn: &mut Connection, ch: &Changes) -> Result<(), rusqlite::Error> {
+fn apply(conn: &mut Connection, ch: &Changes, files: FileChanges<'_>) -> Result<(), rusqlite::Error> {
     let tx = conn.transaction()?;
     {
         let mut up = tx.prepare_cached(
@@ -137,6 +161,14 @@ fn apply(conn: &mut Connection, ch: &Changes) -> Result<(), rusqlite::Error> {
         let mut au = tx.prepare_cached("INSERT OR REPLACE INTO audit (id, data) VALUES (?1, ?2)")?;
         for (id, data) in &ch.audit {
             au.execute(params![*id as i64, data])?;
+        }
+        let mut put = tx.prepare_cached("INSERT OR IGNORE INTO files (sha256, content) VALUES (?1, ?2)")?;
+        for f in files.new {
+            put.execute(params![f.sha256, f.bytes])?;
+        }
+        let mut drop_file = tx.prepare_cached("DELETE FROM files WHERE sha256 = ?1")?;
+        for sha256 in files.released {
+            drop_file.execute([sha256])?;
         }
         if let Some(meta) = &ch.meta {
             tx.execute(
@@ -205,5 +237,27 @@ mod tests {
         // Loading writes nothing new.
         let (ch, _) = store.snapshot.diff(&back).unwrap();
         assert!(ch.is_empty());
+    }
+
+    #[test]
+    fn document_contents_are_stored_with_their_change_and_go_with_it() {
+        let f = TempDb::new("files");
+        let mut db = Database::demo("2026-12-13");
+        let mut store = Store::open(&f.0).unwrap();
+        store.write(&db).unwrap();
+        let customer = db.customers[0].id;
+        let file = jerp_core::NewFile { name: "order.pdf".into(), ..Default::default() };
+        let mut cmd = Command::Attach { kind: EntityKind::Customer, id: customer, file };
+        let contents = jerp_core::files::receive_files(&mut cmd, vec![b"%PDF-1.4 order".to_vec()], &Default::default()).unwrap();
+        let env = |cmd| Envelope { user: "admin".into(), now: "2026-12-13T10:00:00".into(), cmd };
+        let (out, undo) = db.execute_undoable(env(cmd)).unwrap();
+        store.write_since(&db, Some(undo.before()), FileChanges { new: &contents, ..Default::default() }).unwrap();
+        let sha = &contents[0].sha256;
+        assert_eq!(store.file(sha).unwrap().as_deref(), Some(&b"%PDF-1.4 order"[..]));
+        let (_, undo) = db.execute_undoable(env(Command::Delete { kind: EntityKind::Attachment, id: out.id.unwrap() })).unwrap();
+        let released = jerp_core::files::released_files(undo.before(), &db);
+        assert_eq!(&released, &[sha.clone()]);
+        store.write_since(&db, Some(undo.before()), FileChanges { released: &released, ..Default::default() }).unwrap();
+        assert_eq!(store.file(sha).unwrap(), None);
     }
 }

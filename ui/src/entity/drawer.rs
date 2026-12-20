@@ -6,6 +6,7 @@ use jerp_core::{meta, schema, Command, EntityKind, FieldKind, Id};
 use leptos::prelude::*;
 use serde_json::Value;
 
+use super::documents::{documents_view, has_documents};
 use super::form::field_view;
 use super::related::{comments_view, extras};
 use super::vid;
@@ -233,8 +234,9 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>, drafts:
         panel.related.track();
         st.db.with_untracked(|d| {
             let main = extras(d, panel);
+            let docs = (has_documents(kind) && st.sees(kind)).then(|| documents_view(d, panel));
             let feed = (kind != EntityKind::Comment && st.sees(kind)).then(|| comments_view(d, panel));
-            view! { {main} {feed} }.into_any()
+            view! { {main} {docs} {feed} }.into_any()
         })
     };
     let extra = (!is_new).then_some(related);

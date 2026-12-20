@@ -779,6 +779,19 @@ td.neg, .num.neg { color: var(--red); font-weight: 600; }
 .comment-new { display: flex; gap: 8px; align-items: flex-end; }
 .comment-new textarea { flex: 1; resize: vertical; }
 
+/* ───────────── attached documents ───────────── */
+.doc-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.doc-row { display: flex; gap: 10px; align-items: center; padding: 6px 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; }
+.doc-row > .icon { flex: none; color: var(--text-3); }
+.doc-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.doc-name .link-btn { padding: 0; text-align: left; overflow-wrap: anywhere; }
+.doc-upload { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.doc-upload select { flex: 1; min-width: 140px; }
+.file-list { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; font-size: 13px; }
+.file-list li { display: flex; gap: 8px; align-items: center; }
+.file-list li span:first-of-type { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.field-error { color: var(--red); font-size: 12.5px; margin: 4px 0 0; }
+
 /* ───────────── printed reminders ───────────── */
 .doc-letter { margin: 0 0 18px; line-height: 1.6; padding: 12px 14px; border-left: 3px solid var(--amber); background: var(--amber-soft); border-radius: 6px; }
 @media print { .doc-letter { background: none; } }

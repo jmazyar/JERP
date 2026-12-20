@@ -196,6 +196,8 @@ Each dump is checked right after it is written: `pg_restore --list` must be able
 
 The `backup` service makes `./backups` writable for the server (user id 10001). If you run the server without that service, give the folder to that user yourself: `sudo chown 10001 backups`.
 
+**Uploaded documents in backups.** The contents of uploaded documents (CVs, certificates, scanned bills) are stored in the company database, in the table `files`, so every database dump of the `backup` service contains them and a restore brings them back. *JERP backups* (`.json.gz` and **Export backup**) contain the list of documents, but not their contents: they stay small enough to move between editions. After restoring a JERP backup on the same server, the documents can still be downloaded as long as their contents were not deleted in the meantime; on another server or in the desktop app they are listed, and downloading them says that the file is not there. Keep the database dumps if you need the files.
+
 > ⚠️ A backup on the same machine does not protect you against losing the machine. Copy `./backups` somewhere else as well (another disk, encrypted cloud storage), for example with a nightly `rsync` or your usual backup tool.
 
 ### Restoring a backup
@@ -239,6 +241,7 @@ Administrators also have **Data & backup → Export backup** and **Import backup
 - **Importing signs everyone out.** All sessions end, and people sign in again with the accounts in the backup.
 - **A safety backup comes first.** Before **Import backup**, **Reset demo company** or **Start fresh** replaces the data, the server writes a JERP backup of the data from before, noted *Before import*, *Before demo reset* or *Before start fresh* (a restore from the Server console writes *Before restore*). If it cannot be written, nothing is replaced. These backups are not deleted automatically: remove old ones from the backup folder when you no longer need them.
 - Large files are accepted up to `JERP_MAX_REQUEST_MB` (default 256 MB). Raise it if a big company's backup is refused.
+- A JERP backup holds the list of uploaded documents, not their contents (see *Uploaded documents in backups* above). Importing or restoring one deletes the contents of documents that are no longer in the data.
 
 ---
 
@@ -263,6 +266,16 @@ JERP_SESSION_MINUTES=60
 ```
 
 **Forgot the admin password?** Another administrator can set a new one under **Users & roles**. If there is none, restore a backup.
+
+### Uploaded documents and job applications
+
+People attach documents to records (a CV, a signed contract, a scanned bill), and applicants send their CV, cover letter and certificates with an application on the careers page.
+
+- **Types**: PDF, DOC, DOCX, ODT, RTF, TXT, JPG and PNG. The server checks each file's contents, not only its name, and refuses anything else (web pages, SVG images, programs).
+- **Sizes**: up to `JERP_MAX_FILE_MB` per file (default 10) and `JERP_MAX_UPLOAD_MB` per upload, e.g. one application with all its documents (default 25). If you run your own proxy in front of JERP, allow requests of about 1.4 × `JERP_MAX_UPLOAD_MB` (the files travel as base64).
+- **Applications** (`POST /api/apply`) are the only uploads accepted without signing in, and only together with a valid application. Each address may send 30 of them within 15 minutes, and the server reads at most 4 applications at the same time.
+- **Downloads** (`GET /files/<id>`) need a session, and the user's role must be allowed to see the record and the document (an employee's documents only HR, managers and the employee). Documents are always sent as a download (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, a sandboxing `Content-Security-Policy`) and never shown in the browser.
+- **Stored** in the company database (table `files`, by their SHA-256 fingerprint, so a file sent twice is kept once). Deleting a document, its record, or anonymizing a candidate (by hand or by the retention rule) deletes the contents in the same transaction. See [Backups](#-backups-and-restore) for what the backups hold.
 
 ---
 
@@ -497,6 +510,8 @@ Set these in `.env` next to `docker-compose.yml`, then run `docker compose --pro
 | `JERP_LOG` | `json` for JSON log lines, `text` otherwise | `text` |
 | `JERP_METRICS_TOKEN` | If set, `/metrics` needs `Authorization: Bearer <token>` | open |
 | `JERP_MAX_REQUEST_MB` | Largest request in MB, e.g. a backup being imported | `256` |
+| `JERP_MAX_FILE_MB` | Largest uploaded document in MB (a CV, a scanned bill) | `10` |
+| `JERP_MAX_UPLOAD_MB` | All documents of one upload together in MB, e.g. a job application with its certificates. At least `JERP_MAX_FILE_MB` | `25` |
 | `JERP_BACKUP_EXPORT_AT` | Time of the server's daily JERP backup (`.json.gz`), in `JERP_TIMEZONE`. Empty or `off`: none | `02:30` |
 | `JERP_BACKUP_EXPORT_KEEP` | How many automatic JERP backups to keep (manual and safety backups such as *Before restore* are kept) | `14` |
 

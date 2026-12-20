@@ -6,10 +6,17 @@
 //!   server, which keeps the team's data in PostgreSQL.
 //! * In a plain browser (web build) the very same `jerp-core` engine runs
 //!   inside WebAssembly and persists to `localStorage`.
+//!
+//! Documents (a CV, a contract) travel next to the command that attaches
+//! them, as base64 texts. The company server and the desktop app store their
+//! contents; the browser edition keeps them only in memory, until the page is
+//! reloaded or closed (`localStorage` holds a few MB at most).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
-use jerp_core::{Command, Database, Delta, Envelope, Id, IntegrityReport, LoginResult, Outcome, SyncResult, User};
+use jerp_core::files::{base64_encode, receive_files, released_files};
+use jerp_core::{Attachment, Command, Database, Delta, Envelope, FileLimits, Id, IntegrityReport, LoginResult, Outcome, SyncResult, User};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -140,6 +147,9 @@ thread_local! {
     /// Goes up with every sign-in and sign-out: replies to requests sent
     /// before are not shown (they belong to another user's screen).
     static SESSION: Cell<u64> = const { Cell::new(0) };
+    /// Browser edition: the contents of documents, by fingerprint, until the
+    /// page is closed.
+    static LOCAL_FILES: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
 }
 
 /// The sign-in generation: compare it before and after an `await` to drop a
@@ -522,12 +532,21 @@ pub async fn startup_notice() -> Option<String> {
 ///
 /// The flag is false when newer data is already on screen (a refresh
 /// overtook this reply): then show the outcome but keep the data.
-pub async fn exec(user: String, cmd: Command, base: Option<u64>, audit_after: Id) -> Result<(Outcome, Delta, bool), String> {
+///
+/// `files`: the contents of the documents the command names (a CV, a
+/// contract), in the same order.
+pub async fn exec(user: String, cmd: Command, base: Option<u64>, audit_after: Id, files: Vec<Vec<u8>>) -> Result<(Outcome, Delta, bool), String> {
     let env = Envelope { user, now: now(), cmd };
     let gen = session_gen();
     if remote() {
+        // Job applications have a door of their own on the server (signed out too).
+        let endpoint = if is_server() && matches!(env.cmd, Command::Apply { .. }) { "apply" } else { "execute" };
         let req = serde_json::to_string(&env).map_err(|e| e.to_string())?;
         let mut args = vec![("req", req)];
+        if !files.is_empty() {
+            let texts: Vec<String> = files.iter().map(Vec::as_slice).map(base64_encode).collect();
+            args.push(("files", serde_json::to_string(&texts).map_err(|e| e.to_string())?));
+        }
         if is_server() {
             args.push(("rev", base.unwrap_or_else(rev).to_string()));
             // The same id on every try: the server runs the command only once,
@@ -539,7 +558,7 @@ pub async fn exec(user: String, cmd: Command, base: Option<u64>, audit_after: Id
         args.push(("audit_after", audit_after.to_string()));
         let mut tries = 0;
         let (json, rev) = loop {
-            match call_rev("execute", &args).await {
+            match call_rev(endpoint, &args).await {
                 Err(e) if is_server() && unreachable(&e) && tries < 3 => {
                     tries += 1;
                     jerp_sleep(1000 * tries).await;
@@ -553,7 +572,7 @@ pub async fn exec(user: String, cmd: Command, base: Option<u64>, audit_after: Id
         return Ok((outcome, delta, fresh));
     }
     let release = jerp_lock().await;
-    let result = exec_local(env);
+    let result = exec_local(env, files);
     if let Some(f) = release.dyn_ref::<js_sys::Function>() {
         let _ = f.call0(&JsValue::NULL);
     }
@@ -565,20 +584,78 @@ pub async fn exec(user: String, cmd: Command, base: Option<u64>, audit_after: Id
     Ok((outcome, Delta::full(db), fresh))
 }
 
-/// Browser edition: run the command on the newest stored data and store the result.
-fn exec_local(env: Envelope) -> Result<(Outcome, Database), String> {
+/// Browser edition: run the command on the newest stored data and store the
+/// result. Documents are checked like on a server and kept in memory.
+fn exec_local(mut env: Envelope, files: Vec<Vec<u8>>) -> Result<(Outcome, Database), String> {
     catch_up()?;
+    let received = receive_files(&mut env.cmd, files, &FileLimits::default())?;
     LOCAL.with(|l| {
         let mut guard = l.borrow_mut();
         let db = guard.get_or_insert_with(|| Database::demo(&today()));
         let before = db.clone();
-        let outcome = db.execute(env)?;
+        let (outcome, undo) = db.execute_undoable(env)?;
+        let released = released_files(undo.before(), db);
         if let Err(e) = persist_local(db) {
             *db = before; // keep memory and storage in step
             return Err(e);
         }
+        LOCAL_FILES.with(|f| {
+            let mut f = f.borrow_mut();
+            for sha in &released {
+                f.remove(sha);
+            }
+            for c in received {
+                f.insert(c.sha256, c.bytes);
+            }
+        });
         Ok((outcome, db.clone()))
     })
+}
+
+/// How large documents may be (the company server says; elsewhere the defaults).
+pub async fn upload_limits() -> FileLimits {
+    if !is_server() {
+        return FileLimits::default();
+    }
+    call("upload_limits", &[]).await.ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Where documents are kept, when it needs saying: the browser edition keeps
+/// them only until the page is closed.
+pub fn documents_note() -> Option<&'static str> {
+    (!remote()).then_some(
+        "This browser edition keeps documents only until the page is reloaded or closed. Use the desktop app or a company server to keep them.",
+    )
+}
+
+/// Read a file the user picked.
+pub async fn read_bytes(file: &web_sys::File) -> Result<Vec<u8>, String> {
+    let buf = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await.map_err(js_err)?;
+    Ok(js_sys::Uint8Array::new(&buf).to_vec())
+}
+
+/// Download a document. Server: from `files/<id>` (the browser saves it).
+/// Desktop: saved to the Downloads folder. Browser edition: from memory.
+pub async fn download_document(a: &Attachment) -> Result<String, String> {
+    if is_tauri() {
+        let path = invoke("save_attachment", &[("id", a.id.to_string())]).await?;
+        return Ok(format!("Saved to {path}"));
+    }
+    if is_server() {
+        click_link(&format!("files/{}", a.id), &a.name)?;
+        return Ok(format!("Downloading {}", a.name));
+    }
+    let bytes = LOCAL_FILES
+        .with(|f| f.borrow().get(&a.sha256).cloned())
+        .ok_or("This file is no longer in this browser: the browser edition keeps documents only until the page is reloaded or closed.")?;
+    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(&bytes[..]));
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type(&a.mime);
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(js_err)?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js_err)?;
+    let clicked = click_link(&url, &a.name);
+    let _ = web_sys::Url::revoke_object_url(&url);
+    clicked.map(|_| format!("Downloaded {}", a.name))
 }
 
 /// Run every data integrity check. Company server and desktop: the backend
@@ -632,16 +709,22 @@ fn download(name: &str, content: &str, mime: &str) -> Result<(), String> {
     opts.set_type(mime);
     let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &opts).map_err(js_err)?;
     let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js_err)?;
+    let clicked = click_link(&url, name);
+    let _ = web_sys::Url::revoke_object_url(&url);
+    clicked
+}
+
+/// Follow a link as a download named `name`.
+fn click_link(url: &str, name: &str) -> Result<(), String> {
     let document = web_sys::window().and_then(|w| w.document()).ok_or("No document")?;
     let a: web_sys::HtmlAnchorElement = document
         .create_element("a")
         .map_err(js_err)?
         .dyn_into()
         .map_err(|_| "Could not create link".to_string())?;
-    a.set_href(&url);
+    a.set_href(url);
     a.set_download(name);
     a.click();
-    let _ = web_sys::Url::revoke_object_url(&url);
     Ok(())
 }
 

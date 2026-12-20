@@ -136,6 +136,7 @@ pub fn meta(kind: EntityKind) -> EntityMeta {
         E::Budget => m("Budget", "Budgets", "target", true, "Planned amounts per account and cost center, compared with actuals."),
         E::Review => m("Review", "Performance reviews", "award", true, "Goals, feedback and ratings for each employee."),
         E::Comment => m("Comment", "Comments", "message", true, "Notes and discussion on any record."),
+        E::Attachment => m("Document", "Documents", "file", false, "Files attached to records: CVs and certificates of applicants, contracts, scanned bills."),
     }
 }
 
@@ -604,6 +605,7 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("location", "Location", K::Text).list(),
             f("employment_type", "Employment type", K::Select(EmploymentType::ALL)),
             f("remote", "Remote friendly", K::Bool),
+            f("resume_optional", "CV optional when applying", K::Bool),
             f("salary_min", "Salary from", K::Money),
             f("salary_max", "Salary to", K::Money),
             f("openings", "Openings", K::Integer).list(),
@@ -640,7 +642,7 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("current_company", "Current company", K::Text),
             f("expected_salary", "Expected salary", K::Money),
             f("linkedin", "LinkedIn", K::Url),
-            f("resume_url", "Résumé link", K::Url),
+            f("resume_url", "Résumé link (if not attached)", K::Url),
             f("tags", "Tags", K::Text),
             f("applied_on", "Applied on", K::Date).list(),
             f("referred_by", "Referred by", K::Ref(EntityKind::Employee)),
@@ -881,6 +883,14 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("author", "Author", K::ReadOnly).list(),
             f("at", "When", K::ReadOnly).list(),
             f("body", "Comment", K::TextArea).req().list().wide(),
+        ],
+        E::Attachment => vec![
+            f("name", "File", K::ReadOnly).list(),
+            f("category", "Document", K::ReadOnly).list(),
+            f("record_kind", "On", K::ReadOnly).list(),
+            f("size", "Size (bytes)", K::ReadOnly).list(),
+            f("uploaded_by", "Attached by", K::ReadOnly).list(),
+            f("uploaded_on", "Attached on", K::ReadOnly).list(),
         ],
         E::User => vec![
             f("username", "Username", K::Text).req().list(),

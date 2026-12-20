@@ -311,6 +311,31 @@ fn lines_editor(key: &'static str, sub: Vec<Field>, rec: RwSignal<Value>, st: Ap
     .into_any()
 }
 
+/// The unit price and discount JERP gives a sales line of `product` for
+/// `qty`: the customer's price list, or else the product's sale price.
+fn system_price(st: AppState, customer: Option<Id>, date: &str, product: Id, qty: f64) -> Option<(f64, f64)> {
+    let date = if date.is_empty() { api::today() } else { date.to_string() };
+    st.db.with_untracked(|d| {
+        let list = d.get::<jerp_core::Product>(product)?.sale_price;
+        Some(d.price_for(customer, product, qty.max(1.0), &date).unwrap_or((list, 0.0)))
+    })
+}
+
+/// The new price and discount of a sales line whose quantity changes to
+/// `qty`, if JERP set its price (a price typed by hand stays) and the price
+/// for the new quantity differs (a volume price begins or ends).
+fn reprice(st: AppState, customer: Option<Id>, date: &str, before: &Value, qty: f64) -> Option<(f64, f64)> {
+    let product = vid(before, "product_id")?;
+    let same = |a: f64, b: f64| (a - b).abs() < 0.005;
+    let (price, disc) = system_price(st, customer, date, product, vnum(before, "quantity"))?;
+    let has_disc = before.get("discount_pct").is_some();
+    if !same(vnum(before, "unit_price"), price) || (has_disc && !same(vnum(before, "discount_pct"), disc)) {
+        return None;
+    }
+    let new = system_price(st, customer, date, product, qty)?;
+    (!same(new.0, price) || (has_disc && !same(new.1, disc))).then_some(new)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn line_row(
     i: usize,
@@ -325,6 +350,8 @@ fn line_row(
     rev: RwSignal<u32>,
     choices: StoredValue<HashMap<EntityKind, Vec<(Id, String)>>>,
 ) -> impl IntoView {
+    // Bumped when quantity re-prices the line, so price and discount show it.
+    let repriced = RwSignal::new(0u32);
     let cells = sub
         .into_iter()
         .map(|f| {
@@ -414,15 +441,41 @@ fn line_row(
                     .into_any()
                 }
                 FieldKind::Number | FieldKind::Money | FieldKind::Percent | FieldKind::Integer => {
-                    let value = init.as_f64().map(fmt::num).map(|s| s.replace(',', "")).unwrap_or_default();
+                    let shown = |v: Option<f64>| v.map(fmt::num).map(|s| s.replace(',', "")).unwrap_or_default();
+                    // Price and discount follow a change of quantity (volume
+                    // prices); what is typed into them is not rewritten.
+                    let follows = matches!(k, "unit_price" | "discount_pct");
+                    let value = move || {
+                        if follows {
+                            repriced.track();
+                            shown(rec.with_untracked(|r| r[key][i][k].as_f64()))
+                        } else {
+                            shown(init.as_f64())
+                        }
+                    };
+                    let reprices = !purchase && k == "quantity";
                     view! {
                         <input type="number" step="any" class="num" aria-label=label prop:value=value disabled=disabled
                             on:input=move |ev| {
                                 let x = parse_num(&event_target_value(&ev));
+                                let before = rec.with_untracked(|r| r[key][i].clone());
                                 if integer {
                                     rec.update(|r| r[key][i][k] = json!(x.max(0.0).round() as u64));
                                 } else {
                                     rec.update(|r| r[key][i][k] = json!(x));
+                                }
+                                if reprices {
+                                    let (cust, date) = rec.with_untracked(|r| (vid(r, "customer_id"), vstr(r, "date")));
+                                    if let Some((price, disc)) = reprice(st, cust, &date, &before, x) {
+                                        rec.update(|r| {
+                                            let line = &mut r[key][i];
+                                            line["unit_price"] = json!(price);
+                                            if line.get("discount_pct").is_some() {
+                                                line["discount_pct"] = json!(disc);
+                                            }
+                                        });
+                                        repriced.update(|n| *n += 1);
+                                    }
                                 }
                             }/>
                     }

@@ -48,7 +48,7 @@ pub fn ReportBuilder() -> impl IntoView {
     let kinds: Vec<EntityKind> = EntityKind::ALL
         .iter()
         .filter_map(|s| EntityKind::parse(s))
-        .filter(|k| !matches!(k, EntityKind::Comment) && st.sees(*k))
+        .filter(|k| !matches!(k, EntityKind::Comment | EntityKind::Attachment) && st.sees(*k))
         .collect();
     let first = kinds.iter().copied().find(|k| *k == EntityKind::Opportunity).or(kinds.first().copied()).unwrap_or_default();
     let kind = RwSignal::new(first);
@@ -163,7 +163,7 @@ pub fn ReportBuilder() -> impl IntoView {
             row.extend(mlabel.map(|_| fmt::csv_num(g.sum)));
             row
         });
-        let csv = fmt::csv(&header, rows);
+        let csv = fmt::csv(&header, rows, st.db.with_untracked(|d| d.settings.csv_semicolon));
         let name = format!("report-{}-{}.csv", meta(k).plural.to_lowercase().replace(' ', "-"), api::today());
         st.save_file(name, csv, "text/csv");
     };

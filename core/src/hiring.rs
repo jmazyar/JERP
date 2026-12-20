@@ -15,9 +15,24 @@
 use serde::{Deserialize, Serialize};
 
 use crate::db::{Ctx, Database, Outcome};
+use crate::files::NewFile;
 use crate::model::*;
 use crate::schema::humanize;
 use crate::util::*;
+
+/// A job application from the careers page ([`crate::db::Command::Apply`]).
+pub(crate) struct Application {
+    pub job_id: Id,
+    pub first_name: String,
+    pub last_name: String,
+    pub email: String,
+    pub phone: String,
+    pub linkedin: String,
+    pub notes: String,
+    pub cover_letter: String,
+    pub answers: Vec<QuestionAnswer>,
+    pub documents: Vec<NewFile>,
+}
 
 // ───────────────────────────── report types ─────────────────────────────
 
@@ -466,6 +481,8 @@ impl Database {
         self.offers.update_where(|o| o.candidate_id == Some(id), |o| o.terms.clear());
         self.interviews.update_where(|i| i.candidate_id == Some(id), |i| i.feedback.clear());
         self.comments.retain(|m| !(m.record_kind == EntityKind::Candidate && m.record_id == id));
+        // The CV, certificates and other documents go (their contents with them).
+        self.attachments.retain(|a| !(a.record_kind == EntityKind::Candidate && a.record_id == id));
         Ok(Outcome::new(format!("Candidate #{id} anonymized"), Some(EntityKind::Candidate), Some(id)))
     }
 
@@ -704,6 +721,13 @@ impl Database {
         }
         self.move_candidate(ctx, id, Stage::Hired, RejectReason::Unspecified);
         let tasks = self.create_onboarding(ctx, eid);
+        // The application documents go into the personnel file too (the
+        // contents are stored once, by fingerprint).
+        let documents: Vec<Attachment> =
+            self.attachments.iter().filter(|a| a.record_kind == EntityKind::Candidate && a.record_id == id).cloned().collect();
+        for a in documents {
+            self.add(Attachment { id: 0, record_kind: EntityKind::Employee, record_id: eid, ..a });
+        }
         if let Some(j) = job.as_ref().and_then(|j| self.get_mut::<Job>(j.id)) {
             j.openings = j.openings.saturating_sub(1);
             if j.openings == 0 {
@@ -722,20 +746,8 @@ impl Database {
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn apply_for_job(
-        &mut self,
-        ctx: &Ctx,
-        job_id: Id,
-        first_name: String,
-        last_name: String,
-        email: String,
-        phone: String,
-        linkedin: String,
-        notes: String,
-        cover_letter: String,
-        answers: Vec<QuestionAnswer>,
-    ) -> Result<Outcome, String> {
+    pub(crate) fn apply_for_job(&mut self, ctx: &Ctx, a: Application) -> Result<Outcome, String> {
+        let Application { job_id, first_name, last_name, email, phone, linkedin, notes, cover_letter, answers, documents } = a;
         let job = self.get::<Job>(job_id).cloned().ok_or("Position not found")?;
         if job.status != JobStatus::Published {
             return Err("This position is no longer open".into());
@@ -748,6 +760,7 @@ impl Database {
         {
             return Err("You have already applied for this position".into());
         }
+        crate::files::check_application_files(&documents, !job.resume_optional)?;
         let first = first_name.trim().to_string();
         let id = self.insert(Candidate {
             first_name: first.clone(),
@@ -766,6 +779,9 @@ impl Database {
             ..Default::default()
         })?;
         self.log_stage(ctx, id);
+        for file in documents {
+            self.attach(ctx, EntityKind::Candidate, id, file)?;
+        }
         if !passed {
             // Knockout question failed: disqualify quietly, the applicant sees the usual thanks.
             self.move_candidate(ctx, id, Stage::Rejected, RejectReason::NotQualified);
@@ -807,6 +823,19 @@ mod tests {
             cover_letter: "Hello".into(),
             answers: answers.into_iter().map(|(q, a)| QuestionAnswer { question: q.into(), answer: a.into(), passed: false }).collect(),
             consent: true,
+            documents: vec![cv(email)],
+        }
+    }
+
+    /// A CV as the backend describes it after receiving it.
+    fn cv(email: &str) -> NewFile {
+        let contents = format!("%PDF-1.4 CV of {email}");
+        NewFile {
+            name: "cv.pdf".into(),
+            category: DocCategory::Resume,
+            mime: "application/pdf".into(),
+            size: contents.len() as u64,
+            sha256: crate::files::sha256_hex(contents.as_bytes()),
         }
     }
 

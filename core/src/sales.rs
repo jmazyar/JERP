@@ -83,7 +83,7 @@ impl Database {
     }
 
     /// Aggregated stockable quantities of a set of lines.
-    pub(crate) fn stock_needs(&self, lines: &[DocLine]) -> Vec<(Id, f64)> {
+    pub fn stock_needs(&self, lines: &[DocLine]) -> Vec<(Id, f64)> {
         let mut need: Vec<(Id, f64)> = Vec::new();
         for l in lines {
             let Some(pid) = l.product_id else { continue };

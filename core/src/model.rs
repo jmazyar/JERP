@@ -68,7 +68,7 @@ str_enum!(
         Department, Employee, LeaveRequest, ExpenseClaim, Payslip, PayrollRules, PayItem, Review,
         Job, Candidate, Interview, Offer, EmailTemplate,
         Project, Task, TimeEntry,
-        User, Comment,
+        User, Comment, Attachment,
     }
 );
 
@@ -138,6 +138,10 @@ str_enum!(JobStatus { Draft, Published, Closed });
 str_enum!(Stage { Applied, Screening, Interview, Offer, Hired, Rejected });
 str_enum!(CandidateSource { CareersPage, LinkedIn, Referral, Agency, JobBoard, Other });
 str_enum!(InterviewKind { Video, Phone, Onsite, Technical });
+str_enum!(
+    /// What an attached document is.
+    DocCategory { Resume, CoverLetter, Certificate, Contract, Receipt, Other }
+);
 str_enum!(InterviewStatus { Scheduled, Completed, Cancelled });
 str_enum!(ProjectStatus { Planned, Active, OnHold, Completed });
 str_enum!(TaskStatus { Todo, InProgress, Review, Done });
@@ -187,6 +191,10 @@ pub struct Settings {
     /// The company's bank account, for payment files.
     pub bank_iban: String,
     pub bank_bic: String,
+    /// Spreadsheet (CSV) exports are separated by semicolons and written with
+    /// a decimal comma, as spreadsheets set up for most of Europe expect.
+    /// Off: commas and a decimal point (UK and US settings).
+    pub csv_semicolon: bool,
     pub payment_terms_days: u32,
     pub invoice_footer: String,
     pub careers_intro: String,
@@ -260,6 +268,7 @@ impl Default for Settings {
             payroll_by_provider: false,
             bank_iban: String::new(),
             bank_bic: String::new(),
+            csv_semicolon: true,
             payment_terms_days: 30,
             invoice_footer: "Thank you for your business!".into(),
             careers_intro: "Join our team and help us build something great.".into(),
@@ -506,6 +515,11 @@ pub struct Asset {
 }
 
 impl Asset {
+    /// Whether a depreciation run has charged it: its cost, life and
+    /// purchase date are then in the books and stay as they are.
+    pub fn depreciated(&self) -> bool {
+        !self.last_depreciation_period.is_empty()
+    }
     pub fn book_value(&self) -> f64 {
         round2(self.cost - self.accumulated_depreciation)
     }
@@ -1134,6 +1148,8 @@ pub struct Job {
     pub questions: Vec<JobQuestion>,
     /// Interview scorecard criteria, one per line.
     pub scorecard: String,
+    /// Applicants may apply without attaching a CV (by default it is required).
+    pub resume_optional: bool,
 }
 
 /// A screening question. Applicants whose answer does not match `must_be`
@@ -1620,4 +1636,28 @@ pub struct Comment {
     pub author: String,
     pub at: String,
     pub body: String,
+}
+
+/// A document attached to a record: a CV, a certificate, a signed contract,
+/// a scanned bill. Only what describes the file is kept here; its contents
+/// are stored by each edition next to the data, by their SHA-256 fingerprint
+/// (see [`crate::files`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Attachment {
+    pub id: Id,
+    pub record_kind: EntityKind,
+    pub record_id: Id,
+    /// The file name, made safe ([`crate::files::clean_name`]).
+    pub name: String,
+    /// The type found in the contents (one of [`crate::files::FILE_TYPES`]).
+    pub mime: String,
+    /// Bytes.
+    pub size: u64,
+    /// Fingerprint of the contents (lowercase hex): where they are stored.
+    pub sha256: String,
+    pub category: DocCategory,
+    pub uploaded_on: String,
+    /// User name of whoever attached it (empty: an applicant on the careers page).
+    pub uploaded_by: String,
 }

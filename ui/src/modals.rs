@@ -436,6 +436,31 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
         })
         .collect_view();
     let notes = vstr(&v, "notes");
+    // What a customer needs to pay: the terms, and where to.
+    let is_invoice = kind == EntityKind::Invoice;
+    let (date, due) = (vstr(&v, "date"), vstr(&v, "due_date"));
+    let terms = (is_invoice && !due.is_empty()).then(|| match jerp_core::util::days_between(&date, &due) {
+        days if days <= 0 => "Payable immediately without deduction.".to_string(),
+        days => format!("Payable within {days} days without deduction, by {}.", fmt::date(&due)),
+    });
+    let bank = (is_invoice && !s.bank_iban.trim().is_empty()).then(|| {
+        let bic = if s.bank_bic.trim().is_empty() { String::new() } else { format!(" · BIC {}", s.bank_bic.trim()) };
+        format!("Please transfer to IBAN {}{bic}, quoting {}.", s.bank_iban.trim(), vstr(&v, "number"))
+    });
+    // The service date: when the goods of the order went out.
+    let delivered = if is_invoice {
+        st.db.with_untracked(|d| {
+            let order = vid(&v, "sales_order_id").and_then(|o| d.get::<jerp_core::SalesOrder>(o))?;
+            d.stock_moves.iter().filter(|m| m.kind == jerp_core::MoveKind::Delivery && m.reference == order.number).map(|m| m.date.clone()).max()
+        })
+    } else {
+        None
+    };
+    let footer = [s.invoice_footer.trim().to_string(), if s.tax_id.trim().is_empty() { String::new() } else { format!("VAT ID {}", s.tax_id.trim()) }]
+        .into_iter()
+        .filter(|x| !x.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
     view! {
         <div class="print-area doc">
             <div class="doc-head">
@@ -465,7 +490,8 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
                     })}
                 </div>
                 <div class="doc-dates">
-                    <div><span class="eyebrow">"Date"</span><strong>{fmt::date(&vstr(&v, "date"))}</strong></div>
+                    <div><span class="eyebrow">"Date"</span><strong>{fmt::date(&date)}</strong></div>
+                    {delivered.map(|d| view! { <div><span class="eyebrow">"Delivery date"</span><strong>{fmt::date(&d)}</strong></div> })}
                     <div><span class="eyebrow">{due_label}</span><strong>{if kind == EntityKind::ReturnOrder { vstr(&v, due_key) } else { fmt::date(&vstr(&v, due_key)) }}</strong></div>
                 </div>
             </div>
@@ -492,7 +518,9 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
                 })}
             </div>
             {(!notes.is_empty()).then(|| view! { <p class="doc-notes">{notes}</p> })}
-            <footer class="doc-foot">{s.invoice_footer.clone()} " · VAT ID " {s.tax_id.clone()}</footer>
+            {terms.map(|t| view! { <p class="doc-notes">{t}</p> })}
+            {bank.map(|b| view! { <p class="doc-notes">{b}</p> })}
+            <footer class="doc-foot">{footer}</footer>
         </div>
         <div class="modal-foot no-print">
             <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Close"</button>

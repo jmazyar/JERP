@@ -339,7 +339,9 @@ impl EntityKind {
             E::Case | E::Article => Module::Service,
             // Everyone keeps their own calls, meetings and to-dos, may ask to
             // buy something and may comment on what they can see.
-            E::Activity | E::Requisition | E::Comment => Module::Dashboard,
+            // Documents: who may see them depends on their record (see
+            // `files::may_see_attachment`).
+            E::Activity | E::Requisition | E::Comment | E::Attachment => Module::Dashboard,
             E::Vendor | E::PurchaseOrder => Module::Purchasing,
             E::Product | E::Warehouse | E::StockMove => Module::Inventory,
             E::Bom | E::WorkOrder | E::Inspection | E::Equipment | E::MaintenanceOrder => Module::Manufacturing,
@@ -442,6 +444,7 @@ impl Database {
             }
         }
         keep_only(&mut d.comments, |c| role.sees(c.record_kind));
+        keep_only(&mut d.attachments, |a| crate::files::may_see_attachment(u, a));
         d
     }
 
@@ -464,6 +467,7 @@ impl Database {
             description: j.description.clone(),
             requirements: j.requirements.clone(),
             questions: j.questions.iter().map(|q| JobQuestion { must_be: String::new(), ..q.clone() }).collect(),
+            resume_optional: j.resume_optional,
             ..Default::default()
         });
         let jobs: Vec<Job> = jobs.collect();

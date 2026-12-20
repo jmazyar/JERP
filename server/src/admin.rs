@@ -198,6 +198,8 @@ fn settings(app: &App) -> Vec<Value> {
         ("JERP_LISTEN", setting("JERP_LISTEN", "0.0.0.0:8080")),
         ("JERP_LOG", setting("JERP_LOG", "text")),
         ("JERP_MAX_REQUEST_MB", setting("JERP_MAX_REQUEST_MB", "256")),
+        ("JERP_MAX_FILE_MB", (app.cfg.files.per_file / jerp_core::files::MB).to_string()),
+        ("JERP_MAX_UPLOAD_MB", (app.cfg.files.per_request / jerp_core::files::MB).to_string()),
         ("JERP_METRICS_TOKEN", set("JERP_METRICS_TOKEN")),
         ("JERP_BACKUP_DIR", b.dir.display().to_string()),
         ("JERP_BACKUP_EXPORT_AT", b.export_at.map(|t| t.format("%H:%M").to_string()).unwrap_or_else(|| "off".into())),
@@ -526,7 +528,7 @@ async fn restore(app: &App, name: &str, token: Option<&str>) -> (Result<String, 
         Err(e) => return (Err(blocking_err(e)), 0, None),
     };
     let env = Envelope { user: String::new(), now: String::new(), cmd };
-    let request = ExecRequest { env, rev: String::new(), request_id: uuid::Uuid::new_v4().to_string(), hash, since: None };
+    let request = ExecRequest { env, rev: String::new(), request_id: uuid::Uuid::new_v4().to_string(), hash, since: None, files: Vec::new() };
     let (done, rev, _, checkpoint) = replace_all(app, backup::BEFORE_RESTORE, token, request).await;
     match (done.result, checkpoint) {
         (Ok(_), Some(checkpoint)) => {

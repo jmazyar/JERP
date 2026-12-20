@@ -55,7 +55,8 @@ pub(super) fn check(db: &Database, snap: &Snapshot) -> AreaReport {
                     broken.push((field.to_string(), target, id));
                 }
             });
-            if *kind == EntityKind::Comment {
+            // Comments and documents belong to a record of any kind.
+            if matches!(*kind, EntityKind::Comment | EntityKind::Attachment) {
                 let rk = v.get("record_kind").and_then(|x| x.as_str()).and_then(EntityKind::parse);
                 let rid = v.get("record_id").and_then(|x| x.as_u64());
                 if let (Some(k), Some(id)) = (rk, rid) {
@@ -72,7 +73,9 @@ pub(super) fn check(db: &Database, snap: &Snapshot) -> AreaReport {
             let critical = posted(*kind, v);
             for (field, target, tid) in broken {
                 let what = crate::schema::humanize(target.as_str()).to_lowercase();
-                let fix = if critical {
+                let fix = if *kind == EntityKind::Attachment {
+                    format!("Restore the {what} from a backup. Until then nobody can open this document: it is only listed with its record.")
+                } else if critical {
                     format!("Restore the missing {what} from a backup, or reverse this document and enter it again with an existing {what}.")
                 } else {
                     format!("Choose an existing {what} on this record, or clear the field.")

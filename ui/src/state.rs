@@ -247,7 +247,7 @@ impl Page {
             E::BankTransaction => Page::Bank,
             E::Budget => Page::Budgets,
             E::Review => Page::Reviews,
-            E::Comment => Page::Dashboard,
+            E::Comment | E::Attachment => Page::Dashboard,
         }
     }
 }
@@ -646,12 +646,18 @@ impl AppState {
     /// Like [`run`](Self::run), for a form opened at server revision `base`:
     /// the company server refuses to save over a colleague's newer changes.
     pub fn run_from(self, base: Option<u64>, cmd: Command, on_ok: impl FnOnce(Outcome) + 'static) {
+        self.run_files(base, cmd, Vec::new(), on_ok)
+    }
+
+    /// Like [`run_from`](Self::run_from), with the contents of the documents
+    /// the command names (an application with its CV, an attached contract).
+    pub fn run_files(self, base: Option<u64>, cmd: Command, files: Vec<Vec<u8>>, on_ok: impl FnOnce(Outcome) + 'static) {
         let user = self.username();
         self.pending.update_untracked(|n| *n += 1);
         self.busy.set(true);
         leptos::task::spawn_local(async move {
             let audit_after = self.last_audit_id();
-            let res = api::exec(user, cmd, base, audit_after).await;
+            let res = api::exec(user, cmd, base, audit_after, files).await;
             self.pending.update_untracked(|n| *n = n.saturating_sub(1));
             if self.pending.get_untracked() == 0 {
                 self.busy.set(false);

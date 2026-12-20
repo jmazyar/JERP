@@ -120,6 +120,7 @@ record!(BankTransaction, bank_transactions, BankTransaction);
 record!(Budget, budgets, Budget);
 record!(Review, reviews, Review);
 record!(Comment, comments, Comment);
+record!(Attachment, attachments, Attachment);
 
 /// Runs `$e` with `$t` bound to the concrete type behind an [`EntityKind`].
 macro_rules! with_type {
@@ -176,6 +177,7 @@ macro_rules! with_type {
             EntityKind::Budget => { type $t = Budget; $e }
             EntityKind::Review => { type $t = Review; $e }
             EntityKind::Comment => { type $t = Comment; $e }
+            EntityKind::Attachment => { type $t = Attachment; $e }
         }
     };
 }
@@ -648,12 +650,47 @@ impl Hooks for Bom {
         if self.components.iter().any(|c| c.product_id == self.product_id) {
             return Err("A product cannot be a component of itself".into());
         }
+        if let Some(part) = self.cycle_through(db) {
+            let name = |id: Id| db.get::<Product>(id).map(|p| p.name.clone()).unwrap_or_else(|| format!("#{id}"));
+            let made = self.product_id.map(name).unwrap_or_default();
+            return Err(format!(
+                "{} is made from {made} (through its own bill of materials), so {made} cannot contain it: the bills of materials would go round in a circle",
+                name(part)
+            ));
+        }
         if self.name.trim().is_empty() {
             if let Some(p) = self.product_id.and_then(|id| db.get::<Product>(id)) {
                 self.name = format!("BOM {}", p.name);
             }
         }
         Ok(())
+    }
+}
+
+impl Bom {
+    /// The component through which this bill of materials would contain its
+    /// own product again, via the bills of materials of its components.
+    fn cycle_through(&self, db: &Database) -> Option<Id> {
+        let target = self.product_id?;
+        let mut parts: std::collections::BTreeMap<Id, Vec<Id>> = std::collections::BTreeMap::new();
+        for b in db.boms.iter().filter(|b| b.id != self.id) {
+            if let Some(p) = b.product_id {
+                parts.entry(p).or_default().extend(b.components.iter().filter_map(|c| c.product_id));
+            }
+        }
+        for first in self.components.iter().filter_map(|c| c.product_id) {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut todo = vec![first];
+            while let Some(p) = todo.pop() {
+                if p == target {
+                    return Some(first);
+                }
+                if seen.insert(p) {
+                    todo.extend(parts.get(&p).into_iter().flatten().copied());
+                }
+            }
+        }
+        None
     }
 }
 
@@ -859,7 +896,7 @@ impl Hooks for Asset {
     fn title(&self) -> String {
         format!("{} {}", self.code, self.name)
     }
-    fn check(&mut self, _db: &Database) -> Result<(), String> {
+    fn check(&mut self, db: &Database) -> Result<(), String> {
         required(&self.name, "Name")?;
         required(&self.purchase_date, "Purchase date")?;
         if self.cost <= 0.0 {
@@ -870,6 +907,19 @@ impl Hooks for Asset {
         }
         if self.useful_life_months == 0 {
             return Err("Useful life (months) is required".into());
+        }
+        // Depreciation already in the books was worked out from these.
+        if let Some(o) = db.get::<Asset>(self.id).filter(|o| o.depreciated()) {
+            if o.cost != self.cost
+                || o.salvage_value != self.salvage_value
+                || o.useful_life_months != self.useful_life_months
+                || o.purchase_date != self.purchase_date
+            {
+                return Err(format!(
+                    "{} has been depreciated (last month {}): its cost, salvage value, useful life and purchase date can no longer change. Set it to Disposed and enter it again instead.",
+                    o.code, o.last_depreciation_period
+                ));
+            }
         }
         Ok(())
     }
@@ -1770,5 +1820,22 @@ impl Hooks for Comment {
             self.record_kind = o.record_kind;
             self.record_id = o.record_id;
         }
+    }
+}
+
+impl Hooks for Attachment {
+    fn title(&self) -> String {
+        self.name.clone()
+    }
+    fn check(&mut self, db: &Database) -> Result<(), String> {
+        crate::files::check_described(&self.name, &self.mime, self.size, &self.sha256)?;
+        if !crate::files::attachable(self.record_kind) || self.record_id == 0 {
+            return Err("A document must belong to a record".into());
+        }
+        let on = self.record_id;
+        if !with_type!(self.record_kind, T => db.get::<T>(on).is_some()) {
+            return Err("The record for this document no longer exists".into());
+        }
+        Ok(())
     }
 }

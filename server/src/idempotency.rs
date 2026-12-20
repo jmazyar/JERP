@@ -105,6 +105,7 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::ApproveProjectTime { .. }
         | C::HireCandidate { .. }
         | C::Apply { .. }
+        | C::Attach { .. }
         | C::SetPassword { .. }
         | C::UpdateSettings { .. } => false,
     }

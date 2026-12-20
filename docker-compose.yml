@@ -48,6 +48,8 @@ services:
       JERP_LOG: ${JERP_LOG:-text}
       JERP_METRICS_TOKEN: ${JERP_METRICS_TOKEN:-}
       JERP_MAX_REQUEST_MB: ${JERP_MAX_REQUEST_MB:-256}
+      JERP_MAX_FILE_MB: ${JERP_MAX_FILE_MB:-10}
+      JERP_MAX_UPLOAD_MB: ${JERP_MAX_UPLOAD_MB:-25}
       TZ: ${JERP_TIMEZONE:-UTC}
       # Portable JERP backups (exports) written by the server, next to the
       # database dumps of the backup service. Empty JERP_BACKUP_EXPORT_AT: none.

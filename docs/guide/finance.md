@@ -12,10 +12,10 @@
 |---|---|
 | **Customer invoices** / **Vendor bills** | Create, post, cancel (credit note) and pay documents. The **Open** column shows what is still unpaid. Overdue items are flagged. |
 | **Payments** | Every incoming and outgoing payment with its reference. Refunds to customers, salary payments and maintenance costs are listed too, so their bank lines can be matched. |
-| **Journal entries** | Manual bookings such as accruals or corrections. Debits must equal credits before you can **Post**. Use **Reverse** to undo a posted manual entry. |
+| **Journal entries** | Manual bookings such as accruals or corrections. Debits must equal credits before you can **Post**. Use **Reverse** to undo a posted manual entry. The control accounts *1100 Accounts receivable*, *1200 Inventory*, *2000 Accounts payable* and *2050 GR/IR clearing* cannot be posted to by hand: only their documents (invoices, credit notes and payments; stock moves; bills and vendor payments; goods receipts and purchase-order bills) post there, so they always agree with the open items. Balances taken over from a previous system are entered as the open invoices and bills, and stock as a stock adjustment. |
 | **Chart of accounts** | Accounts with live balances. Add your own. Accounts that are in use cannot be deleted. The accounts JERP posts to itself keep their code and type; you can rename them. |
 | **Cost centers** | Tag lines with a department or cost center for analysis. |
-| **Fixed assets** | Register equipment with cost, salvage value and useful life. **Run depreciation** charges all active assets up to the chosen month, including months skipped since the last run. Months that have not started yet are refused. |
+| **Fixed assets** | Register equipment with cost, salvage value and useful life. **Run depreciation** charges all active assets up to the chosen month, including months skipped since the last run. Months that have not started yet are refused. An asset taken over with **Accumulated depreciation** counts as depreciated for as many months as that amounts to; its first run charges every month after those, never more than its remaining value. Once an asset has been depreciated, its cost, salvage value, useful life and purchase date are fixed and it cannot be deleted: set it to *Disposed* instead. |
 
 ## Bank reconciliation
 
@@ -28,7 +28,7 @@
 3. JERP matches each line to a payment with the same amount and direction, preferring the one whose number or document appears in the reference. Click **Auto-match** to try again later.
 4. Open an **Unmatched** line:
    - **Match** it to one of the suggested payments (those with the same amount are marked), or
-   - **Book directly** to an account, for example *6800 Bank charges* for fees or *4900 Other income* for interest. A journal entry against the bank account is posted.
+   - **Book directly** to an account, for example *6800 Bank charges* for fees or *4900 Other income* for interest. A journal entry against the bank account is posted. Money for an invoice or bill is matched to its payment instead: the control accounts (receivables, payables, inventory, GR/IR) are refused here.
 5. **Undo** on a matched or booked line releases it again (a booked line's journal entry is reversed).
 
 The key figures show the bank balance in the books, open statement lines and payments that no statement has confirmed yet.
@@ -54,10 +54,10 @@ Open **Financial reports** and pick a tab:
 - **Trial balance:** debit and credit totals for every account.
 - **Receivables aging / Payables aging:** open amounts by age (current, 1–30, 31–60, 61–90, 90+ days).
 - **Sales:** net sales by customer: invoices minus credit notes.
-- **VAT return:** net sales and output VAT, net purchases and input VAT, and the amount to pay (or reclaim) for the period, straight from the ledger.
+- **VAT return:** net sales and output VAT, net purchases and input VAT, and the amount to pay (or reclaim) for the period, straight from the ledger. Paying the VAT to the tax office (a bank line booked to *2100 Output VAT*) or setting input against output VAT (a journal entry only between *1400*, *2100* and the bank) is a settlement, not a sale or purchase: it is left out, so it does not shrink the next return.
 - **Budget vs actual:** see [Budgets](#budgets).
 
-Use the period buttons (**This month**, **This quarter**, **This year**, **Last year**) or enter your own dates. **Export CSV** and **Print** work on every tab.
+Use the period buttons (**This month**, **This quarter**, **This year**, **Last year**) or enter your own dates. **Export CSV** and **Print** work on every tab. How the CSV files are written is set in [Company settings](administration.md#company-settings).
 
 ## Period closing
 

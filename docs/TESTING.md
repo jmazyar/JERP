@@ -78,6 +78,9 @@ must pass validation, and the integrity check must find nothing critical.
 | `goods_that_never_left_stock_…`, `an_order_is_invoiced_at_its_confirmed_prices`, `impossible_discounts_…` | Stock only takes back what was delivered. Confirmed prices hold. Discounts and tax rates must make sense. |
 | `reversing_an_entry_…`, `sales_and_vat_reports_agree_with_the_ledger` | Reports by cost center, sales by customer and the VAT return match the ledger after cancellations and credit notes. |
 | `unbalanced_journal_entries_cannot_be_posted` | Debits must equal credits before an entry is posted. |
+| `paying_vat_leaves_the_next_return_alone`, `control_accounts_take_no_postings_by_hand`, `invoices_and_bills_of_zero_or_less_…` | Paying or settling VAT doesn't shrink the next VAT return. Receivables, payables, inventory and GR/IR take no journal entries or bank bookings by hand. Invoices and bills must come to more than zero. |
+| `depreciation_catches_up_…`, `taken_over_assets_…`, `depreciated_assets_keep_their_figures` | Depreciation charges every month due, also for assets taken over with earlier depreciation, never beyond the remaining value. A depreciated asset keeps its cost, life and date and can't be deleted. |
+| `bills_of_materials_cannot_contain_their_own_product` | Bills of materials can't go round in a circle, directly or through components. |
 | `lead_to_quote` | A lead becomes an opportunity, then a quote. The same lead can't be converted twice. |
 | `hire_to_payroll` | Hiring creates the employee. Payroll creates payslips and never creates them twice for a period. |
 | `british_payroll_…`, `american_contributions_…`, `chinese_payroll_…` | Payroll by the rules of a country, against amounts worked out by hand: refunds during the year, yearly limits, rising brackets. |
@@ -159,6 +162,9 @@ This test runs against a real PostgreSQL server. It checks:
 - two people editing the same record;
 - workflow actions on a record that changed in the meantime;
 - colleagues' changes reaching the screen;
+- job applications with documents (CV required, wrong types and sizes
+  refused, only applications accepted without signing in) and who may
+  download, attach and delete documents;
 - sign-out.
 
 It also checks the reliability guarantees:
@@ -199,6 +205,8 @@ Chromium with two signed-in users, and an iPhone in Safari's engine (WebKit). It
 - colleagues' changes appearing without a reload;
 - period closing;
 - the server console, including making a backup;
+- applying on the careers page with a CV, a fake PDF refused before sending,
+  and recruiters downloading the CV from the candidate;
 - approving hours, and on the iPhone: every page fits the screen, entering time, staying signed in, the home-screen icon;
 - the integrity check;
 - idle sign-out that hides the data;

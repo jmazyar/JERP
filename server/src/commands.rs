@@ -2,6 +2,7 @@
 //! the database, and taken back when it could not be saved.
 
 use axum::http::StatusCode;
+use jerp_core::files::{released_files, FileContent};
 use jerp_core::{Command, Delta, EntityKind, Envelope, ExecResult, Id, Outcome, SyncResult, Undo, User};
 
 use crate::api::{failure, Failure};
@@ -29,6 +30,8 @@ pub struct ExecRequest {
     /// The revision on screen and the newest audit entry there: reply with
     /// the changes since then instead of all the data.
     pub since: Option<(String, String)>,
+    /// The contents of the documents the command adds, checked already.
+    pub files: Vec<FileContent>,
 }
 
 /// The result of one command.
@@ -67,7 +70,7 @@ pub async fn execute(app: &App, data: &mut Data, user: Option<User>, token: Opti
 }
 
 async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Option<&str>, r: ExecRequest) -> Result<Done, Failure> {
-    let ExecRequest { mut env, rev, request_id, hash, since } = r;
+    let ExecRequest { mut env, rev, request_id, hash, since, files } = r;
     // The reply carries the data after the command: everything, or (when the
     // screen said which revision it shows) only what changed since.
     let view = |data: &Data, user: Option<&User>, outcome: Outcome| match &since {
@@ -116,6 +119,10 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
     // The engine takes back a failed command itself.
     let (outcome, undo) = data.db.execute_undoable(env).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let settings_changed = data.db.settings != *undo.before().settings();
+    // Contents no document uses any more go with the change (a candidate
+    // anonymized, a record deleted); those of new documents come with it.
+    let released = released_files(undo.before(), &data.db);
+    let file_changes = pg::FileChanges { new: &files, released: &released };
     let next = data.rev + 1;
     let outcome_json = serde_json::to_string(&outcome).unwrap_or_default();
     let request = user
@@ -123,7 +130,7 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
         .filter(|_| !request_id.is_empty())
         .map(|u| pg::Request { id: &request_id, user: u.id, hash: &hash, outcome: &outcome_json });
     let mut changed = 0;
-    match data.store.write(&data.db, next, request, Some(undo.before())).await {
+    match data.store.write(&data.db, next, request, Some(undo.before()), file_changes).await {
         Ok(Some(keys)) => {
             changed = keys.len();
             data.saved(keys, next);

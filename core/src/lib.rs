@@ -25,6 +25,8 @@
 //!   and service cases
 //! * [`ops`]     – bank reconciliation, dunning, budgets, VAT, price lists,
 //!   returns, contracts, requisitions, MRP, maintenance, project billing
+//! * [`files`]   – documents attached to records: checking uploaded files,
+//!   who may see them, and which stored contents a command released
 //! * [`schema`]  – field metadata used to render generic forms and tables
 //! * [`seed`]    – realistic demo data
 //! * [`auth`]    – password hashing, role based access control and the
@@ -37,6 +39,7 @@
 pub mod auth;
 pub mod crm;
 pub mod db;
+pub mod files;
 pub mod finance;
 pub mod hiring;
 pub mod integrity;
@@ -61,6 +64,7 @@ pub mod validation;
 pub use auth::*;
 pub use crm::*;
 pub use db::*;
+pub use files::{FileLimits, NewFile};
 pub use hiring::*;
 pub use model::*;
 pub use ops::*;

@@ -22,10 +22,10 @@ Anyone can ask for something to be bought; a buyer turns approved requests into 
 2. **Purchase orders → New**: choose the vendor, the warehouse and the lines, then click **Save**. The status is *Draft*.
 3. Click **Send to vendor**. The status becomes *Ordered*.
 4. When the goods arrive, click **Receive goods**. Stock goes up, the moving-average cost is updated, and the value is booked against the *GR/IR clearing* account. Click **New inspection** to record an incoming quality check.
-5. When the supplier's invoice arrives, click **Create bill**. Check it under **Vendor bills** and click **Post**.
+5. When the supplier's invoice arrives, click **Create bill**. The bill is created with the order's lines and **posted at once** (GR/IR clearing and input VAT against payables); compare it with the supplier's invoice under **Vendor bills**. If they differ, cancel the bill (the order goes back to *Received*), settle the difference with the supplier, and click **Create bill** again.
 6. To pay, open the bill and click **Pay bill**.
 
-Bills for things that are not stock, such as rent or utilities, can be entered directly under **Vendor bills → New** with an expense account on each line.
+Bills for things that are not stock, such as rent or utilities, can be entered directly under **Vendor bills → New** with their expense account. They start as drafts: check them and click **Post**. A bill must come to more than zero; a supplier's credit note is not entered as a negative bill.
 
 ---
 
@@ -52,7 +52,7 @@ Bills for things that are not stock, such as rent or utilities, can be entered d
 
 <img src="../icons/manufacturing.svg" width="40" align="right"/>
 
-1. **Bills of materials → New**: choose the finished product, the quantity produced, and the components with their quantities.
+1. **Bills of materials → New**: choose the finished product, the quantity produced, and the components with their quantities. A product cannot contain itself, not even through the bill of materials of one of its components: JERP names the component that closes the circle.
 2. Open the BOM and click **New work order**, or use **Work orders → New**. Enter how many to produce and the warehouse.
 3. Click **Start** when production begins. This step is optional.
 4. Click **Complete**. JERP consumes the components, adds the finished goods to stock at the summed component cost, and books the value move. Services on the bill of materials (labour, for example) are for information: nothing is consumed and their cost is not added.

@@ -19,10 +19,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use jerp_core::{Command, Database, Delta, EntityKind, Envelope, ExecResult, Id, LoginResult, Module, SyncResult, User};
+use jerp_core::files::{base64_decode, clean_name, may_see_attachment, receive_files, released_files};
+use jerp_core::{Attachment, Command, Database, Delta, EntityKind, Envelope, ExecResult, FileLimits, Id, LoginResult, Module, SyncResult, User};
 use tauri::Manager;
 
-use sqlite::Store;
+use sqlite::{FileChanges, Store};
 
 /// The data in memory and the database it is saved to, behind one lock so
 /// they can never get out of step.
@@ -105,11 +106,19 @@ fn logout(state: tauri::State<'_, AppData>) -> Result<String, String> {
 }
 
 /// With `audit_after` (the newest audit entry on screen) the reply holds only
-/// what changed, else all the data.
+/// what changed, else all the data. `files`: the contents of the documents
+/// the command adds, as a JSON list of base64 texts.
 #[tauri::command(async, rename_all = "snake_case")]
-fn execute(state: tauri::State<'_, AppData>, req: String, audit_after: Option<String>) -> Result<String, String> {
+fn execute(state: tauri::State<'_, AppData>, req: String, audit_after: Option<String>, files: Option<String>) -> Result<String, String> {
     let mut env: Envelope = serde_json::from_str(&req).map_err(|e| format!("Bad request: {e}"))?;
     env.now = now(); // the backend clock is authoritative
+    // The files are checked, and described from their contents, before anything runs.
+    let texts: Vec<String> = match files.as_deref().map(str::trim) {
+        None | Some("") => Vec::new(),
+        Some(json) => serde_json::from_str(json).map_err(|e| format!("Bad request: {e}"))?,
+    };
+    let contents = texts.iter().map(String::as_str).map(base64_decode).collect::<Result<Vec<_>, _>>()?;
+    let received = receive_files(&mut env.cmd, contents, &FileLimits::default())?;
     let mut g = state.lock()?;
     let inner = &mut *g;
     // The user comes from the backend session, never from the request.
@@ -130,9 +139,11 @@ fn execute(state: tauri::State<'_, AppData>, req: String, audit_after: Option<St
         }
     };
     let (mut outcome, undo) = inner.db.execute_undoable(env).inspect_err(|_| discard(&copy))?;
+    // Contents no document uses any more go with the change.
+    let released = released_files(undo.before(), &inner.db);
     let mut changed = None;
     if let Some(store) = inner.store.as_mut() {
-        match store.write_since(&inner.db, Some(undo.before())) {
+        match store.write_since(&inner.db, Some(undo.before()), FileChanges { new: &received, released: &released }) {
             Ok(keys) => changed = Some(keys),
             Err(e) => {
                 inner.db.undo(undo); // nothing was written: keep memory and disk in step
@@ -228,13 +239,7 @@ fn startup_notice(state: tauri::State<'_, AppData>) -> String {
 /// Write an export (CSV, JSON backup) to the Downloads folder.
 #[tauri::command(async)]
 fn save_file(app: tauri::AppHandle, name: String, content: String) -> Result<String, String> {
-    let dir = app
-        .path()
-        .download_dir()
-        .or_else(|_| app.path().document_dir())
-        .or_else(|_| app.path().app_data_dir())
-        .map_err(|e| e.to_string())?;
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = downloads(&app)?;
     let safe: String = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -243,6 +248,58 @@ fn save_file(app: tauri::AppHandle, name: String, content: String) -> Result<Str
     let path = dir.join(file);
     fs::write(&path, content).map_err(|e| format!("Could not write file: {e}"))?;
     Ok(path.display().to_string())
+}
+
+/// Save the contents of a document to the Downloads folder, for whoever may
+/// see its record. Returns where it was saved.
+#[tauri::command(async)]
+fn save_attachment(app: tauri::AppHandle, state: tauri::State<'_, AppData>, id: String) -> Result<String, String> {
+    let (doc, bytes) = {
+        let g = state.lock()?;
+        let user = user_of(&g.db, &g.session).ok_or("Please sign in again")?;
+        let doc: Attachment = id
+            .trim()
+            .parse::<Id>()
+            .ok()
+            .and_then(|id| g.db.get::<Attachment>(id))
+            .cloned()
+            .ok_or("This document no longer exists")?;
+        if !may_see_attachment(&user, &doc) {
+            return Err(format!("Your role ({}) cannot open this document", user.role));
+        }
+        let store = g.store.as_ref().ok_or("The company data could not be opened")?;
+        let bytes = store
+            .file(&doc.sha256)?
+            .ok_or("The file of this document is not on this device. It may have come with a backup, which holds only the list of documents.")?;
+        (doc, bytes)
+    };
+    let dir = downloads(&app)?;
+    let name = Some(clean_name(&doc.name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "document".into());
+    // Never over an existing file: "cv (2).pdf".
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) => (stem.to_string(), format!(".{ext}")),
+        None => (name.clone(), String::new()),
+    };
+    let mut path = dir.join(&name);
+    let mut n = 2;
+    while path.exists() && n < 1000 {
+        path = dir.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    fs::write(&path, bytes).map_err(|e| format!("Could not write file: {e}"))?;
+    Ok(path.display().to_string())
+}
+
+/// The folder for files the user saves: Downloads, else Documents.
+fn downloads(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().document_dir())
+        .or_else(|_| app.path().app_data_dir())
+        .map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
 }
 
 // ───────────────────────── company server ─────────────────────────
@@ -384,6 +441,7 @@ pub fn run() {
             integrity,
             startup_notice,
             save_file,
+            save_attachment,
             data_location,
             server_address,
             connect_server,

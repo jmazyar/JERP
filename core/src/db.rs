@@ -11,6 +11,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::files::NewFile;
+use crate::hiring::Application;
 use crate::model::*;
 use crate::records::{with_type, Hooks, Record};
 use crate::store::kinds;
@@ -23,7 +25,7 @@ use crate::money::SumExact;
 /// Files from a newer version are refused. Older data is not upgraded yet
 /// (nobody runs an older version); when the format changes once JERP is in
 /// use, raise this and upgrade older data in [`Database::from_value`].
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 
 /// The newest audit entries kept in memory (and on screen).
 pub const AUDIT_KEPT: usize = 5000;
@@ -89,6 +91,9 @@ pub struct Database {
     pub campaigns: Table<Campaign>,
     pub articles: Table<Article>,
     pub comments: Table<Comment>,
+    /// What describes the documents attached to records (their contents are
+    /// stored apart: see [`crate::files`]).
+    pub attachments: Table<Attachment>,
     // projects
     pub projects: Table<Project>,
     pub tasks: Table<Task>,
@@ -249,7 +254,13 @@ pub enum Command {
         answers: Vec<QuestionAnswer>,
         #[serde(default)]
         consent: bool,
+        /// The CV, a cover letter, certificates: their contents travel next
+        /// to the command and are checked by the backend that receives them.
+        #[serde(default)]
+        documents: Vec<NewFile>,
     },
+    /// Attach a document to a record (its contents travel next to the command).
+    Attach { kind: EntityKind, id: Id, file: NewFile },
     // admin
     SetPassword { user_id: Id, password: String },
     UpdateSettings { settings: Settings },
@@ -334,6 +345,8 @@ impl Command {
             | C::PayPayroll { .. }
             | C::UndoPayroll { .. }
             | C::Apply { .. }
+            // A document does not change its record: no conflict with a colleague's edit.
+            | C::Attach { .. }
             | C::UpdateSettings { .. }
             | C::ResetDemo
             | C::ClearAll
@@ -405,6 +418,7 @@ impl Command {
             C::UndoPayroll { .. } => "Undo payroll".into(),
             C::HireCandidate { .. } => "Hire candidate".into(),
             C::Apply { .. } => "Job application".into(),
+            C::Attach { .. } => "Attach document".into(),
             C::SetPassword { .. } => "Set password".into(),
             C::UpdateSettings { .. } => "Update settings".into(),
             C::ResetDemo => "Reset demo data".into(),
@@ -470,6 +484,7 @@ impl Command {
             | C::AnonymizeCandidate { .. }
             | C::PurgeCandidates { .. } => Module::Recruiting,
             C::UpdateSettings { .. } | C::ResetDemo | C::ClearAll | C::Import { .. } => Module::Admin,
+            C::Attach { kind, .. } => kind.module(),
             C::SetPassword { .. } | C::Apply { .. } => return None,
         })
     }
@@ -622,6 +637,10 @@ impl Database {
                 crate::seed::ENGINE_ACCOUNTS.contains(&code.as_str()).then(|| "JERP posts to it automatically".into())
             }
             EntityKind::Candidate => self.get::<Candidate>(id)?.employee_id.map(|_| "the candidate has been hired".into()),
+            EntityKind::Asset => self
+                .get::<Asset>(id)
+                .filter(|a| a.depreciated())
+                .map(|_| "it has been depreciated and its depreciation is in the books; set it to Disposed instead".into()),
             _ => None,
         }
     }
@@ -674,6 +693,9 @@ impl Database {
         match (kind, id) {
             (EntityKind::Product, Some(id)) if self.on_hand(id, None) != 0.0 => vec!["cost_price"],
             (EntityKind::Account, Some(id)) if self.kept_because(kind, id).is_some() => vec!["code", "kind"],
+            (EntityKind::Asset, Some(id)) if self.get::<Asset>(id).is_some_and(|a| a.depreciated()) => {
+                vec!["purchase_date", "cost", "salvage_value", "useful_life_months"]
+            }
             (EntityKind::Project, _) => self.fixed_project_fields(user, id),
             (EntityKind::Customer, _) if !user.role.can(Module::Finance) => vec!["credit_limit"],
             _ => Vec::new(),
@@ -1167,6 +1189,15 @@ Probation period: 6 months. Vacation: 30 days per year."
                     _ => Ok(()),
                 }
             }
+            Command::Save { kind: E::Attachment, .. } => {
+                Err("Documents are added by uploading a file and cannot be changed. Delete it and upload it again".into())
+            }
+            Command::Attach { kind, id, .. } => self.check_attach(user, *kind, *id),
+            Command::Delete { kind: E::Attachment, id } => match self.get::<Attachment>(*id) {
+                Some(a) if crate::files::may_remove_attachment(user, a) => Ok(()),
+                Some(_) => Err("You cannot delete this document".into()),
+                None => Err("This document no longer exists".into()),
+            },
             Command::Save { kind: E::Comment, .. } => {
                 let versions = versions::<Comment>(self, cmd);
                 let Some(c) = versions.first() else { return Ok(()) };
@@ -1237,6 +1268,8 @@ Probation period: 6 months. Vacation: 30 days per year."
                 let what = match kind {
                     EntityKind::Candidate => format!("candidate #{id}"),
                     EntityKind::Comment => format!("comment #{id}"),
+                    // A file name may name an applicant.
+                    EntityKind::Attachment => format!("document #{id}"),
                     _ => title,
                 };
                 Ok(Outcome::new(format!("Deleted {what}"), Some(kind), Some(id)))
@@ -1297,11 +1330,16 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::PayPayroll { period } => self.pay_payroll(&period),
             C::UndoPayroll { period } => self.undo_payroll(&period),
             C::HireCandidate { id } => self.hire_candidate(ctx, id),
-            C::Apply { job_id, first_name, last_name, email, phone, linkedin, notes, cover_letter, answers, consent } => {
+            C::Apply { job_id, first_name, last_name, email, phone, linkedin, notes, cover_letter, answers, consent, documents } => {
                 if !consent {
                     return Err("Please agree to the privacy notice to apply".into());
                 }
-                self.apply_for_job(ctx, job_id, first_name, last_name, email, phone, linkedin, notes, cover_letter, answers)
+                let application = Application { job_id, first_name, last_name, email, phone, linkedin, notes, cover_letter, answers, documents };
+                self.apply_for_job(ctx, application)
+            }
+            C::Attach { kind, id, file } => {
+                let aid = self.attach(ctx, kind, id, file)?;
+                Ok(Outcome::new(format!("Document #{aid} attached"), Some(EntityKind::Attachment), Some(aid)))
             }
             C::SetPassword { user_id, password } => {
                 self.set_password(ctx, user_id, &password)?;

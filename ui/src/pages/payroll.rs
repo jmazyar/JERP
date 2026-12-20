@@ -270,7 +270,7 @@ fn export_inputs(st: AppState, period: &str) {
         row.push(fmt::csv_text(&items.collect::<Vec<_>>().join("; ")));
         row
     });
-    st.save_file(format!("payroll-inputs-{period}.csv"), fmt::csv(&header, rows), "text/csv");
+    st.save_file(format!("payroll-inputs-{period}.csv"), fmt::csv(&header, rows, st.db.with_untracked(|d| d.settings.csv_semicolon)), "text/csv");
 }
 
 /// Read the provider's table, show what it says, and book it.
@@ -385,7 +385,7 @@ fn payment_file(st: AppState, period: &str) {
         row.extend([fmt::csv_num(t.amount), currency.clone(), fmt::csv_text(&format!("Salary {period} {}", t.payslip))]);
         row
     });
-    st.save_file(format!("salaries-{period}.csv"), fmt::csv(&header, rows), "text/csv");
+    st.save_file(format!("salaries-{period}.csv"), fmt::csv(&header, rows, st.db.with_untracked(|d| d.settings.csv_semicolon)), "text/csv");
 }
 
 /// Every payslip of the calendar year, for the accountant or a yearly report.
@@ -412,7 +412,7 @@ fn export_year(st: AppState, period: &str) {
         "Employer contributions",
     ]
     .map(String::from);
-    st.save_file(format!("payroll-{year}.csv"), fmt::csv(&header, rows.into_iter()), "text/csv");
+    st.save_file(format!("payroll-{year}.csv"), fmt::csv(&header, rows.into_iter(), st.db.with_untracked(|d| d.settings.csv_semicolon)), "text/csv");
 }
 
 /// The payroll rules, with templates to start from.

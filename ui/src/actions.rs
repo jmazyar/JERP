@@ -95,8 +95,13 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
                 a.push(cancel("quotation"));
             }
             "Confirmed" => {
-                a.push(run("Deliver", "truck", true, Command::DeliverSalesOrder { id }));
-                a.push(run("Invoice", "receipt", false, Command::InvoiceSalesOrder { id }));
+                // Services only: nothing to ship, so the order is invoiced straight away.
+                let lines: Vec<jerp_core::DocLine> = serde_json::from_value(v["lines"].clone()).unwrap_or_default();
+                if d.stock_needs(&lines).is_empty() {
+                    a.push(run("Create invoice", "receipt", true, Command::InvoiceSalesOrder { id }));
+                } else {
+                    a.push(run("Deliver", "truck", true, Command::DeliverSalesOrder { id }));
+                }
                 a.push(print());
                 a.push(cancel("order"));
             }

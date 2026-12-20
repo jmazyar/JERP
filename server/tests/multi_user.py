@@ -19,6 +19,7 @@ database. Optional shell commands enable more tests:
 The server's backup folder (JERP_BACKUP_DIR) must be writable.
 """
 
+import base64
 import http.client
 import http.cookiejar
 import json
@@ -70,6 +71,22 @@ class Client:
         self.audit = max([a["id"] for a in db["audit_log"]], default=0)
         return db
 
+    def apply(self, cmd, files=()):
+        """Send a job application with its documents, like the careers page."""
+        args = {"req": json.dumps({"user": "", "now": "", "cmd": cmd}), "request_id": str(uuid.uuid4())}
+        if files:
+            args["files"] = sent_files(files)
+        return self.call("apply", **args)
+
+    def file(self, attachment_id):
+        """GET /files/<id>: (status, headers, contents)."""
+        req = urllib.request.Request(BASE.replace("/api/", f"/files/{attachment_id}"))
+        try:
+            r = self.opener.open(req, timeout=30)
+            return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
     def load(self):
         status, rev, body = self.call("load")
         self.rev = rev
@@ -86,13 +103,16 @@ class Client:
         self.rev = max(self.rev, rev)
         self.audit = max([self.audit] + [a["id"] for a in delta["db"]["audit_log"]])
 
-    def run(self, cmd, base=SCREEN, request_id=NEW_ID, sync=False):
+    def run(self, cmd, base=SCREEN, request_id=NEW_ID, sync=False, files=None):
         """Run a command; `base` is the revision the screen was opened at
         (None: send none). `request_id`: a new one by default (None: send
-        none). `sync`: ask for the changes only, like the web app."""
+        none). `sync`: ask for the changes only, like the web app. `files`:
+        the contents of the documents the command names, in its order."""
         if request_id is NEW_ID:
             request_id = str(uuid.uuid4())
         args = {"req": json.dumps({"user": "", "now": "", "cmd": cmd})}
+        if files:
+            args["files"] = sent_files(files)
         if base is SCREEN:
             base = self.rev
         if base is not None:
@@ -108,6 +128,101 @@ class Client:
                 self.seen(rev, body["delta"])
             self.rev = rev
         return status, body
+
+
+def sent_files(contents):
+    """File contents as the web app sends them: a JSON list of base64 texts."""
+    return json.dumps([base64.b64encode(c).decode() for c in contents])
+
+
+def tiny_pdf(text):
+    """A small but real PDF (one empty page and a comment)."""
+    return (
+        b"%PDF-1.4\n% " + text.encode() + b"\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\n"
+        b"trailer << /Root 1 0 R >>\n%%EOF\n"
+    )
+
+
+TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+
+
+def answers_for(job):
+    """Answers that pass a job's screening questions."""
+    out = []
+    for q in job.get("questions") or []:
+        if not q.get("question", "").strip():
+            continue
+        a = {"YesNo": q.get("must_be") or "Yes", "Number": "99"}.get(q.get("kind"), "Because")
+        out.append({"question": q["question"], "answer": a, "passed": False})
+    return out
+
+
+def application(job, email, documents):
+    return {"type": "Apply", "job_id": job["id"], "first_name": "Ada", "last_name": "Applicant", "email": email,
+            "phone": "", "linkedin": "", "notes": "", "cover_letter": "Typed letter", "answers": answers_for(job),
+            "consent": True, "documents": documents}
+
+
+def documents(admin, hannah, paul, public):
+    """Applications with documents, and who may open them."""
+    anon = Client()
+    job = next(j for j in public["jobs"] if not j.get("resume_optional"))
+    cv = tiny_pdf("CV of Ada Applicant")
+    status, _, body = anon.apply(application(job, "ada-nocv@example.com", []))
+    check(status != 200 and "CV" in body, f"an application without the CV the job asks for is refused ({status})")
+    status, _, body = anon.apply(application(job, "ada-fake@example.com", [{"name": "cv.pdf", "category": "Resume"}]), [b"MZ\x90\x00 not a pdf"])
+    check(status == 422 and "PDF" in body, f"a file that is not what its name says is refused ({status})")
+    status, _, body = anon.apply(application(job, "ada-svg@example.com", [{"name": "cv.svg", "category": "Resume"}]), [b"<svg onload='alert(1)'/>"])
+    check(status == 422, f"other file types (SVG, HTML) are refused ({status})")
+    big = b"%PDF-1.4\n" + b"0" * (11 * 1024 * 1024)
+    status, _, body = anon.apply(application(job, "ada-big@example.com", [{"name": "cv.pdf", "category": "Resume"}]), [big])
+    check(status in (413, 422) and "MB" in body, f"a file larger than the limit is refused ({status})")
+    status, _, body = anon.apply(application(job, "ada-count@example.com", [{"name": "cv.pdf", "category": "Resume"}]), [cv, cv])
+    check(status == 422, f"the files must match the documents the application names ({status})")
+    status, _, body = anon.call("apply", req=json.dumps({"user": "", "now": "", "cmd": {"type": "Delete", "kind": "Customer", "id": 1}}))
+    check(status == 400, f"only applications are accepted at /api/apply ({status})")
+
+    docs = [{"name": "../../Ada CV.pdf", "category": "Resume"}, {"name": "certificate.png", "category": "Certificate"}]
+    status, _, body = anon.apply(application(job, "ada@example.com", docs), [cv, TINY_PNG])
+    check(status == 200, f"an application with a CV and a certificate goes through ({status} {body[:200]})")
+    data = admin.load()
+    cand = next(c for c in data["candidates"] if c["email"] == "ada@example.com")
+    files = [a for a in data["attachments"] if a["record_kind"] == "Candidate" and a["record_id"] == cand["id"]]
+    names = sorted(a["name"] for a in files)
+    check(names == ["Ada CV.pdf", "certificate.png"], f"recruiters see the documents under safe names ({names})")
+    pdf = next(a for a in files if a["name"].endswith(".pdf"))
+    check(pdf["mime"] == "application/pdf" and pdf["size"] == len(cv), "type and size come from the contents")
+
+    status, headers, got = admin.file(pdf["id"])
+    check(status == 200 and got == cv, f"recruiters download the CV as it was sent ({status})")
+    check((headers.get("content-disposition") or "").startswith("attachment"), "documents are always downloaded, never shown in the browser")
+    check(headers.get("x-content-type-options") == "nosniff", "browsers may not guess another type")
+    check(paul.file(pdf["id"])[0] == 403, "an employee cannot download a candidate's CV")
+    check(not any(a["record_kind"] == "Candidate" for a in paul.load()["attachments"]), "nor see that it exists")
+    check(Client().file(pdf["id"])[0] == 401, "signed-out visitors cannot download documents")
+    check(admin.file(999999)[0] == 404, "a document that does not exist is a 404")
+
+    customer = data["customers"][0]
+    contract = b"Signed framework agreement\n"
+    attach = {"type": "Attach", "kind": "Customer", "id": customer["id"], "file": {"name": "agreement.txt", "category": "Contract"}}
+    status, _ = Client().run(attach, files=[contract])
+    check(status != 200, f"signed-out visitors cannot attach documents ({status})")
+    status, out = admin.run(attach, files=[contract])
+    check(status == 200, f"staff attach a document to a customer ({status})")
+    doc_id = out["outcome"]["id"] if status == 200 else 0
+    check(admin.file(doc_id)[2] == contract, "and download it again")
+    status, _ = paul.run({"type": "Delete", "kind": "Attachment", "id": doc_id})
+    check(status != 200, f"a role that cannot see the customer cannot delete its document ({status})")
+    status, _ = admin.run({"type": "Delete", "kind": "Attachment", "id": doc_id})
+    check(status == 200 and admin.file(doc_id)[0] == 404, "deleting a document removes it")
+
+    status, _ = admin.run({"type": "AnonymizeCandidate", "id": cand["id"]})
+    left = [a for a in admin.load()["attachments"] if a["record_kind"] == "Candidate" and a["record_id"] == cand["id"]]
+    check(status == 200 and not left and admin.file(pdf["id"])[0] == 404, "anonymizing a candidate deletes the documents")
 
 
 def ready():
@@ -290,6 +405,9 @@ def main():
     check(status == 200 and d["full"] and d["db"]["journal_entries"], "after a role change, the screen gets everything the new role may see")
     watcher.load()
     watcher.run({"type": "Save", "kind": "User", "record": dict(me, role="Employee")})
+
+    print("Documents and job applications")
+    documents(admin, hannah, paul, public)
 
     print("Files of the web app")
     site = BASE.replace("/api/", "/")

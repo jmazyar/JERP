@@ -96,6 +96,35 @@ impl Throttle {
     }
 }
 
+/// Job applications sent from one address in [`WINDOW`]: applications
+/// may carry files, so nobody can fill the server's disk or memory by
+/// sending them by the hundred. Generous for an office behind one address.
+const APPLICATIONS_PER_ADDRESS: u32 = 30;
+
+/// Job applications lately, per address (counted when they arrive, accepted
+/// or not). The counts live in memory: a restart forgets them.
+#[derive(Default)]
+pub struct Applications(Mutex<HashMap<IpAddr, (u32, Instant)>>);
+
+impl Applications {
+    /// Count an application from `from`. `Err`: too many, with the time to wait.
+    pub fn attempt(&self, from: IpAddr) -> Result<(), Duration> {
+        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() >= REMEMBERED {
+            seen.retain(|_, (_, since)| since.elapsed() < WINDOW);
+        }
+        let count = seen.entry(from).or_insert((0, Instant::now()));
+        if count.1.elapsed() >= WINDOW {
+            *count = (0, Instant::now());
+        }
+        if count.0 >= APPLICATIONS_PER_ADDRESS {
+            return Err(WINDOW.saturating_sub(count.1.elapsed()));
+        }
+        count.0 += 1;
+        Ok(())
+    }
+}
+
 /// Who is asking. Behind the HTTPS front door (a proxy on a private address)
 /// it is the last address in `X-Forwarded-For`, the one the proxy itself saw;
 /// from anywhere else that header proves nothing and is ignored.
@@ -156,6 +185,16 @@ mod tests {
         assert!(t.attempt("someone else", ip(2)).is_ok(), "other addresses are not affected");
         t.succeeded("someone else", ip(1));
         assert!(t.attempt("admin", ip(1)).is_err(), "a sign-in does not clear the count of wrong passwords");
+    }
+
+    #[test]
+    fn applications_from_one_address_are_limited() {
+        let a = Applications::default();
+        for _ in 0..APPLICATIONS_PER_ADDRESS {
+            assert!(a.attempt(ip(1)).is_ok());
+        }
+        assert!(a.attempt(ip(1)).is_err());
+        assert!(a.attempt(ip(2)).is_ok(), "other addresses are not affected");
     }
 
     #[test]

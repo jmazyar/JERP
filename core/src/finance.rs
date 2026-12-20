@@ -8,6 +8,25 @@ use crate::model::*;
 use crate::util::*;
 use crate::money::{self, SumExact};
 
+/// Control accounts: their balance is the sum of open documents (customer
+/// invoices, vendor bills, stock, goods received but not billed), so only
+/// those documents post to them. For each, what to enter instead.
+pub(crate) const CONTROL_ACCOUNTS: [(&str, &str); 4] = [
+    ("1100", "customer invoices, credit notes (customer returns) and customer payments"),
+    ("1200", "stock adjustments, goods receipts, deliveries and work orders"),
+    ("2000", "vendor bills and vendor payments"),
+    ("2050", "goods receipts and the bills of purchase orders"),
+];
+
+/// Why an account cannot be posted to by hand, if it is a control account.
+pub(crate) fn control_account_refusal(acc: &Account) -> Option<String> {
+    let (_, docs) = CONTROL_ACCOUNTS.iter().find(|(code, _)| *code == acc.code)?;
+    Some(format!(
+        "{} {} is a control account: only {docs} post to it, so that it always agrees with the open documents. Enter the matching document instead (balances from a previous system: as invoices, bills or a stock adjustment dated before the start).",
+        acc.code, acc.name
+    ))
+}
+
 impl Database {
     // ───────────────────────── accounting core ─────────────────────────
 
@@ -188,6 +207,9 @@ impl Database {
         if je.lines.iter().any(|l| l.account_id.is_none()) {
             return Err("Every line needs an account".into());
         }
+        if let Some(why) = je.lines.iter().filter_map(|l| l.account_id.and_then(|a| self.get::<Account>(a))).find_map(control_account_refusal) {
+            return Err(why);
+        }
         let (dr, cr) = (je.total_debit(), je.total_credit());
         if dr <= 0.0 || !same_amount(dr, cr) {
             return Err(format!("Debits ({dr:.2}) must equal credits ({cr:.2})"));
@@ -207,6 +229,12 @@ impl Database {
             return Err("The invoice has no lines".into());
         }
         let (sub, tax, total) = totals(&inv.lines);
+        if money::cents(total) <= 0 {
+            return Err(format!(
+                "{} totals {total:.2}: an invoice must come to more than zero. Money owed back to a customer is a credit note (a customer return).",
+                inv.number
+            ));
+        }
         let customer = inv.customer_id.map(|c| self.title_of(EntityKind::Customer, c)).unwrap_or_default();
         let lines = vec![
             (self.acct("1100")?, total, 0.0),
@@ -230,6 +258,12 @@ impl Database {
             return Err("The bill has no lines".into());
         }
         let (sub, tax, total) = totals(&bill.lines);
+        if money::cents(total) <= 0 {
+            return Err(format!(
+                "{} totals {total:.2}: a bill must come to more than zero. Ask the vendor for a credit note instead of entering negative lines.",
+                bill.number
+            ));
+        }
         let debit = if bill.purchase_order_id.is_some() {
             self.acct("2050")?
         } else {
@@ -373,17 +407,20 @@ impl Database {
             }
             // Months in use so far, the purchase month included.
             let age = bought.map_or(1, |b| month.months_since(b) + 1);
+            let monthly = a.monthly_depreciation();
             let months = match last {
                 Some(l) => month.months_since(l),
                 None if a.accumulated_depreciation == 0.0 => age,
-                // Entered with earlier depreciation: that covers the months before.
+                // Taken over with earlier depreciation: that covers as many
+                // months as it amounts to; the months since are charged now.
+                None if monthly > 0.0 => (age - ((a.accumulated_depreciation + 0.005) / monthly).floor() as i64).max(1),
                 None => 1,
             };
             // The last month takes the rest, with the cents lost to rounding.
             let amount = if age >= i64::from(a.useful_life_months) {
                 remaining
             } else {
-                round2(a.monthly_depreciation() * months as f64).min(remaining)
+                round2(monthly * months as f64).min(remaining)
             };
             a.accumulated_depreciation = round2(a.accumulated_depreciation + amount);
             a.last_depreciation_period = period.to_string();

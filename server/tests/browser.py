@@ -186,13 +186,17 @@ def main():
         def export():
             with admin.expect_download() as d:
                 admin.get_by_role("button", name="Export for the provider").click()
-            rows = list(csv.DictReader(open(d.value.path(), encoding="utf-8-sig")))
-            assert rows and float(rows[0]["Gross"]) > 0, rows[:1]
+            # The demo company writes spreadsheet files with semicolons and decimal commas.
+            rows = list(csv.DictReader(open(d.value.path(), encoding="utf-8-sig"), delimiter=";"))
+            assert rows and gross(rows[0]) > 0, rows[:1]
             return rows
 
+        def gross(r):
+            return float(r["Gross"].replace(",", "."))
+
         def results(rows, wrong=0):
-            lines = [f"{r['Employee no.']};{float(r['Gross']):.2f};{float(r['Gross']) * .3:.2f};"
-                     f"{float(r['Gross']) - round(float(r['Gross']) * .3, 2) + wrong:.2f};100,00" for r in rows]
+            lines = [f"{r['Employee no.']};{gross(r):.2f};{gross(r) * .3:.2f};"
+                     f"{gross(r) - round(gross(r) * .3, 2) + wrong:.2f};100,00" for r in rows]
             return "Employee no;Gross;Income tax;Net;Employer contributions\n" + "\n".join(lines)
 
         rows = []
@@ -294,6 +298,65 @@ def main():
         step("his session survives closing and reopening the app", lambda: (
             phone.reload(), expect(phone.locator(".sidebar")).to_have_count(1, timeout=30_000)))
         safari.close()
+
+        print("Applying with documents")
+        applicant = watch(browser.new_context().new_page(), "applicant")
+        stamp = int(time.time())
+        cv_name = f"Brigitte Bauer CV {stamp}.pdf"
+        cv = (b"%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+              b"2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n")
+        form = applicant.locator("form.apply")
+
+        def field(label):
+            return form.locator(".field", has=applicant.locator(".label", has_text=label)).locator("input").first
+
+        def apply():
+            applicant.goto(URL + "#careers")
+            applicant.locator(".job-card").first.click()
+            expect(form).to_be_visible(timeout=30_000)
+            field("First name").fill("Brigitte")
+            field("Last name").fill(f"Bauer {stamp}")
+            field("E-mail").fill(f"brigitte.{stamp}@example.com")
+            for select in form.locator("select[required]").all():
+                select.select_option("Yes")
+            for box in form.locator("input[type=number][required]").all():
+                box.fill("5")
+            for box in form.locator("input[type=text][required]").all():
+                if not box.input_value():
+                    box.fill("Yes")
+            form.get_by_label("CV (résumé)", exact=True).set_input_files(
+                files=[{"name": cv_name, "mimeType": "application/pdf", "buffer": cv}])
+            expect(form.locator(".file-list", has_text=cv_name)).to_be_visible(timeout=10_000)
+            form.locator(".consent input[type=checkbox]").check()
+            form.get_by_role("button", name="Send application").click()
+            expect(applicant.locator(".success-card")).to_be_visible(timeout=15_000)
+        step("a signed-out applicant applies with a CV", apply)
+
+        def a_fake_file_is_refused():
+            applicant.goto(URL + "#careers")
+            applicant.locator(".job-card").first.click()
+            expect(form).to_be_visible(timeout=30_000)
+            form.get_by_label("CV (résumé)", exact=True).set_input_files(
+                files=[{"name": "cv.pdf", "mimeType": "application/pdf", "buffer": b"MZ\x90\x00 a program"}])
+            expect(form.locator(".field-error")).to_contain_text("PDF", timeout=10_000)
+        step("a file that is not what its name says is refused before sending", a_fake_file_is_refused)
+
+        def staff_download():
+            admin.keyboard.press("Escape")
+            admin.goto(URL + "#candidates")
+            admin.get_by_placeholder(re.compile("^Search")).first.fill(f"Bauer {stamp}")
+            # A colleague's new record shows up by itself within 20 seconds.
+            found = admin.locator("tr.clickable", has_text=f"Bauer {stamp}").first
+            expect(found).to_be_visible(timeout=25_000)
+            found.click()
+            row = admin.locator(".drawer .documents .doc-row", has_text=cv_name)
+            expect(row).to_be_visible(timeout=15_000)
+            with admin.expect_download() as d:
+                row.get_by_role("button", name=f"Download {cv_name}").last.click()
+            assert d.value.suggested_filename == cv_name, d.value.suggested_filename
+            assert open(d.value.path(), "rb").read() == cv
+            admin.keyboard.press("Escape")
+        step("recruiters see the CV with the candidate and download it", staff_download)
 
         print("Sign out")
         step("signing out shows the login page again", lambda: (

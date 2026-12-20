@@ -144,9 +144,10 @@ pub fn EntityPage(
     let plural = m.plural;
     let export = move |_| {
         let header: Vec<String> = cols_csv.iter().map(|f| fmt::csv_text(f.label)).collect();
+        let semicolon = st.db.with_untracked(|d| d.settings.csv_semicolon);
         let csv = base.with_untracked(|b| {
             rows.with_untracked(|rs| {
-                fmt::csv(&header, rs.iter().map(|i| b[*i].cells.iter().zip(&cols_csv).map(|(c, f)| c.csv(f)).collect()))
+                fmt::csv(&header, rs.iter().map(|i| b[*i].cells.iter().zip(&cols_csv).map(|(c, f)| c.csv(f)).collect()), semicolon)
             })
         });
         let name = format!("{}-{}.csv", plural.to_lowercase().replace(' ', "-"), api::today());

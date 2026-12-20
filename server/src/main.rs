@@ -29,6 +29,12 @@
 //!   exports in `JERP_BACKUP_DIR`, daily and on demand, verified in isolation,
 //!   restored after a safety export), events and the integrity check
 //!   (`/api/integrity`, also every 30 minutes when the data changed).
+//! * **Documents** (CVs, certificates, contracts): the engine keeps what
+//!   describes them; their contents are stored by fingerprint in the table
+//!   `files`, written and deleted in the same transaction as the change that
+//!   adds or releases them, and downloaded at `GET /files/<id>` by whoever may
+//!   see the record. Job applications with their files go to `/api/apply`
+//!   (signed out too, a limited number per address).
 //! * **One server per database** (PostgreSQL advisory lock).
 //!
 //! Settings (environment variables):
@@ -45,6 +51,8 @@
 //! | `JERP_WEB_DIR` | Folder with the built web app | `dist` |
 //! | `JERP_LOG` | `json` for JSON log lines | text |
 //! | `JERP_MAX_REQUEST_MB` | Largest request, e.g. a backup being restored | `256` |
+//! | `JERP_MAX_FILE_MB` | Largest document that can be uploaded (a CV, a scanned bill) | `10` |
+//! | `JERP_MAX_UPLOAD_MB` | All documents of one request together (a job application) | `25` |
 //! | `JERP_METRICS_TOKEN` | If set, `/metrics` needs `Authorization: Bearer <token>` | open |
 //! | `JERP_BACKUP_DIR` | Folder of the backups (exports written here, database dumps listed) | `/app/backups` |
 //! | `JERP_BACKUP_EXPORT_AT` | Daily automatic export at `HH:MM` (empty or `off`: none) | `02:30` |
@@ -141,6 +149,8 @@ struct Config {
     idle: Duration,
     /// Largest command an administrator may send (bytes).
     max_request: usize,
+    /// How large uploaded documents may be.
+    files: jerp_core::FileLimits,
 }
 
 #[derive(Clone)]
@@ -155,6 +165,13 @@ struct App {
     integrity: Arc<Mutex<Option<(u64, jerp_core::IntegrityReport)>>>,
     /// Wrong passwords lately.
     throttle: Arc<throttle::Throttle>,
+    /// Job applications lately, per address (they may carry files).
+    applications: Arc<throttle::Applications>,
+    /// Applications being received at the same time: each holds its files
+    /// in memory for a moment.
+    uploads: Arc<tokio::sync::Semaphore>,
+    /// Reads the contents of documents for downloads, on a connection of its own.
+    files: Arc<pg::FileReader>,
     /// Passwords checked at the same time: each takes a processor and about
     /// 20 MB for a moment.
     password_checks: Arc<tokio::sync::Semaphore>,
@@ -176,6 +193,14 @@ fn now() -> String {
 
 fn setting(key: &str, default: &str) -> String {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| default.to_string())
+}
+
+/// `JERP_MAX_FILE_MB` and `JERP_MAX_UPLOAD_MB`.
+fn file_limits() -> jerp_core::FileLimits {
+    let mb = |key: &str, default: u64| setting(key, &default.to_string()).trim().parse::<u64>().ok().filter(|n| *n > 0).unwrap_or(default);
+    let per_file = mb("JERP_MAX_FILE_MB", 10).saturating_mul(jerp_core::files::MB);
+    let per_request = mb("JERP_MAX_UPLOAD_MB", 25).saturating_mul(jerp_core::files::MB).max(per_file);
+    jerp_core::FileLimits { per_file, per_request }
 }
 
 fn settings_key() -> (String, Id) {
@@ -225,6 +250,7 @@ async fn run() -> Result<(), String> {
         idle: Duration::from_secs_f64(setting("JERP_SESSION_MINUTES", "30").parse::<f64>().unwrap_or(30.0).max(0.05) * 60.0),
         // Restoring a backup sends the whole company in one request.
         max_request: setting("JERP_MAX_REQUEST_MB", "256").parse::<usize>().unwrap_or(256).saturating_mul(1024 * 1024),
+        files: file_limits(),
     };
     if production && !cfg.secure_cookie {
         tracing::warn!("JERP_SECURE_COOKIE=0: sign-in cookies also travel over plain HTTP. Use HTTPS in production.");
@@ -255,7 +281,7 @@ async fn run() -> Result<(), String> {
             }
             None => tracing::warn!("user 'admin' has the password 'admin' (development mode)"),
         }
-        store.write(&db, clock, None, None).await?;
+        store.write(&db, clock, None, None, pg::FileChanges::default()).await?;
         tracing::info!("created a new company database");
         (db, pg::Revisions::new())
     } else {
@@ -276,6 +302,9 @@ async fn run() -> Result<(), String> {
         events: Arc::default(),
         integrity: Arc::default(),
         throttle: Arc::default(),
+        applications: Arc::default(),
+        uploads: Arc::new(tokio::sync::Semaphore::new(4)),
+        files: Arc::new(pg::FileReader::new(&url)),
         password_checks: Arc::new(tokio::sync::Semaphore::new(4)),
         copies: Arc::new(tokio::sync::Semaphore::new(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(2))),
         backups: Arc::new(backup::Config::from_env()),
@@ -293,6 +322,8 @@ async fn run() -> Result<(), String> {
     let index = format!("{web}/index.html");
     let router = Router::new()
         .route("/api/execute", post(api::execute_request))
+        .route("/api/apply", post(api::apply_request))
+        .route("/files/{id}", get(api::download))
         .route("/api/{cmd}", post(api::request).layer(DefaultBodyLimit::max(api::SMALL_REQUEST)))
         .route("/health/live", get(|| async { "live" }))
         .route("/health/ready", get(ready))

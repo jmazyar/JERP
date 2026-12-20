@@ -1133,6 +1133,27 @@ fn many_cheap_pieces_keep_their_value() {
     assert_stock_value(&db, 0.0);
 }
 
+/// Bills of materials cannot go round in a circle, however long it is.
+#[test]
+fn bills_of_materials_cannot_contain_their_own_product() {
+    let mut db = Database::fresh(TODAY);
+    let (a, b, c) = (new_product(&mut db, "A", "Stockable", 1.0), new_product(&mut db, "B", "Stockable", 1.0), new_product(&mut db, "C", "Stockable", 1.0));
+    new_bom(&mut db, a, &[(b, 1.0)]);
+    let b_bom = new_bom(&mut db, b, &[(c, 1.0)]);
+    for (product, part) in [(c, a), (c, b), (b, a)] {
+        let record = json!({"product_id": product, "quantity": 1.0, "components": [{"product_id": part, "quantity": 1.0}]});
+        let err = refused(&mut db, "admin", Command::Save { kind: EntityKind::Bom, record });
+        assert!(err.contains("circle"), "{err}");
+    }
+    // Changing a bill of materials is checked the same way.
+    let mut record = db.get_value(EntityKind::Bom, b_bom).unwrap();
+    record["components"] = json!([{"product_id": a, "quantity": 1.0}]);
+    refused(&mut db, "admin", Command::Save { kind: EntityKind::Bom, record });
+    // A product used in two places is no circle.
+    let d = new_product(&mut db, "D", "Stockable", 1.0);
+    new_bom(&mut db, c, &[(d, 1.0)]);
+}
+
 #[test]
 fn a_component_on_two_lines_is_checked_as_a_whole() {
     let mut db = Database::fresh(TODAY);
@@ -1310,15 +1331,50 @@ fn depreciation_catches_up_skipped_months() {
         r
     };
     save(&mut db, "admin", EntityKind::Asset, machine(json!({})));
-    // Taken over with its depreciation so far: only new months are charged.
+    // Taken over with its depreciation so far (800: December to July): the
+    // months after those are charged, however long ago they were.
     save(&mut db, "admin", EntityKind::Asset, machine(json!({"purchase_date": "2025-12-01", "accumulated_depreciation": 800.0})));
     let charged = |db: &Database| db.assets.iter().map(|a| a.accumulated_depreciation).collect::<Vec<_>>();
     run(&mut db, "admin", Command::RunDepreciation { period: "2026-09".into() });
-    assert_eq!(charged(&db), [200.0, 900.0], "August and September; September");
+    assert_eq!(charged(&db), [200.0, 1000.0], "August and September for both");
     run(&mut db, "admin", Command::RunDepreciation { period: "2026-12".into() });
-    assert_eq!(charged(&db), [500.0, 1200.0], "October to December");
-    assert_eq!(db.balance_of_code("6400", None), 900.0);
+    assert_eq!(charged(&db), [500.0, 1300.0], "October to December");
+    assert_eq!(db.balance_of_code("6400", None), 1000.0);
     refused(&mut db, "admin", Command::RunDepreciation { period: "2026-11".into() });
+}
+
+/// A taken-over asset first depreciated long after it was entered gets every
+/// month since, but never more than is left to depreciate.
+#[test]
+fn taken_over_assets_catch_up_to_their_book_value() {
+    let mut db = Database::fresh(TODAY);
+    save(&mut db, "admin", EntityKind::Asset, json!({"name": "Van", "purchase_date": "2024-01-01", "cost": 1200.0, "useful_life_months": 12, "accumulated_depreciation": 100.0}));
+    run(&mut db, "admin", Command::RunDepreciation { period: "2024-06".into() });
+    assert_eq!(db.assets[0].accumulated_depreciation, 600.0, "February to June");
+    let mut db = Database::fresh(TODAY);
+    save(&mut db, "admin", EntityKind::Asset, json!({"name": "Van", "purchase_date": "2024-01-01", "cost": 1200.0, "useful_life_months": 24, "accumulated_depreciation": 100.0}));
+    run(&mut db, "admin", Command::RunDepreciation { period: "2026-12".into() });
+    assert_eq!(db.assets[0].book_value(), 0.0, "capped at what was left");
+}
+
+/// Once depreciated, an asset's cost, life and date are in the books.
+#[test]
+fn depreciated_assets_keep_their_figures() {
+    let mut db = Database::fresh(TODAY);
+    let id = save(&mut db, "admin", EntityKind::Asset, json!({"name": "Press", "purchase_date": "2026-01-01", "cost": 1200.0, "useful_life_months": 12}));
+    let mut v = db.get_value(EntityKind::Asset, id).unwrap();
+    v["cost"] = json!(1000.0);
+    // Not yet depreciated: still free to correct.
+    save(&mut db, "admin", EntityKind::Asset, v.clone());
+    run(&mut db, "admin", Command::RunDepreciation { period: "2026-03".into() });
+    v["cost"] = json!(1500.0);
+    let err = refused(&mut db, "admin", Command::Save { kind: EntityKind::Asset, record: v.clone() });
+    assert!(err.contains("depreciated"), "{err}");
+    v["cost"] = json!(1000.0);
+    v["location"] = json!("Hall 2");
+    save(&mut db, "admin", EntityKind::Asset, v);
+    let err = refused(&mut db, "admin", Command::Delete { kind: EntityKind::Asset, id });
+    assert!(err.contains("Disposed"), "{err}");
 }
 
 #[test]
@@ -1347,6 +1403,27 @@ fn manual_journal_lines_are_whole_cents() {
         run(&mut db, "admin", Command::PostJournal { id: je });
     }
     assert_eq!(db.balance_of_code("6100", None), 30.0);
+    assert_sound(&db);
+}
+
+/// Receivables, payables, inventory and goods received not invoiced are kept
+/// by their documents; journal entries and bank bookings by hand stay off them.
+#[test]
+fn control_accounts_take_no_postings_by_hand() {
+    let mut db = Database::fresh(TODAY);
+    let bank = db.acct("1000").unwrap();
+    for code in ["1100", "1200", "2000", "2050"] {
+        let acc = db.acct(code).unwrap();
+        let je = save(&mut db, "admin", EntityKind::JournalEntry, json!({"date": TODAY, "lines": [{"account_id": acc, "debit": 10.0}, {"account_id": bank, "credit": 10.0}]}));
+        let err = refused(&mut db, "admin", Command::PostJournal { id: je });
+        assert!(err.contains("control account"), "{code}: {err}");
+        let line = save(&mut db, "admin", EntityKind::BankTransaction, json!({"date": TODAY, "description": "Transfer", "amount": -10.0}));
+        let err = refused(&mut db, "admin", Command::BookBank { id: line, account_id: acc });
+        assert!(err.contains("control account"), "{code}: {err}");
+    }
+    let rent = db.acct("6100").unwrap();
+    let line = save(&mut db, "admin", EntityKind::BankTransaction, json!({"date": TODAY, "description": "Rent", "amount": -10.0}));
+    run(&mut db, "admin", Command::BookBank { id: line, account_id: rent });
     assert_sound(&db);
 }
 
@@ -1593,7 +1670,7 @@ fn goods_that_never_left_stock_do_not_come_back_into_it() {
 fn an_order_is_invoiced_at_its_confirmed_prices() {
     let (mut db, customer, _) = new_company();
     let product = new_product(&mut db, "SERVICE", "Service", 4.0);
-    let line = json!({"product_id": product, "description": "free of charge", "quantity": 1.0, "unit_price": 0.0, "tax_rate": 19.0});
+    let line = json!({"product_id": product, "description": "special price", "quantity": 1.0, "unit_price": 10.0, "tax_rate": 19.0});
     let order = save(&mut db, "admin", EntityKind::SalesOrder, json!({"customer_id": customer, "date": TODAY, "lines": [line]}));
     run(&mut db, "admin", Command::ConfirmSalesOrder { id: order });
     let list = save(&mut db, "admin", EntityKind::PriceList, json!({"name": "Partners", "active": true, "discount_pct": 5.0}));
@@ -1601,7 +1678,21 @@ fn an_order_is_invoiced_at_its_confirmed_prices() {
     c["price_list_id"] = json!(list);
     save(&mut db, "admin", EntityKind::Customer, c);
     let invoice = run(&mut db, "admin", Command::InvoiceSalesOrder { id: order }).id.unwrap();
-    assert_eq!(db.get::<Invoice>(invoice).unwrap().total(), 0.0);
+    assert_eq!(db.get::<Invoice>(invoice).unwrap().total(), 11.9, "not the 5 % of the price list");
+}
+
+/// Invoices and bills come to more than zero; money owed back is a credit note.
+#[test]
+fn invoices_and_bills_of_zero_or_less_are_not_posted() {
+    let (mut db, customer, vendor) = new_company();
+    for price in [0.0, -100.0] {
+        let line = json!({"description": "Work", "quantity": 1.0, "unit_price": price, "tax_rate": 19.0});
+        let invoice = save(&mut db, "admin", EntityKind::Invoice, json!({"customer_id": customer, "date": TODAY, "lines": [line.clone()]}));
+        let err = refused(&mut db, "admin", Command::PostInvoice { id: invoice });
+        assert!(err.contains("more than zero"), "{err}");
+        let bill = save(&mut db, "admin", EntityKind::Bill, json!({"vendor_id": vendor, "date": TODAY, "lines": [line]}));
+        refused(&mut db, "admin", Command::PostBill { id: bill });
+    }
 }
 
 #[test]
@@ -1663,6 +1754,31 @@ fn sales_and_vat_reports_agree_with_the_ledger() {
     run(&mut db, "admin", Command::CreditReturn { id: ret });
     assert_eq!(db.sales_by_customer(december.0, december.1), vec![("Customer".to_string(), -100.0)]);
     assert!(db.sales_by_customer(november.0, december.1).is_empty(), "nothing is left over both months");
+    assert_sound(&db);
+}
+
+/// Paying the VAT of last month, or settling input against output VAT, is no
+/// sale or purchase: the next return does not shrink because of it.
+#[test]
+fn paying_vat_leaves_the_next_return_alone() {
+    let (mut db, customer, vendor) = new_company();
+    let line = json!({"description": "Work", "quantity": 1.0, "unit_price": 100.0, "tax_rate": 19.0});
+    let bill = save(&mut db, "admin", EntityKind::Bill, json!({"vendor_id": vendor, "date": "2026-11-10", "lines": [line.clone()]}));
+    let invoice = save(&mut db, "admin", EntityKind::Invoice, json!({"customer_id": customer, "date": "2026-11-10", "lines": [line.clone()]}));
+    run(&mut db, "admin", Command::PostBill { id: bill });
+    run(&mut db, "admin", Command::PostInvoice { id: invoice });
+    let (output, input) = (db.acct("2100").unwrap(), db.acct("1400").unwrap());
+    // December: input VAT set off against output VAT, the rest paid from the bank.
+    let je = save(&mut db, "admin", EntityKind::JournalEntry, json!({"date": "2026-12-05", "lines": [{"account_id": output, "debit": 19.0}, {"account_id": input, "credit": 19.0}]}));
+    run(&mut db, "admin", Command::PostJournal { id: je });
+    let paid = save(&mut db, "admin", EntityKind::BankTransaction, json!({"date": "2026-12-10", "description": "Tax office", "amount": -1.0}));
+    run(&mut db, "admin", Command::BookBank { id: paid, account_id: output });
+    let sale = save(&mut db, "admin", EntityKind::Invoice, json!({"customer_id": customer, "date": "2026-12-11", "lines": [line]}));
+    run(&mut db, "admin", Command::PostInvoice { id: sale });
+    let v = db.vat_return("2026-12-01", "2026-12-31");
+    assert_eq!((v.output_vat, v.input_vat, v.payable), (19.0, 0.0, 19.0));
+    let v = db.vat_return("2026-11-01", "2026-11-30");
+    assert_eq!((v.output_vat, v.input_vat, v.payable), (19.0, 19.0, 0.0));
     assert_sound(&db);
 }
 
@@ -1902,6 +2018,7 @@ fn the_audit_log_never_names_a_candidate() {
             cover_letter: String::new(),
             answers: Vec::new(),
             consent: true,
+            documents: vec![cv(&format!("Zebulon_Quimby_CV_{n}.pdf"))],
         };
         run(db, "", cmd).id.unwrap()
     };
@@ -2388,4 +2505,140 @@ fn salaries_go_to_the_account_known_when_the_payroll_was_booked() {
     run(&mut db, "admin", Command::PayPayroll { period: "2026-12".into() });
     let why = db.salary_transfers("2026-12").unwrap_err();
     assert!(why.contains("recorded as paid"), "{why}");
+}
+
+// ── Documents: CVs, certificates, contracts ─────────────────────────────────
+
+/// A file as the backend describes it once it has received `contents`.
+fn received(name: &str, category: DocCategory, contents: &[u8]) -> NewFile {
+    let file = NewFile { name: name.into(), category, ..Default::default() };
+    let mut cmd = Command::Attach { kind: EntityKind::Customer, id: 1, file };
+    files::receive_files(&mut cmd, vec![contents.to_vec()], &FileLimits::default()).expect("an accepted file");
+    match cmd {
+        Command::Attach { file, .. } => file,
+        _ => unreachable!(),
+    }
+}
+
+/// A CV in PDF.
+fn cv(name: &str) -> NewFile {
+    received(name, DocCategory::Resume, format!("%PDF-1.4 {name}").as_bytes())
+}
+
+fn env(user: &str, cmd: Command) -> Envelope {
+    Envelope { user: user.into(), now: format!("{TODAY}T10:00:00"), cmd }
+}
+
+#[test]
+fn applications_bring_their_documents_and_a_cv_when_the_job_asks_for_one() {
+    let mut db = demo();
+    let job = save(&mut db, "admin", EntityKind::Job, json!({"title": "Lighting designer", "status": "Published"}));
+    let application = |email: &str, documents: Vec<NewFile>| Command::Apply {
+        job_id: job,
+        first_name: "Ada".into(),
+        last_name: "Lux".into(),
+        email: email.into(),
+        phone: String::new(),
+        linkedin: String::new(),
+        notes: String::new(),
+        cover_letter: String::new(),
+        answers: Vec::new(),
+        consent: true,
+        documents,
+    };
+    let e = refused(&mut db, "", application("ada@lux.example", Vec::new()));
+    assert!(e.contains("CV"), "{e}");
+    let letter = received("Cover letter.txt", DocCategory::CoverLetter, b"Dear team,\nI would love to join.\n");
+    let certificate = received("certificate.png", DocCategory::Certificate, &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2]);
+    let id = run(&mut db, "", application("ada@lux.example", vec![cv("Ada Lux CV.pdf"), letter, certificate])).id.unwrap();
+    let docs = db.attachments_for(EntityKind::Candidate, id);
+    assert_eq!(docs.len(), 3);
+    assert!(docs.iter().all(|a| a.uploaded_by.is_empty() && a.uploaded_on == TODAY));
+    assert!(docs.iter().any(|a| a.category == DocCategory::Resume && a.mime == "application/pdf" && a.name == "Ada Lux CV.pdf"));
+    // A file whose contents nobody sent (no fingerprint) is refused with the whole application.
+    let fake = NewFile { name: "cv.pdf".into(), category: DocCategory::Resume, mime: "application/pdf".into(), size: 10, sha256: String::new() };
+    refused(&mut db, "", application("bob@lux.example", vec![fake]));
+    let html = NewFile { name: "cv.html".into(), mime: "text/html".into(), ..cv("cv.pdf") };
+    refused(&mut db, "", application("bob@lux.example", vec![html]));
+    // A job can make the CV optional.
+    let mut j = json_of(db.get::<Job>(job).unwrap());
+    j["resume_optional"] = json!(true);
+    save(&mut db, "admin", EntityKind::Job, j);
+    assert!(db.view_for(None).jobs.iter().any(|j| j.id == job && j.resume_optional), "the careers page knows it");
+    run(&mut db, "", application("bob@lux.example", Vec::new()));
+    // Hired, the documents go into the personnel file too.
+    accept_offer(&mut db, id);
+    let employee = run(&mut db, "felix", Command::HireCandidate { id }).id.unwrap();
+    assert_eq!(db.attachments_for(EntityKind::Employee, employee).len(), 3);
+    assert_sound(&db);
+}
+
+#[test]
+fn documents_are_seen_and_removed_only_by_those_allowed() {
+    let mut db = demo();
+    let cand = candidate(&db);
+    let pdf = cv("Interview notes.pdf");
+    let a = run(&mut db, "amira", Command::Attach { kind: EntityKind::Candidate, id: cand, file: pdf.clone() }).id.unwrap();
+    for (user, sees) in [("amira", true), ("felix", true), ("admin", true), ("hannah", true), ("lukas", false), ("paul", false), ("emma", false)] {
+        let u = db.user_by_name(user).unwrap().clone();
+        assert_eq!(db.view_for(Some(&u)).attachments.iter().any(|x| x.id == a), sees, "{user} in their data");
+        assert_eq!(db.attachment_for(&u, a).is_ok(), sees, "{user} downloading");
+    }
+    assert!(db.view_for(None).attachments.is_empty(), "visitors see no documents");
+    // Whoever cannot see the record cannot attach to it or delete its documents.
+    refused(&mut db, "lukas", Command::Attach { kind: EntityKind::Candidate, id: cand, file: pdf.clone() });
+    refused(&mut db, "paul", Command::Delete { kind: EntityKind::Attachment, id: a });
+    // Documents are added by uploading, never changed in a form.
+    let mut record = json_of(db.get::<Attachment>(a).unwrap());
+    record["sha256"] = json!("ab".repeat(32));
+    refused(&mut db, "admin", Command::Save { kind: EntityKind::Attachment, record });
+    // An employee's documents: HR, managers and the employee, not colleagues.
+    let paul = db.user_by_name("paul").unwrap().clone();
+    let own = paul.employee_id.expect("paul is an employee");
+    let contract = received("contract.pdf", DocCategory::Contract, b"%PDF-1.7 signed");
+    let c = run(&mut db, "felix", Command::Attach { kind: EntityKind::Employee, id: own, file: contract.clone() }).id.unwrap();
+    assert!(db.attachment_for(&paul, c).is_ok(), "the employee sees their own documents");
+    let other = db.employees.iter().find(|e| e.id != own).unwrap().id;
+    let o = run(&mut db, "felix", Command::Attach { kind: EntityKind::Employee, id: other, file: contract }).id.unwrap();
+    assert!(db.attachment_for(&paul, o).is_err(), "but not a colleague's");
+    assert!(!db.view_for(Some(&paul)).attachments.iter().any(|x| x.id == o));
+    refused(&mut db, "paul", Command::Attach { kind: EntityKind::Employee, id: other, file: pdf.clone() });
+    refused(&mut db, "paul", Command::Delete { kind: EntityKind::Attachment, id: c });
+    run(&mut db, "paul", Command::Attach { kind: EntityKind::Employee, id: own, file: pdf });
+    run(&mut db, "felix", Command::Delete { kind: EntityKind::Attachment, id: c });
+    // The audit log names documents by number: a file name may name a person.
+    assert!(db.audit_log.iter().all(|e| !e.details.contains("Interview notes") && !e.details.contains("contract.pdf")));
+    assert_sound(&db);
+}
+
+#[test]
+fn anonymizing_or_deleting_takes_the_documents_and_their_contents() {
+    let mut db = demo();
+    let cand = candidate(&db);
+    let file = cv("Jane Doe CV.pdf");
+    let contents = file.sha256.clone();
+    run(&mut db, "amira", Command::Attach { kind: EntityKind::Candidate, id: cand, file: file.clone() });
+    // The same file on a second candidate: stored once, kept while one uses it.
+    let other = db.candidates.iter().find(|c| c.id != cand && c.employee_id.is_none() && !c.anonymized).unwrap().id;
+    run(&mut db, "amira", Command::Attach { kind: EntityKind::Candidate, id: other, file });
+    let (_, undo) = db.execute_undoable(env("amira", Command::AnonymizeCandidate { id: cand })).unwrap();
+    assert!(db.attachments_for(EntityKind::Candidate, cand).is_empty());
+    assert!(files::released_files(undo.before(), &db).is_empty(), "the other candidate still uses the contents");
+    let (_, undo) = db.execute_undoable(env("amira", Command::AnonymizeCandidate { id: other })).unwrap();
+    assert_eq!(files::released_files(undo.before(), &db), vec![contents]);
+    // Deleting a record deletes its documents.
+    let customer = save(&mut db, "lukas", EntityKind::Customer, json!({"name": "Documents GmbH"}));
+    let scan = received("order.jpg", DocCategory::Other, &[0xFF, 0xD8, 0xFF, 0xE0, 1]);
+    run(&mut db, "lukas", Command::Attach { kind: EntityKind::Customer, id: customer, file: scan.clone() });
+    let (_, undo) = db.execute_undoable(env("lukas", Command::Delete { kind: EntityKind::Customer, id: customer })).unwrap();
+    assert!(db.attachments.is_empty());
+    assert_eq!(files::released_files(undo.before(), &db), vec![scan.sha256]);
+    assert_sound(&db);
+    // A document whose record is gone (in an edited backup) is reported.
+    let mut broken = demo();
+    let x = received("x.pdf", DocCategory::Other, b"%PDF-1.4");
+    let orphan = Attachment { id: 1, record_kind: EntityKind::Customer, record_id: 999_999, name: x.name, mime: x.mime, size: x.size, sha256: x.sha256, ..Default::default() };
+    broken.attachments.push(orphan);
+    let report = broken.integrity_check(&format!("{TODAY}T10:00:00"));
+    assert!(report.findings().any(|f| f.message.contains("#999999")), "the orphaned document is reported");
 }

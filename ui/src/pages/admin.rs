@@ -101,6 +101,8 @@ pub fn SettingsPage() -> impl IntoView {
                     {text("Company IBAN (for salary payment files)", |x| x.bank_iban.clone(), |x, v| x.bank_iban = v)}
                     {text("Company BIC (may be empty)", |x| x.bank_bic.clone(), |x, v| x.bank_bic = v)}
                 </div>
+                {toggle("Spreadsheet files with semicolons and decimal commas", "For spreadsheets set up for Germany and most of Europe. Off: commas and decimal points, for UK and US settings. Exported lists, reports and payroll files follow this.",
+                    |x| x.csv_semicolon, |x, v| x.csv_semicolon = v)}
                 {toggle("A payroll provider calculates the payroll", "Export each month's data for the provider and import its results. Otherwise JERP calculates it: by the payroll rules of your country, or with the two flat rates above if there are none.",
                     |x| x.payroll_by_provider, |x, v| x.payroll_by_provider = v)}
             </div>

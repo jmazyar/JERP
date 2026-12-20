@@ -34,7 +34,7 @@ Every module uses the same list layout:
 - **Chips** (All, Draft, Posted…): show one status only. The number shows how many records have it.
 - **Mine** chip (CRM lists and boards): shows only the records you own.
 - **Column headers:** click to sort, click again to reverse.
-- **Export CSV:** downloads the filtered list for Excel or LibreOffice.
+- **Export CSV:** downloads the filtered list for a spreadsheet; semicolons or commas as set in [Company settings](administration.md#company-settings).
 - **New** (top right): creates a record.
 
 ### The side panel

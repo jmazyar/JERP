@@ -145,6 +145,7 @@ JERP includes the main features of an applicant-tracking system: job posts with 
 
 1. **Jobs → New**: title, department, location, employment type, salary range, description and requirements. Pick the **Recruiter** who owns the job.
 2. Optional: add **Screening questions** (see below) and the **Scorecard** criteria interviewers rate, one per line (for example *Communication*, *Technical skills*, *Culture fit*).
+   Applicants must attach a **CV** unless you tick **CV optional when applying** (for example for student jobs or internal postings).
 3. Click **Publish**. The job now appears on the **Careers page** and JERP records the publish date for the *Days open* figure.
 4. Click **Close job** when the position is filled.
 
@@ -165,9 +166,33 @@ Applicants whose answers fail a knockout rule are still saved, but go straight t
 
 <img src="../screenshots/careers.png" alt="Careers page with open jobs" width="100%"/>
 
-<img src="../icons/careers.svg" width="32" align="left"/> Applicants can open the careers page from the sign-in screen (**View our careers page**) without an account. They choose a job, answer the screening questions, write a cover letter, tick the **privacy consent** and click **Send application**. The application arrives in the **Hiring pipeline** as a new candidate in *Applied*, with the consent date stored.
+<img src="../icons/careers.svg" width="32" align="left"/> Applicants can open the careers page from the sign-in screen (**View our careers page**) without an account. They choose a job, answer the screening questions, attach their documents, tick the **privacy consent** and click **Send application**. The application arrives in the **Hiring pipeline** as a new candidate in *Applied*, with the consent date stored.
+
+**Documents with the application.** Under **Your documents** applicants attach:
+
+| Document | |
+|---|---|
+| **CV (résumé)** | Required, unless the job says **CV optional when applying** |
+| **Cover letter** as a file | Optional. They can also type the letter in the form, or both |
+| **Certificates, references and other documents** | Optional, several files at once |
+
+Accepted are PDF, DOC, DOCX, ODT, RTF, TXT, JPG and PNG files, up to 10 MB each and 25 MB per application (on a company server the administrator can change these limits). JERP checks each file's contents, not only its name: a program renamed to `cv.pdf` is refused with a clear message before anything is sent. Web pages and SVG images are never accepted.
+
+Recruiters find the files in the candidate's **Documents** section, with what each one is (*Resume*, *Cover letter*, *Certificate* …), its size and date. Click a name to download it: documents are always saved as files and never opened inside JERP. When you **Hire** the candidate, the documents are copied to the new employee record.
 
 Change the introduction text, the retention period shown in the consent text and the onboarding checklist under **Company settings → Recruiting & careers page**.
+
+### Documents on records
+
+Not only candidates have documents. The side panel of **candidates, employees, customers, vendors, quotations and sales orders, purchase orders, invoices, bills, contracts, projects, offers, assets, leave requests and expense claims** has a **Documents** section:
+
+- **Upload file**: choose what the document is (*Contract*, *Receipt*, *Certificate* …), then the file. The same types and limits apply as on the careers page.
+- **Download**: click the name or ⤓. The file is saved, never shown inside JERP.
+- **Delete** (🗑, after a confirmation): whoever may see the document. Documents of employees, leave requests and expense claims only whoever uploaded them, managers, HR and administrators.
+- **Who sees documents**: everybody whose role may see the record, with these exceptions. An employee's documents (contract, certificates) are visible to the employee, managers and HR only. The documents of a leave request or expense claim are visible to whoever attached them, managers and HR (expense receipts also to finance). Invoice documents are visible to finance and sales.
+- Deleting a record deletes its documents. **Data integrity** reports any document whose record is gone.
+
+Where the files are kept depends on the edition: on a company server in its PostgreSQL database, in the desktop app in its local database file. The plain browser edition keeps documents only until the page is reloaded or closed, and says so under the section.
 
 ### Move candidates through the pipeline
 
@@ -210,8 +235,8 @@ Click **Disqualify** on the candidate and choose a reason (dragging a card onto 
 ### Candidate privacy
 
 - Applicants agree to the privacy notice on the careers page. The date is stored as **Consent on**.
-- **Anonymize** on a candidate removes their name, contact details, résumé, cover letter, answers, notes and logged e-mails for good. Stage, source, dates and scores stay, so the statistics stay correct. The audit log calls candidates by number (*Candidate #12*), so no name is left there either.
-- Set **Keep rejected candidates (months)** in **Company settings** (default 12, at most 1200). **Recruiting reports → Candidate privacy** shows how many rejected candidates are older than that and anonymizes them all with **Anonymize now**.
+- **Anonymize** on a candidate removes their name, contact details, résumé, cover letter, answers, notes and logged e-mails for good, and deletes all their uploaded documents (CV, certificates …) with the files. Stage, source, dates and scores stay, so the statistics stay correct. The audit log calls candidates by number (*Candidate #12*), so no name is left there either.
+- Set **Keep rejected candidates (months)** in **Company settings** (default 12, at most 1200). **Recruiting reports → Candidate privacy** shows how many rejected candidates are older than that and anonymizes them all with **Anonymize now**, which deletes their documents too.
 - Hired candidates are never anonymized: their data lives on in the employee record.
 
 ### Hire and onboarding

@@ -4,6 +4,7 @@
 //! paging, CSV export and a slide-in editor with workflow actions.
 
 mod cells;
+mod documents;
 mod drawer;
 mod form;
 mod list;

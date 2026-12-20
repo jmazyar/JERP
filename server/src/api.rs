@@ -7,7 +7,8 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use jerp_core::{check_password, Database, Delta, Envelope, LoginResult, Module, User};
+use jerp_core::files::{base64_decode, may_see_attachment, receive_files, FileContent, FILE_TYPES};
+use jerp_core::{check_password, Attachment, Command, Database, Delta, Envelope, FileLimits, Id, LoginResult, Module, User};
 use serde_json::Value;
 
 use crate::commands::{changes, detached, execute, ExecRequest, Executed, Reply};
@@ -99,15 +100,130 @@ pub async fn execute_request(State(app): State<App>, peer: ConnectInfo<SocketAdd
         let data = app.data.read().await;
         app.session_user(&data.db, session_token(&parts.headers).as_deref(), false)
     };
+    // Staff may attach documents (up to the file limits).
+    let files = app.cfg.files.request_bytes();
     let limit = match user {
-        Some(u) if u.role.can(Module::Admin) => app.cfg.max_request,
-        Some(_) => STAFF_REQUEST,
+        Some(u) if u.role.can(Module::Admin) => app.cfg.max_request.max(files),
+        Some(_) => STAFF_REQUEST.max(files),
         None => SMALL_REQUEST,
     };
     match axum::body::to_bytes(body, limit).await {
         Ok(body) => request(State(app), peer, Path("execute".to_string()), parts.headers, body).await,
         Err(_) => reply(Err((StatusCode::PAYLOAD_TOO_LARGE, "This request is too large".into())), 0, None),
     }
+}
+
+/// `/api/apply`: a job application from the careers page, with its CV and
+/// other documents; signed out too. Only applications are taken here, a
+/// limited number per address and a few at a time, each up to the file
+/// limits: nobody can store files without applying, or flood the server.
+pub async fn apply_request(State(app): State<App>, peer: ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let from = throttle::client_address(peer.0, &parts.headers);
+    if let Err(wait) = app.applications.attempt(from) {
+        let msg = format!("Too many applications were sent from your network. Please try again in {} minutes.", wait.as_secs() / 60 + 1);
+        return reply(Err((StatusCode::TOO_MANY_REQUESTS, msg)), 0, None);
+    }
+    let gate = app.uploads.clone();
+    let Ok(_turn) = gate.acquire().await else {
+        return reply(Err((StatusCode::SERVICE_UNAVAILABLE, "The server is shutting down".into())), 0, None);
+    };
+    match axum::body::to_bytes(body, app.cfg.files.request_bytes()).await {
+        Ok(body) => request(State(app), peer, Path("apply".to_string()), parts.headers, body).await,
+        Err(_) => {
+            let msg = format!("This application is too large. Send {}.", app.cfg.files.hint());
+            reply(Err((StatusCode::PAYLOAD_TOO_LARGE, msg)), 0, None)
+        }
+    }
+}
+
+/// The contents of the files sent with a command: base64 texts, as a JSON
+/// list or as JSON text of one (in the order the command names them).
+fn sent_files(sent: Option<Value>) -> Result<Vec<Vec<u8>>, Failure> {
+    let bad = |e: String| (StatusCode::BAD_REQUEST, format!("Bad request: {e}"));
+    let texts: Vec<String> = match sent {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::String(s)) if s.trim().is_empty() => return Ok(Vec::new()),
+        Some(Value::String(s)) => serde_json::from_str(&s).map_err(|e| bad(e.to_string()))?,
+        Some(v) => serde_json::from_value(v).map_err(|e| bad(e.to_string()))?,
+    };
+    texts.iter().map(|t| base64_decode(t).map_err(bad)).collect()
+}
+
+/// Read a command and the files sent with it (`only_apply`: from
+/// `/api/apply`). The files are checked and described from their contents.
+fn read_command(req: &str, sent: Option<Value>, only_apply: bool, limits: &FileLimits) -> Result<(Envelope, String, Vec<FileContent>), Failure> {
+    let mut env = serde_json::from_str::<Envelope>(req).map_err(|e| (StatusCode::BAD_REQUEST, format!("Bad request: {e}")))?;
+    if only_apply && !matches!(env.cmd, Command::Apply { .. }) {
+        return Err((StatusCode::BAD_REQUEST, "Bad request: only job applications are sent here".into()));
+    }
+    let contents = sent_files(sent)?;
+    let files = receive_files(&mut env.cmd, contents, limits).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    // The fingerprint covers the files too (their names, types and contents' fingerprints).
+    let hash = idempotency::command_hash(&env.cmd);
+    Ok((env, hash, files))
+}
+
+/// `GET /files/<id>`: the contents of a document, for whoever may see its
+/// record. Always offered as a download, never shown in the browser.
+pub async fn download(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    let refused = |status: StatusCode, msg: &str| {
+        let mut r = (status, msg.to_string()).into_response();
+        r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        r
+    };
+    let token = session_token(&headers);
+    let found: Result<Attachment, (StatusCode, &str)> = {
+        let data = app.data.read().await;
+        if data.broken.is_some() {
+            return refused(StatusCode::SERVICE_UNAVAILABLE, MAINTENANCE);
+        }
+        let attachment = id.parse::<Id>().ok().and_then(|id| data.db.get::<Attachment>(id));
+        match (app.session_user(&data.db, token.as_deref(), true), attachment) {
+            (None, _) => Err((StatusCode::UNAUTHORIZED, "Please sign in again")),
+            (Some(_), None) => Err((StatusCode::NOT_FOUND, "This document no longer exists")),
+            (Some(u), Some(a)) if !may_see_attachment(&u, a) => Err((StatusCode::FORBIDDEN, "Your role cannot open this document")),
+            (Some(_), Some(a)) => Ok(a.clone()),
+        }
+    };
+    let a = match found {
+        Ok(a) => a,
+        Err((status, msg)) => return refused(status, msg),
+    };
+    let bytes = match app.files.read(&a.sha256).await {
+        Ok(Some(b)) => b,
+        Ok(None) => {
+            let msg = "The file of this document is not on this server. It may have come with a backup, which holds only the list of documents.";
+            return refused(StatusCode::NOT_FOUND, msg);
+        }
+        Err(e) => {
+            tracing::warn!("cannot read a document: {e}");
+            return refused(StatusCode::SERVICE_UNAVAILABLE, "The company database cannot be reached right now. Try again in a moment.");
+        }
+    };
+    // Only the accepted types, and never anything a browser would run.
+    let mime = FILE_TYPES.iter().map(|(_, m)| *m).find(|m| *m == a.mime).unwrap_or("application/octet-stream");
+    let mut r = (StatusCode::OK, bytes).into_response();
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    if let Ok(v) = HeaderValue::from_str(&disposition(&a.name)) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; sandbox"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    r
+}
+
+/// `Content-Disposition` of a download: always saved, never shown, with the
+/// name as plain ASCII and in UTF-8 (RFC 6266).
+fn disposition(name: &str) -> String {
+    let plain: String = name.chars().map(|c| if (c.is_ascii_graphic() && c != '"' && c != '\\') || c == ' ' { c } else { '_' }).collect();
+    let encoded: String = name
+        .bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") })
+        .collect();
+    format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{encoded}")
 }
 
 /// `POST /api/<command>` with a JSON object of arguments. The same commands
@@ -122,7 +238,7 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
     if !is_json {
         return reply(Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "Expected JSON".into())), 0, None);
     }
-    let args: Value = if body.is_empty() {
+    let mut args: Value = if body.is_empty() {
         Value::Null
     } else {
         match serde_json::from_slice(&body) {
@@ -130,6 +246,8 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
             Err(e) => return reply(Err((StatusCode::BAD_REQUEST, format!("Bad request: {e}"))), 0, None),
         }
     };
+    // The contents of documents sent with a command (taken out, not copied).
+    let sent = args.get_mut("files").map(Value::take);
     let arg = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let token = session_token(&headers);
     if cmd == "health" {
@@ -141,27 +259,24 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
     }
 
     // Changes take the data exclusively; everything else only reads it.
-    if cmd == "execute" {
+    if cmd == "execute" || cmd == "apply" {
         let started = Instant::now();
         let request_id = arg("request_id");
         if request_id.len() > MAX_REQUEST_ID {
             return reply(Err((StatusCode::BAD_REQUEST, "Bad request: the request id is too long".into())), 0, None);
         }
-        // Read the command before taking the data (a restored backup can be large).
+        // Read the command and check its files before taking the data (a
+        // restored backup can be large).
         let req = arg("req");
-        let parsed = tokio::task::spawn_blocking(move || {
-            serde_json::from_str::<Envelope>(&req).map(|env| {
-                let hash = idempotency::command_hash(&env.cmd);
-                (env, hash)
-            })
-        });
-        let (env, hash) = match parsed.await {
+        let (only_apply, limits) = (cmd == "apply", app.cfg.files);
+        let parsed = tokio::task::spawn_blocking(move || read_command(&req, sent, only_apply, &limits));
+        let (env, hash, files) = match parsed.await {
             Ok(Ok(r)) => r,
-            Ok(Err(e)) => return reply(Err((StatusCode::BAD_REQUEST, format!("Bad request: {e}"))), 0, None),
+            Ok(Err(e)) => return reply(Err(e), 0, None),
             Err(e) => return reply(Err(crashed(e)), 0, None),
         };
         let since = args.get("since").is_some().then(|| (arg("since"), arg("audit_after")));
-        let request = ExecRequest { env, rev: arg("rev"), request_id: request_id.clone(), hash, since };
+        let request = ExecRequest { env, rev: arg("rev"), request_id: request_id.clone(), hash, since, files };
         let label = request.env.cmd.label();
         let task = {
             let (app, token) = (app.clone(), token.clone());
@@ -338,6 +453,8 @@ fn small_reply(
         }
         "startup_notice" => Ok(String::new()),
         "data_location" => Ok("Company server: a PostgreSQL database shared by your team".into()),
+        // How large uploaded documents may be (the careers page asks too).
+        "upload_limits" => json(&app.cfg.files),
         _ => Err((StatusCode::NOT_FOUND, "Unknown request".into())),
     }
 }
@@ -364,5 +481,23 @@ mod tests {
         let mut back = String::new();
         std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&z[..]), &mut back).unwrap();
         assert_eq!(back, text);
+    }
+
+    #[test]
+    fn downloads_are_always_saved_under_a_safe_name() {
+        assert_eq!(disposition("CV Müller.pdf"), "attachment; filename=\"CV M_ller.pdf\"; filename*=UTF-8''CV%20M%C3%BCller.pdf");
+        assert_eq!(disposition("a\"b.txt"), "attachment; filename=\"a_b.txt\"; filename*=UTF-8''a%22b.txt");
+    }
+
+    #[test]
+    fn files_arrive_as_base64_in_the_order_the_command_names_them() {
+        let limits = FileLimits::default();
+        let pdf = jerp_core::files::base64_encode(b"%PDF-1.4 cv");
+        let req = r#"{"user":"","now":"","cmd":{"type":"Attach","kind":"Customer","id":1,"file":{"name":"cv.pdf","size":1}}}"#;
+        let (env, _, files) = read_command(req, Some(Value::String(format!("[\"{pdf}\"]"))), false, &limits).unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(matches!(&env.cmd, Command::Attach { file, .. } if file.size == 11 && file.mime == "application/pdf"));
+        assert_eq!(read_command(req, None, false, &limits).unwrap_err().0, StatusCode::UNPROCESSABLE_ENTITY, "the file is missing");
+        assert_eq!(read_command(req, Some(serde_json::json!([pdf])), true, &limits).unwrap_err().0, StatusCode::BAD_REQUEST, "only applications");
     }
 }

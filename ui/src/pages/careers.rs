@@ -1,8 +1,10 @@
 //! Public careers page with an application form (no sign-in needed).
 
-use jerp_core::{Command, Id, JobQuestion, JobStatus, QuestionAnswer, QuestionKind};
+use jerp_core::files::{self, size_text, FileLimits, MAX_FILES};
+use jerp_core::{Command, DocCategory, Id, JobQuestion, JobStatus, NewFile, QuestionAnswer, QuestionKind};
 use leptos::prelude::*;
 
+use crate::api;
 use crate::components::Empty;
 use crate::fmt;
 use crate::icons::{Icon, Logo};
@@ -20,6 +22,40 @@ struct JobCard {
     description: String,
     requirements: String,
     questions: Vec<JobQuestion>,
+    /// The job asks for no CV (e.g. student jobs).
+    resume_optional: bool,
+}
+
+/// A document the applicant picked, checked and read.
+#[derive(Clone, PartialEq)]
+struct Picked {
+    name: String,
+    category: DocCategory,
+    bytes: Vec<u8>,
+}
+
+/// Check and read a picked file: its type (by its contents) and its size.
+async fn pick_file(file: web_sys::File, category: DocCategory, limits: FileLimits) -> Result<Picked, String> {
+    let name = file.name();
+    let size = file.size() as u64;
+    if size == 0 {
+        return Err(format!("{name} is empty"));
+    }
+    if size > limits.per_file {
+        return Err(format!("{name} is {}: each file may be up to {}", size_text(size), size_text(limits.per_file)));
+    }
+    let bytes = api::read_bytes(&file).await?;
+    files::file_type(&name, &bytes)?;
+    Ok(Picked { name, category, bytes })
+}
+
+/// The files of a file picker.
+fn picked_files(ev: &leptos::ev::Event) -> Vec<web_sys::File> {
+    let input: web_sys::HtmlInputElement = event_target(ev);
+    let list = input.files();
+    let found: Vec<web_sys::File> = list.map(|l| (0..l.length()).filter_map(|i| l.get(i)).collect()).unwrap_or_default();
+    input.set_value("");
+    found
 }
 
 #[component]
@@ -48,6 +84,7 @@ pub fn Careers(#[prop(optional)] public: bool) -> impl IntoView {
                     description: j.description.clone(),
                     requirements: j.requirements.clone(),
                     questions: j.questions.iter().filter(|q| !q.question.trim().is_empty()).cloned().collect(),
+                    resume_optional: j.resume_optional,
                 })
                 .collect::<Vec<_>>()
         })
@@ -135,6 +172,17 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
     let notes = RwSignal::new(String::new());
     let cover = RwSignal::new(String::new());
     let consent = RwSignal::new(false);
+    // The documents: a CV, a cover letter as a file, certificates and others.
+    let cv: RwSignal<Option<Picked>> = RwSignal::new(None);
+    let letter: RwSignal<Option<Picked>> = RwSignal::new(None);
+    let others: RwSignal<Vec<Picked>> = RwSignal::new(Vec::new());
+    let file_error: RwSignal<Option<String>> = RwSignal::new(None);
+    let limits = RwSignal::new(FileLimits::default());
+    leptos::task::spawn_local(async move {
+        let found = api::upload_limits().await;
+        let _ = limits.try_set(found);
+    });
+    let cv_required = !job.resume_optional;
     let questions = job.questions.clone();
     let answers: RwSignal<Vec<String>> = RwSignal::new(vec![String::new(); questions.len()]);
     let qs_for_submit = questions.clone();
@@ -142,6 +190,27 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
     let job_id = job.id;
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        let mut picked: Vec<Picked> = cv.get_untracked().into_iter().chain(letter.get_untracked()).collect();
+        picked.extend(others.get_untracked());
+        let total: u64 = picked.iter().map(|p| p.bytes.len() as u64).sum();
+        let limit = limits.get_untracked().per_request;
+        let problem = if cv_required && cv.with_untracked(Option::is_none) {
+            Some("Please attach your CV (résumé).".to_string())
+        } else if picked.len() > MAX_FILES {
+            Some(format!("Please send at most {MAX_FILES} documents."))
+        } else if total > limit {
+            Some(format!("Your documents are {} together; at most {} can be sent with one application.", size_text(total), size_text(limit)))
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            file_error.set(Some(problem.clone()));
+            st.toast(false, problem);
+            return;
+        }
+        file_error.set(None);
+        let (documents, contents): (Vec<NewFile>, Vec<Vec<u8>>) =
+            picked.into_iter().map(|p| (NewFile { name: p.name, category: p.category, ..NewFile::default() }, p.bytes)).unzip();
         let cmd = Command::Apply {
             job_id,
             first_name: first.get_untracked(),
@@ -157,8 +226,9 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
                 .map(|(q, a)| QuestionAnswer { question: q.question.clone(), answer: a, passed: true })
                 .collect(),
             consent: consent.get_untracked(),
+            documents,
         };
-        st.run(cmd, move |out| {
+        st.run_files(None, cmd, contents, move |out| {
             selected.set(None);
             done.set(Some(out.message));
         });
@@ -209,6 +279,75 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
             }
         })
         .collect_view();
+    // Pick one file into `slot`, or add files to the others.
+    let pick_one = move |ev: leptos::ev::Event, slot: RwSignal<Option<Picked>>, category: DocCategory| {
+        let Some(file) = picked_files(&ev).into_iter().next() else { return };
+        leptos::task::spawn_local(async move {
+            match pick_file(file, category, limits.get_untracked()).await {
+                Ok(p) => {
+                    let _ = slot.try_set(Some(p));
+                    let _ = file_error.try_set(None);
+                }
+                Err(e) => {
+                    let _ = file_error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    let pick_more = move |ev: leptos::ev::Event| {
+        let chosen = picked_files(&ev);
+        leptos::task::spawn_local(async move {
+            let mut problems = Vec::new();
+            for file in chosen {
+                match pick_file(file, DocCategory::Certificate, limits.get_untracked()).await {
+                    Ok(p) => {
+                        let _ = others.try_update(|o| o.push(p));
+                    }
+                    Err(e) => problems.push(e),
+                }
+            }
+            let _ = file_error.try_set((!problems.is_empty()).then(|| problems.join(". ")));
+        });
+    };
+    let row = |p: &Picked| (p.name.clone(), size_text(p.bytes.len() as u64));
+    let one_file = move |slot: RwSignal<Option<Picked>>| {
+        move || {
+            slot.with(|s| s.as_ref().map(row)).map(|(name, size)| {
+                view! {
+                    <ul class="file-list">
+                        <li>
+                            <Icon name="file-text"/><span>{name.clone()}</span><span class="muted small">{size}</span>
+                            <button type="button" class="icon-btn sm" title="Remove" aria-label=format!("Remove {name}") on:click=move |_| slot.set(None)>
+                                <Icon name="x"/>
+                            </button>
+                        </li>
+                    </ul>
+                }
+            })
+        }
+    };
+    let other_files = move || {
+        let rows = others.with(|o| o.iter().map(row).collect::<Vec<_>>());
+        (!rows.is_empty()).then(|| {
+            let items = rows
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, size))| {
+                    view! {
+                        <li>
+                            <Icon name="file-text"/><span>{name.clone()}</span><span class="muted small">{size}</span>
+                            <button type="button" class="icon-btn sm" title="Remove" aria-label=format!("Remove {name}")
+                                on:click=move |_| others.update(|o| if i < o.len() { o.remove(i); })>
+                                <Icon name="x"/>
+                            </button>
+                        </li>
+                    }
+                })
+                .collect_view();
+            view! { <ul class="file-list">{items}</ul> }
+        })
+    };
+    let cv_label = if cv_required { "CV (résumé)" } else { "CV (résumé), optional for this position" };
     let has_questions = !job.questions.is_empty();
     let privacy = if months > 0 {
         format!(
@@ -238,6 +377,33 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
                     {input("E-mail", "email", email, true)}
                     {input("Phone", "tel", phone, false)}
                     {input("LinkedIn or portfolio URL", "url", linkedin, false)}
+                    <h4 class="apply-section">"Your documents"</h4>
+                    <p class="muted small">{move || limits.with(FileLimits::hint)}</p>
+                    <div class="field">
+                        <span class="label">{cv_label}{cv_required.then(|| view! { <em class="req">" *"</em> })}</span>
+                        <label class="btn ghost sm file-btn">
+                            <Icon name="upload"/><span>{move || if cv.with(Option::is_some) { "Choose another file" } else { "Choose file" }}</span>
+                            <input type="file" accept=files::ACCEPT aria-label="CV (résumé)" on:change=move |ev| pick_one(ev, cv, DocCategory::Resume)/>
+                        </label>
+                        {one_file(cv)}
+                    </div>
+                    <div class="field">
+                        <span class="label">"Cover letter as a file (optional; or type it below)"</span>
+                        <label class="btn ghost sm file-btn">
+                            <Icon name="upload"/><span>{move || if letter.with(Option::is_some) { "Choose another file" } else { "Choose file" }}</span>
+                            <input type="file" accept=files::ACCEPT aria-label="Cover letter file" on:change=move |ev| pick_one(ev, letter, DocCategory::CoverLetter)/>
+                        </label>
+                        {one_file(letter)}
+                    </div>
+                    <div class="field">
+                        <span class="label">"Certificates, references and other documents (optional)"</span>
+                        <label class="btn ghost sm file-btn">
+                            <Icon name="upload"/><span>"Add files"</span>
+                            <input type="file" multiple=true accept=files::ACCEPT aria-label="Certificates and other documents" on:change=pick_more/>
+                        </label>
+                        {other_files}
+                    </div>
+                    {move || file_error.get().map(|e| view! { <p class="field-error" role="alert">{e}</p> })}
                     {has_questions.then(|| view! { <h4 class="apply-section">"A few questions"</h4> })}
                     {question_views}
                     <label class="field">

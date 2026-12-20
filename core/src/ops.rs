@@ -222,6 +222,7 @@ impl Database {
 
     pub(crate) fn on_delete_ops(&mut self, kind: EntityKind, id: Id) {
         self.comments.retain(|c| !(c.record_kind == kind && c.record_id == id));
+        self.attachments.retain(|a| !(a.record_kind == kind && a.record_id == id));
         if kind == EntityKind::Invoice {
             self.release_time(id);
         }
@@ -488,6 +489,9 @@ impl Database {
         let acc = self.get::<Account>(account_id).cloned().ok_or("Account not found")?;
         if acc.id == bank {
             return Err("Choose the counter account, not the bank account itself".into());
+        }
+        if let Some(why) = crate::finance::control_account_refusal(&acc) {
+            return Err(format!("{why} Money for an invoice or bill is matched to its payment (Match), not booked."));
         }
         let a = t.amount.abs();
         let lines = if t.amount > 0.0 { vec![(bank, a, 0.0), (acc.id, 0.0, a)] } else { vec![(acc.id, a, 0.0), (bank, 0.0, a)] };
@@ -1551,8 +1555,26 @@ impl Database {
         let tb = self.trial_balance(Some(from), Some(to));
         let (from, to) = (&range_bound(from)[..], &range_bound(to)[..]);
         let get = |code: &str| tb.iter().find(|r| r.code == code).map(|r| r.balance()).unwrap_or(0.0);
-        let output_vat = get("2100");
-        let input_vat = get("1400");
+        // VAT on documents (invoices, credit notes, bills, expenses, entries
+        // by hand against sales or costs). Paying the tax office or settling
+        // the VAT accounts against each other is not a taxable event: an
+        // entry only on the VAT accounts and the bank is left out.
+        let (vat_out, vat_in) = (self.acct("2100").ok(), self.acct("1400").ok());
+        let settling = [vat_out, vat_in, self.acct("1000").ok()];
+        let settlement = |je: &JournalEntry| je.lines.iter().all(|l| l.account_id.is_some() && settling.contains(&l.account_id));
+        let (mut output, mut input) = (crate::money::Total::default(), crate::money::Total::default());
+        for je in self.journal_entries.iter().filter(|j| j.counts() && j.date.as_str() >= from && j.date.as_str() <= to && !settlement(j)) {
+            for l in je.lines.iter().filter(|l| l.account_id.is_some()) {
+                if l.account_id == vat_out {
+                    output.push(l.credit);
+                    output.push(-l.debit);
+                } else if l.account_id == vat_in {
+                    input.push(l.debit);
+                    input.push(-l.credit);
+                }
+            }
+        }
+        let (output_vat, input_vat) = (round2(output.value()), round2(input.value()));
         let purchases_net = self
             .bills
             .iter()

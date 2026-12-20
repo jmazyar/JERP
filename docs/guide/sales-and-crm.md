@@ -95,10 +95,11 @@ Open **Sales forecast** and choose **3**, **6** or **12** months.
 |---|---|---|---|
 | 1 | **Quotes & orders → New**, or **Create quote** on an opportunity | **Save** | Pick the customer and add lines. The product fills in its price and tax. The status is *Quotation*. |
 | 2 | open the quotation | **Confirm order** | The status becomes *Confirmed*. If the quote came from an opportunity, the deal is marked *Closed won*. |
-| 3 | open the order | **Deliver** | Stock leaves the warehouse and the cost of goods sold is booked. JERP warns you if stock is short. |
-| 4 | open the order | **Create invoice** | A draft invoice is created with the same lines. |
-| 5 | open the invoice | **Post** | The invoice gets its number and the journal entry is booked: receivables against revenue and VAT. |
-| 6 | open the invoice | **Register payment** | Enter the amount, date and method. Partial payments are allowed. |
+| 3 | open the order | **Deliver** | Stock leaves the warehouse and the cost of goods sold is booked. JERP warns you if stock is short. An order of services only has nothing to deliver: it offers **Create invoice** right away. |
+| 4 | open the order | **Create invoice** | The invoice is created with the order's lines and prices and **posted at once**: it gets its number and the journal entry is booked (receivables against revenue and VAT). To correct it, cancel it (the order can then be invoiced again). |
+| 5 | open the invoice | **Register payment** | Enter the amount, date and method. Partial payments are allowed. |
+
+Invoices you write yourself (**Invoices → New**, or **New invoice** on an account) start as drafts: check them and click **Post**. An invoice must come to more than zero; money owed back to a customer is a credit note (see [Returns and credit notes](#returns-and-credit-notes)).
 
 > **Shortcut:** on an account, click **New quote** or **New invoice** and the customer is filled in for you. On an order that came from a deal, **Open opportunity** takes you back to it.
 
@@ -114,7 +115,7 @@ The limit is checked when a quotation is confirmed. Invoices written without an 
 
 ### Print or e-mail an invoice
 
-Open the invoice and click **Print**. A clean A4 document opens with your company details, which you set under **Company settings**. Choose *Save as PDF* in the print dialog to attach it to an e-mail.
+Open the invoice and click **Print**. A clean A4 document opens with your company details, which you set under **Company settings**: the payment terms and due date, your bank account (**Company IBAN** and **BIC**) for the transfer, the delivery date of the order's goods, and your VAT ID in the footer (left out when you have none). Choose *Save as PDF* in the print dialog to attach it to an e-mail.
 
 ### Price lists
 
@@ -126,7 +127,7 @@ Give key customers their own prices.
 2. Add lines for special products: product, **unit price** (leave 0 to keep the normal price), **discount %** and **minimum quantity**. Add several lines for the same product to create volume breaks, for example 10 % from 1 piece and 15 % from 50 pieces.
 3. Open the customer and choose the price list in **Price list**.
 
-When you pick a product on a quote, order or invoice for that customer, the price and discount come from the price list. Lines you leave at price 0 are also priced when you save.
+When you pick a product on a quote, order or invoice for that customer, the price and discount come from the price list. When you then change the quantity, the line moves to the volume break for the new quantity, as long as you have not typed a price of your own (a price you typed is kept). Lines you leave at price 0 are also priced when you save.
 
 ### Returns and credit notes
 

@@ -194,13 +194,37 @@ pub fn avatar_hue(name: &str) -> u32 {
 }
 
 /// A CSV file from its header and rows; make the cells with [`csv_text`] and
-/// [`csv_num`].
-pub fn csv(header: &[String], rows: impl Iterator<Item = Vec<String>>) -> String {
-    let mut out = header.join(",") + "\n";
+/// [`csv_num`]. It starts with a byte order mark, so that spreadsheets read
+/// it as UTF-8 (umlauts and accents stay whole). `semicolon` (the company
+/// setting): cells separated by semicolons and numbers with a decimal comma,
+/// as spreadsheets set up for most of Europe expect; else commas and points.
+pub fn csv(header: &[String], rows: impl Iterator<Item = Vec<String>>, semicolon: bool) -> String {
+    let line = |cells: &[String]| -> String {
+        if semicolon {
+            cells.iter().map(|c| decimal_comma(c.as_str())).collect::<Vec<_>>().join(";") + "\n"
+        } else {
+            cells.join(",") + "\n"
+        }
+    };
+    let mut out = String::from("\u{feff}");
+    out += &line(header);
     for r in rows {
-        out += &(r.join(",") + "\n");
+        out += &line(&r[..]);
     }
     out
+}
+
+/// A number cell (`-1234.5`) with a decimal comma (`-1234,5`); any other
+/// cell as it is.
+fn decimal_comma(cell: &str) -> String {
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let unsigned = cell.strip_prefix('-').unwrap_or(cell);
+    let number = unsigned.split_once('.').is_some_and(|(whole, part)| digits(whole) && digits(part));
+    if number {
+        cell.replacen('.', ",", 1)
+    } else {
+        cell.to_string()
+    }
 }
 
 /// A text cell. A text that a spreadsheet would run as a formula gets an
@@ -214,7 +238,7 @@ pub fn csv_text(s: &str) -> String {
         _ => s.starts_with(['\t', '\r']),
     };
     let s = if formula { format!("'{s}") } else { s.to_string() };
-    if s.contains([',', '"', '\n', '\r']) {
+    if s.contains([',', ';', '"', '\n', '\r']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s
@@ -311,6 +335,9 @@ mod tests {
         assert_eq!(csv_text("@SUM(A1)"), "'@SUM(A1)");
         assert_eq!(csv_text("+49 30 1234-5"), "+49 30 1234-5");
         assert_eq!(csv_text("Berg, Anna"), "\"Berg, Anna\"");
-        assert_eq!(csv(&["A".into(), "B".into()], [vec!["1".into(), "x".into()]].into_iter()), "A,B\n1,x\n");
+        assert_eq!(csv_text("a; b"), "\"a; b\"");
+        assert_eq!(csv(&["A".into(), "B".into()], [vec!["1.5".into(), "x".into()]].into_iter(), false), "\u{feff}A,B\n1.5,x\n");
+        let row: Vec<String> = vec!["-1234.5".into(), "2026-12-01".into(), "1.2.3".into(), "7".into(), "\"Berg, Anna\"".into()];
+        assert_eq!(csv(&["A".into()], [row].into_iter(), true), "\u{feff}A\n-1234,5;2026-12-01;1.2.3;7;\"Berg, Anna\"\n");
     }
 }
