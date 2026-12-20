@@ -41,6 +41,9 @@ nothing if one fails.
   started the run (`git pull` afterwards). The browser test's own pictures are
   under *Artifacts* on the run's page.
 - **Bench** writes its figures to the run's summary.
+- Compiler and lint errors, failed Rust tests and failed server or browser
+  checks are also listed as annotations on the run's page, with file and line,
+  so they can be read without opening the log.
 
 The tests leave half of the computer free: they use half of Docker's processors
 and at most half of its memory per container. Set other limits with

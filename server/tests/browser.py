@@ -44,6 +44,14 @@ def step(what, fn):
         for line in [x for x in lines[1:] if x.strip()][:12]:
             print(f"         {line.strip()[:200]}")
         FAILURES.append(what)
+        annotate("Browser check failed", what, lines[:13])
+
+
+def annotate(title, what, lines=()):
+    """A failure shown on the run's summary page, readable without signing in."""
+    text = "\n".join([what] + [x.strip()[:200] for x in lines if x.strip()])
+    text = text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+    print(f"::error title={title}::{text}", flush=True)
 
 
 def login(page, user, password, url=URL):

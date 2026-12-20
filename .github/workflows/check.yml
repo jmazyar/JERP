@@ -169,21 +169,37 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
       - name: Lints (engine, server, desktop app)
-        run: cargo clippy --workspace --exclude jerp-ui --all-targets -- -D warnings
+        run: |
+          set -o pipefail
+          cargo clippy --workspace --exclude jerp-ui --all-targets -- -D warnings 2>&1 | python3 .github/scripts/annotate.py
       - name: Lints (user interface, WebAssembly)
-        run: cargo clippy -p jerp-ui --target wasm32-unknown-unknown -- -D warnings
+        run: |
+          set -o pipefail
+          cargo clippy -p jerp-ui --target wasm32-unknown-unknown -- -D warnings 2>&1 | python3 .github/scripts/annotate.py
       - name: Unit tests (engine, integrity checks, validation)
-        run: cargo test -p jerp-core --lib
+        run: |
+          set -o pipefail
+          cargo test -p jerp-core --lib 2>&1 | python3 .github/scripts/annotate.py
       - name: Business scenarios (order to cash, procure to pay, returns, payroll, roles, backups)
-        run: cargo test -p jerp-core --test scenarios
+        run: |
+          set -o pipefail
+          cargo test -p jerp-core --test scenarios 2>&1 | python3 .github/scripts/annotate.py
       - name: Robustness (random and hostile input never crashes or corrupts)
-        run: cargo test -p jerp-core --test robustness
+        run: |
+          set -o pipefail
+          cargo test -p jerp-core --test robustness 2>&1 | python3 .github/scripts/annotate.py
       - name: Properties (random operation sequences keep the books right)
-        run: cargo test -p jerp-core --test properties
+        run: |
+          set -o pipefail
+          cargo test -p jerp-core --test properties 2>&1 | python3 .github/scripts/annotate.py
       - name: Server, desktop and interface unit tests
-        run: cargo test -p jerp-server -p jerp -p jerp-ui
+        run: |
+          set -o pipefail
+          cargo test -p jerp-server -p jerp -p jerp-ui 2>&1 | python3 .github/scripts/annotate.py
       - name: Speed with 100,000 invoices (validation per command, full integrity check; release build)
-        run: cargo test --release -p jerp-core --lib -- --ignored
+        run: |
+          set -o pipefail
+          cargo test --release -p jerp-core --lib -- --ignored 2>&1 | python3 .github/scripts/annotate.py
 
   # ── 2. Company server with several users, against a real PostgreSQL ──────
   server:

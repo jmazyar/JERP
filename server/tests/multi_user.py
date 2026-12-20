@@ -41,6 +41,8 @@ def check(ok, what):
     print(("  ok   " if ok else "  FAIL ") + what)
     if not ok:
         FAILURES.append(what)
+        # Shown on the run's summary page, readable without signing in.
+        print("::error title=Server check failed::" + what.replace("%", "%25").replace("\n", "%0A"), flush=True)
 
 
 class Client:
