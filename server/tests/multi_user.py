@@ -276,10 +276,21 @@ def main():
     check(anon.call("execute", req="x" * 2_000_000)[0] == 413, "strangers cannot send large requests")
     admin, hannah, paul = Client(), Client(), Client()
     db = admin.login("admin", "admin")
-    hannah.login("hannah", "demo")
+    hannah_db = hannah.login("hannah", "demo")
     paul_db = paul.login("paul", "demo")
     check(all(not u["password_hash"] for u in db["users"]), "password hashes never leave the server")
-    check(not paul_db["payslips"] and not paul_db["candidates"], "an employee sees no payroll or candidates")
+    paul_emp = next(u["employee_id"] for u in paul_db["users"] if u["username"] == "paul")
+    interviewees = {i["candidate_id"] for i in paul_db["interviews"]}
+    check(not paul_db["payslips"] and all(i["interviewer_id"] == paul_emp for i in paul_db["interviews"]),
+          "an employee sees no payroll, and only the interviews they hold")
+    check(all(c["id"] in interviewees and not c["email"] and not c["phone"] for c in paul_db["candidates"]),
+          "of candidates, only the name and job of those they interview")
+    check(not hannah_db["payslips"] and all(not e["salary"] and not e["iban"] for e in hannah_db["employees"]),
+          "managers see no salaries, bank details or payslips")
+    check(all(c["employee_id"] == paul_emp for c in paul_db["expense_claims"]), "employees see only their own expense claims")
+    check(all(l["kind"] in ("Vacation", "Absent") for l in paul_db["leave_requests"] if l["employee_id"] != paul_emp)
+          and any(l["kind"] == "Absent" for l in paul_db["leave_requests"]), "colleagues' sick leave shows as Absent")
+    check(any(l["kind"] == "Sick" for l in db["leave_requests"]), "HR and administrators see the type")
     check(paul.call("export_backup")[0] == 403, "only administrators export backups")
     status, _, backup = admin.call("export_backup")
     check(status == 200 and all(u["password_hash"] for u in json.loads(backup)["users"]), "the admin backup keeps passwords")

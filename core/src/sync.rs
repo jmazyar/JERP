@@ -66,7 +66,10 @@ impl Database {
         };
         let mut deleted = Vec::new();
         let mut sent = Vec::new();
-        for (kind, ids) in wanted.into_iter().filter(|(k, _)| !hides(user.role, *k)) {
+        // Interviewers outside recruiting see their own interviews (see
+        // `view_of`), the others of these kinds leave in the filter below.
+        let interviewer = |k: EntityKind| user.employee_id.is_some() && matches!(k, EntityKind::Interview | EntityKind::Candidate);
+        for (kind, ids) in wanted.into_iter().filter(|(k, _)| !hides(user.role, *k) || interviewer(*k)) {
             with_type!(kind, T => {
                 let mut found = HashSet::new();
                 let mut take = |r: &T| {
@@ -84,7 +87,7 @@ impl Database {
         }
         // The same role filter as a full download. A record it takes out may
         // still be on the screen from before it changed.
-        let db = part.view_for(Some(user));
+        let db = self.view_of(part, user);
         deleted.extend(sent.into_iter().filter(|(kind, id)| with_type!(*kind, T => db.get::<T>(*id).is_none())));
         Delta { full: false, db, deleted }
     }

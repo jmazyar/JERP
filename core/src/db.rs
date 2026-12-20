@@ -221,6 +221,20 @@ pub enum Command {
     EmailCandidate { id: Id, subject: String, body: String },
     AnonymizeCandidate { id: Id },
     PurgeCandidates { months: u32 },
+    /// The interviewer's scorecard, recommendation and notes: completes the
+    /// interview. Also for interviewers without access to recruiting.
+    RecordFeedback {
+        id: Id,
+        #[serde(default)]
+        ratings: Vec<CriterionScore>,
+        #[serde(default)]
+        recommendation: Recommendation,
+        #[serde(default)]
+        feedback: String,
+        /// The overall score when no criterion is rated (0–5).
+        #[serde(default)]
+        score: u32,
+    },
     // manufacturing
     StartWorkOrder { id: Id },
     CompleteWorkOrder { id: Id },
@@ -258,6 +272,14 @@ pub enum Command {
         /// to the command and are checked by the backend that receives them.
         #[serde(default)]
         documents: Vec<NewFile>,
+        /// Gross per year (0: not stated).
+        #[serde(default)]
+        expected_salary: f64,
+        #[serde(default)]
+        notice_period: String,
+        /// `YYYY-MM-DD`, or empty.
+        #[serde(default)]
+        available_from: String,
     },
     /// Attach a document to a record (its contents travel next to the command).
     Attach { kind: EntityKind, id: Id, file: NewFile },
@@ -327,6 +349,7 @@ impl Command {
             | C::EmailCandidate { id, .. }
             | C::AnonymizeCandidate { id }
             | C::HireCandidate { id } => (K::Candidate, *id),
+            C::RecordFeedback { id, .. } => (K::Interview, *id),
             C::SubmitOffer { id } | C::DecideOffer { id, .. } | C::ReviseOffer { id } | C::SendOffer { id } | C::RespondOffer { id, .. } => (K::Offer, *id),
             C::StartWorkOrder { id } | C::CompleteWorkOrder { id } => (K::WorkOrder, *id),
             C::DecideLeave { id, .. } => (K::LeaveRequest, *id),
@@ -408,6 +431,7 @@ impl Command {
             C::EmailCandidate { .. } => "E-mail candidate".into(),
             C::AnonymizeCandidate { .. } => "Anonymize candidate".into(),
             C::PurgeCandidates { .. } => "Anonymize old candidates".into(),
+            C::RecordFeedback { .. } => "Record interview feedback".into(),
             C::StartWorkOrder { .. } => "Start work order".into(),
             C::CompleteWorkOrder { .. } => "Complete work order".into(),
             C::DecideLeave { approve, .. } => (if *approve { "Approve leave" } else { "Reject leave" }).into(),
@@ -485,7 +509,8 @@ impl Command {
             | C::PurgeCandidates { .. } => Module::Recruiting,
             C::UpdateSettings { .. } | C::ResetDemo | C::ClearAll | C::Import { .. } => Module::Admin,
             C::Attach { kind, .. } => kind.module(),
-            C::SetPassword { .. } | C::Apply { .. } => return None,
+            // Interviewers without access to recruiting too: see authorize_own.
+            C::SetPassword { .. } | C::Apply { .. } | C::RecordFeedback { .. } => return None,
         })
     }
 }
@@ -697,6 +722,8 @@ impl Database {
                 vec!["purchase_date", "cost", "salvage_value", "useful_life_months"]
             }
             (EntityKind::Project, _) => self.fixed_project_fields(user, id),
+            // Shown as Absent: the type stays as it is.
+            (EntityKind::LeaveRequest, Some(id)) if self.leave_kind_hidden(user, id) => vec!["kind"],
             (EntityKind::Customer, _) if !user.role.can(Module::Finance) => vec!["credit_limit"],
             _ => Vec::new(),
         }
@@ -1129,7 +1156,18 @@ Probation period: 6 months. Vacation: 30 days per year."
             {
                 Err("You can only enter and change your own expense claims".into())
             }
+            // Managers: those of their team (the ones they see).
+            Command::Save { kind: E::ExpenseClaim, .. } | Command::Delete { kind: E::ExpenseClaim, .. }
+                if !versions::<ExpenseClaim>(self, cmd).iter().all(|c| me(c.employee_id) || self.may_see_expense(user, c)) =>
+            {
+                Err("Managers can only enter and change the expense claims of their team".into())
+            }
             Command::PayPayroll { period } => self.check_pays_salaries(user, period),
+            Command::RecordFeedback { id, .. } => match self.get::<Interview>(*id) {
+                None => Err("Interview not found".into()),
+                Some(_) if self.may_give_feedback(user, *id) => Ok(()),
+                Some(_) => Err("Only the interviewer and recruiting can record feedback on this interview".into()),
+            },
             // Who may refund at all is checked with the refund.
             Command::RefundReturn { id } if matches!(user.role, Role::Admin | Role::Manager) && !self.may_refund(user, *id) => {
                 Err("You issued this credit note, so someone else has to refund it. An administrator can change this in Company settings".into())
@@ -1194,7 +1232,7 @@ Probation period: 6 months. Vacation: 30 days per year."
             }
             Command::Attach { kind, id, .. } => self.check_attach(user, *kind, *id),
             Command::Delete { kind: E::Attachment, id } => match self.get::<Attachment>(*id) {
-                Some(a) if crate::files::may_remove_attachment(user, a) => Ok(()),
+                Some(a) if crate::files::may_remove_attachment(user, a) && self.may_see_document(user, a) => Ok(()),
                 Some(_) => Err("You cannot delete this document".into()),
                 None => Err("This document no longer exists".into()),
             },
@@ -1238,6 +1276,10 @@ Probation period: 6 months. Vacation: 30 days per year."
         match cmd {
             C::Save { kind, mut record } => {
                 let is_new = record.get("id").and_then(|v| v.as_u64()).unwrap_or(0) == 0;
+                // What the user does not see stays as it is stored.
+                if let Some(user) = self.user_by_name(&ctx.user) {
+                    self.keep_hidden(user, kind, &mut record);
+                }
                 // Business dates are stored as plain YYYY-MM-DD (a time of day is dropped).
                 normalize_dates(&mut record);
                 let id = with_type!(kind, T => self.save::<T>(record))?;
@@ -1330,12 +1372,44 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::PayPayroll { period } => self.pay_payroll(&period),
             C::UndoPayroll { period } => self.undo_payroll(&period),
             C::HireCandidate { id } => self.hire_candidate(ctx, id),
-            C::Apply { job_id, first_name, last_name, email, phone, linkedin, notes, cover_letter, answers, consent, documents } => {
+            C::Apply {
+                job_id,
+                first_name,
+                last_name,
+                email,
+                phone,
+                linkedin,
+                notes,
+                cover_letter,
+                answers,
+                consent,
+                documents,
+                expected_salary,
+                notice_period,
+                available_from,
+            } => {
                 if !consent {
                     return Err("Please agree to the privacy notice to apply".into());
                 }
-                let application = Application { job_id, first_name, last_name, email, phone, linkedin, notes, cover_letter, answers, documents };
+                let application = Application {
+                    job_id,
+                    first_name,
+                    last_name,
+                    email,
+                    phone,
+                    linkedin,
+                    notes,
+                    cover_letter,
+                    answers,
+                    documents,
+                    expected_salary,
+                    notice_period,
+                    available_from,
+                };
                 self.apply_for_job(ctx, application)
+            }
+            C::RecordFeedback { id, ratings, recommendation, feedback, score } => {
+                self.record_feedback(ctx, id, ratings, recommendation, feedback, score)
             }
             C::Attach { kind, id, file } => {
                 let aid = self.attach(ctx, kind, id, file)?;
@@ -1349,10 +1423,16 @@ Probation period: 6 months. Vacation: 30 days per year."
                 if settings.company_name.trim().is_empty() {
                     return Err("Company name is required".into());
                 }
+                // Setting up the company after Start fresh: not with a password
+                // everybody can look up.
+                if self.settings.setup_pending && self.has_published_password(&ctx.user) {
+                    return Err("Choose a new password for your account first".into());
+                }
                 let mut s = settings;
                 s.currency = s.currency.trim().to_uppercase();
                 // Only "Close books" moves the closing date.
                 s.books_closed_until = self.settings.books_closed_until.clone();
+                s.setup_pending = false;
                 self.settings = s;
                 Ok(Outcome::new("Settings saved", None, None))
             }
@@ -1363,19 +1443,20 @@ Probation period: 6 months. Vacation: 30 days per year."
                 Ok(Outcome::new("Demo data restored", None, None))
             }
             C::ClearAll => {
-                let fresh = Database::fresh(&ctx.today);
-                let mut users = std::mem::take(&mut self.users);
-                // The employees they were linked to are gone with the rest.
-                for u in &mut users {
-                    u.employee_id = None;
-                }
-                let settings = self.settings.clone();
-                let log = std::mem::take(&mut self.audit_log);
+                // Only the administrator who starts fresh stays: the other
+                // users (in the demo, with the published password "demo") and
+                // the company's details and rules go with the business data.
+                let mut me = self.user_by_name(&ctx.user).cloned().ok_or("Please sign in again")?;
+                // The employee they were linked to is gone with the rest.
+                me.employee_id = None;
+                let mut fresh = Database::fresh(&ctx.today);
+                fresh.users = vec![me].into();
+                // The real company details are asked for next.
+                fresh.settings.setup_pending = true;
+                fresh.settings.company_name = String::new();
+                fresh.audit_log = std::mem::take(&mut self.audit_log);
                 *self = fresh;
-                self.users = users;
-                self.settings = settings;
-                self.audit_log = log;
-                Ok(Outcome::new("All business data cleared. Users and settings were kept.", None, None))
+                Ok(Outcome::new("All data cleared. Only your account was kept. Enter your company's details next.", None, None))
             }
             C::Import { data } => {
                 let mut data = *data;
@@ -1642,7 +1723,10 @@ mod tests {
         let v = db.view_for(Some(sales));
         assert!(v.users.iter().all(|u| u.password_hash.is_empty() && u.salt.is_empty()));
         assert!(v.payslips.is_empty() && v.employees.iter().all(|e| e.salary == 0.0));
-        assert!(v.candidates.is_empty() && v.audit_log.is_empty());
+        // Of candidates, only the names of those they interview.
+        let interviewee = |c: &Candidate| c.email.is_empty() && c.phone.is_empty() && v.interviews.iter().any(|i| i.candidate_id == Some(c.id));
+        assert!(v.candidates.iter().all(interviewee) && v.audit_log.is_empty());
+        assert!(v.interviews.iter().all(|i| i.interviewer_id.is_some() && i.interviewer_id == sales.employee_id));
         let admin = db.users.iter().find(|u| u.role == Role::Admin).unwrap();
         assert_eq!(db.view_for(Some(admin)).payslips.len(), db.payslips.len());
     }

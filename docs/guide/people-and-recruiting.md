@@ -13,6 +13,13 @@
 - **Employees → New**: personal details, job title, department, manager, start date, salary, employment type and annual leave days.
 - **Departments**: organisation units with their head and live headcount.
 
+### Who sees what about colleagues
+
+- **Salaries, bank details and payslips**: only HR, accountants (payroll) and administrators. Managers do not see them. When a manager saves an employee, these fields are left out of the form and stay as they are.
+- **Birth date, address, emergency contact, notes and reasons for time off**: HR, administrators, the employee, and a manager for the people of their team (everyone who reports to them, directly or through others).
+- **Time off**: everybody sees who is away and when, so calendars keep working. The type of a vacation is visible to all. Any other type (sick, unpaid, parental, other) shows as **Absent**, except to HR, payroll, administrators, the employee and whoever they report to.
+- **Expense claims**: employees see their own, managers those of their team, HR, accountants and administrators all of them. Managers approve and change only their team's claims.
+
 ### Time off
 
 <img src="../screenshots/mobile.png" alt="Approving time off on a phone" width="100%"/>
@@ -143,11 +150,27 @@ JERP includes the main features of an applicant-tracking system: job posts with 
 
 ### Publish a job
 
-1. **Jobs → New**: title, department, location, employment type, salary range, description and requirements. Pick the **Recruiter** who owns the job.
-2. Optional: add **Screening questions** (see below) and the **Scorecard** criteria interviewers rate, one per line (for example *Communication*, *Technical skills*, *Culture fit*).
+1. **Jobs → New**: title, department, location and employment type. Pick the **Recruiter** who owns the job.
+2. Write the ad. Each list takes one item per line (bullets such as `•` or `-` are removed on the careers page):
+
+   | Field | On the careers page |
+   |---|---|
+   | **About the role** | A few sentences about the job |
+   | **Tasks and responsibilities** | *Your tasks* |
+   | **Must have** | *What you bring* |
+   | **Nice to have** | *Nice to have* |
+   | **What we offer** | *What we offer*: benefits such as vacation, pension, training |
+   | **Contract** and **Fixed term (months)** | *Permanent*, *Fixed term, 12 months*, *Temporary*, *Freelance*, *Apprenticeship* or *Internship* |
+   | **Hours per week** | *40 hours a week*; leave it at 0 to leave it out |
+   | **Salary from / to** | Always gross per year, shown as *€55k – €70k gross per year* |
+   | **Contact person** and **Contact e-mail** | *Questions about this job?* with a link to write an e-mail |
+   | **Applications until** | *Apply by …*. After that day the ad disappears and applications are refused. Leave it empty to take applications until you close the job |
+   | **Hiring steps** | *How we hire*, as a numbered list, so applicants know what to expect |
+
+3. Optional: add **Screening questions** (see below) and the **Scorecard** criteria interviewers rate, one per line (for example *Communication*, *Technical skills*, *Culture fit*).
    Applicants must attach a **CV** unless you tick **CV optional when applying** (for example for student jobs or internal postings).
-3. Click **Publish**. The job now appears on the **Careers page** and JERP records the publish date for the *Days open* figure.
-4. Click **Close job** when the position is filled.
+4. Click **Publish**. The job now appears on the **Careers page** and JERP records the publish date for the *Days open* figure.
+5. When you hire for the last opening, the job closes by itself (see [Hire and onboarding](#hire-and-onboarding)). Click **Close job** to stop it earlier.
 
 ### Screening questions
 
@@ -167,6 +190,10 @@ Applicants whose answers fail a knockout rule are still saved, but go straight t
 <img src="../screenshots/careers.png" alt="Careers page with open jobs" width="100%"/>
 
 <img src="../icons/careers.svg" width="32" align="left"/> Applicants can open the careers page from the sign-in screen (**View our careers page**) without an account. They choose a job, answer the screening questions, attach their documents, tick the **privacy consent** and click **Send application**. The application arrives in the **Hiring pipeline** as a new candidate in *Applied*, with the consent date stored.
+
+Under **Salary and availability** applicants can state their **expected salary** (gross per year), their **notice period** (for example *3 months*) and the **earliest start date**. All three are optional. They are shown on the candidate under *Salary and availability* and can be changed there; **Make offer** starts from the expected salary.
+
+**The privacy consent** states your retention rule from **Company settings → Keep rejected candidates (months)**: *If I am not hired, my personal data is anonymized 12 months after my application is turned down.* With 0 months it says instead that the applicant can ask you to delete it. The months count from the day the candidate was disqualified, exactly as **Anonymize now** in the recruiting reports counts them. Click it regularly, for example every month, so that you keep the promise.
 
 **Documents with the application.** Under **Your documents** applicants attach:
 
@@ -189,7 +216,7 @@ Not only candidates have documents. The side panel of **candidates, employees, c
 - **Upload file**: choose what the document is (*Contract*, *Receipt*, *Certificate* …), then the file. The same types and limits apply as on the careers page.
 - **Download**: click the name or ⤓. The file is saved, never shown inside JERP.
 - **Delete** (🗑, after a confirmation): whoever may see the document. Documents of employees, leave requests and expense claims only whoever uploaded them, managers, HR and administrators.
-- **Who sees documents**: everybody whose role may see the record, with these exceptions. An employee's documents (contract, certificates) are visible to the employee, managers and HR only. The documents of a leave request or expense claim are visible to whoever attached them, managers and HR (expense receipts also to finance). Invoice documents are visible to finance and sales.
+- **Who sees documents**: everybody whose role may see the record, with these exceptions. An employee's documents (contract, certificates) are visible to the employee, HR and the managers of their team only. The documents of a leave request or expense claim are visible to whoever attached them, HR and the managers of the employee's team (expense receipts also to finance). Invoice documents are visible to finance and sales.
 - Deleting a record deletes its documents. **Data integrity** reports any document whose record is gone.
 
 Where the files are kept depends on the edition: on a company server in its PostgreSQL database, in the desktop app in its local database file. The plain browser edition keeps documents only until the page is reloaded or closed, and says so under the section.
@@ -204,19 +231,21 @@ Where the files are kept depends on the edition: on a company server in its Post
 
 ### Interviews and scorecards
 
-1. On the candidate, click **Schedule interview**. The interview is created with the job's scorecard criteria already listed.
-2. After the interview, the interviewer opens it, sets the status to *Completed*, gives each criterion 1–5 stars, picks a **Recommendation** (*Strong yes*, *Yes*, *No*, *Strong no*) and writes feedback.
+1. On the candidate, click **Schedule interview** and choose the **Interviewer** (an employee). The interview is created with the job's scorecard criteria already listed.
+2. After the interview, the interviewer clicks **Record feedback**: 1–5 stars per criterion, a **Recommendation** (*Strong yes*, *Yes*, *No*, *Strong no*) and their notes. Saving completes the interview and stores who recorded the feedback and when. **Change feedback** corrects it later.
+   - Interviewers do not need access to recruiting. Colleagues who are not recruiters find their interviews on the dashboard under **My interviews** and record their feedback there. They see only their own interviews, with the candidate's name and job (no contact details, CV or salary), and can give feedback only on those. **Interviews** in the sidebar and the **Calendar** show these interviews too.
+   - Recruiters, HR and managers can record feedback on any interview, for example from notes sent by e-mail.
 3. The overall score is the average of the criteria. The candidate's side panel sums up all completed interviews: average per criterion and the count of each recommendation. The **Interview score** column in the candidate list shows the average.
 
 ### Offers
 
 <img src="../icons/offers.svg" width="32" align="left"/> An offer goes through *Draft → Pending approval → Approved → Sent → Accepted* (or *Declined* / *Withdrawn*).
 
-1. On the candidate, click **Make offer**. Salary (from the expected salary), job, start date (in 30 days) and expiry (in 10 days) are filled in. Adjust salary, bonus, employment type and terms, then **Create**. The candidate moves to *Offer*.
+1. On the candidate, click **Make offer**. Salary (from the expected salary), job, start date (in 30 days) and expiry (in 10 days) are filled in. Adjust salary, signing bonus, **vacation days per year**, employment type and terms, then **Create**. The candidate moves to *Offer*.
 2. Click **Submit for approval**. A manager, HR user or admin sees it in **Approvals** and on the dashboard and clicks **Approve** (or **Return to draft**). Whoever entered or last changed the terms cannot approve the offer.
 3. Click **Print offer letter** to print or save it as PDF, send it to the candidate, then click **Mark as sent**.
 4. When the candidate answers, click **Accepted** or **Declined**. A declined offer moves the candidate to *Rejected* with the reason *Offer declined*.
-5. Click **Hire**. The employee record is created with the offer's salary, start date and employment type, and the start date appears on the **Calendar** as *First day*.
+5. Click **Hire**. The employee record is created with the offer's salary, start date, employment type and vacation days, and the start date appears on the **Calendar** as *First day*. A signing bonus becomes a **pay item** paid once with the first salary.
 
 Only draft offers can be edited. To change an approved or sent offer, click **Change offer**: it becomes a draft and has to be approved again. These rules can be relaxed under [Company settings → Approval rules](administration.md#approval-rules).
 
@@ -241,7 +270,9 @@ Click **Disqualify** on the candidate and choose a reason (dragging a card onto 
 
 ### Hire and onboarding
 
-Open the candidate (or the accepted offer) and click **Hire**. The button appears once the candidate has accepted an approved offer; dragging the card onto *Hired* follows the same rule. JERP marks the candidate as hired and creates the **employee record** with the job's department and title, and the salary, start date and employment type from the accepted offer. It also creates an **Employee onboarding** project with one task per line of the onboarding checklist (by default *Send welcome e-mail and first-day schedule*, *Prepare laptop and accounts*, *Sign employment contract*, *Add to payroll*, *Introduce team and buddy* and a *30-day check-in*). Edit the checklist under **Company settings → Recruiting & careers page**.
+Open the candidate (or the accepted offer) and click **Hire**. The button appears once the candidate has accepted an approved offer; dragging the card onto *Hired* follows the same rule. JERP marks the candidate as hired and creates the **employee record** with the job's department and title, and the salary, start date, employment type and vacation days from the accepted offer (without vacation days on the offer, the usual 25). A **signing bonus** on the offer becomes a pay item *Signing bonus*, paid once in the month of the start date.
+
+**When the job is filled.** Each hire takes one of the job's **Openings**. When the last one is taken, the job closes and every candidate still in its pipeline moves to *Rejected* with the reason *Position filled*; their open offers are withdrawn. The message after **Hire** says how many. Send them the *Rejection* e-mail template, so that nobody waits for an answer. Candidates who have already accepted an offer are left alone: talk to them yourself. If you close a job by hand while candidates are still in its pipeline, the job's side panel says how many, so that you can disqualify them or publish the job again. It also creates an **Employee onboarding** project with one task per line of the onboarding checklist (by default *Send welcome e-mail and first-day schedule*, *Prepare laptop and accounts*, *Sign employment contract*, *Add to payroll*, *Introduce team and buddy* and a *30-day check-in*). Edit the checklist under **Company settings → Recruiting & careers page**.
 
 ### Recruiting reports
 

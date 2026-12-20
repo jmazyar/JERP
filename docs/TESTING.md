@@ -89,6 +89,9 @@ must pass validation, and the integrity check must find nothing critical.
 | `a_provider_calculates_…`, `an_unclear_payroll_file_…` | A provider's results are booked exactly, or refused as a whole. |
 | `nobody_is_hired_without_…`, `a_changed_offer_is_approved_again`, `a_company_can_relax_the_hiring_rules` | Hiring needs an approved and accepted offer; a changed offer needs a new approval; each rule can be relaxed. |
 | `nobody_approves_their_own_…` | Offers, time off, expenses and purchase requests are approved by somebody else. If the company allows it, the audit log says so. |
+| `job_ads_have_structured_fields_…`, `applicants_state_salary_…` | Job ads keep their tasks, must-haves, nice-to-haves, benefits, contract, hours, contact and hiring steps; the careers page gets none of the internal fields. Applications are refused after the closing date. Expected salary, notice period and earliest start come with the application and are checked. |
+| `the_new_employee_keeps_the_offers_bonus_…`, `a_filled_job_turns_down_…` | Hiring takes the offer's vacation days, and its signing bonus becomes a one-time pay item. When the last opening is filled, the job closes and the candidates still waiting move to *Rejected* with *Position filled*; somebody who accepted an offer is left alone. |
+| `the_consent_states_the_retention_rule_…`, `interviewers_record_feedback_…`, `the_demo_recruiting_data_is_plausible` | The consent text names the period the privacy clean-up uses. An interviewer without access to recruiting records feedback on their own interview, nobody else's. The demo has placeholder profile addresses and no no-show without an interview. |
 | `people_enter_only_their_own_hours`, `only_approved_hours_are_invoiced_…` | Colleagues' hours can't be changed or deleted. Approved hours are locked, and only they are invoiced. |
 | `only_finance_and_the_project_manager_bill_…`, `what_a_project_costs_…` | Who may create project invoices, and change a project's customer, rate, budget and manager. |
 | `large_amounts_need_…`, `whoever_…` | Amounts above the company's limits need the chosen role or two people. Payroll is run and paid, and a credit note issued and refunded, by two people. |
@@ -97,6 +100,11 @@ must pass validation, and the integrity check must find nothing critical.
 | `what_each_role_sees_is_limited` | No role sees password hashes. Only admins see the audit log. Visitors who aren't signed in see no company data. |
 | `undo_restores_exactly` | Undo brings back the exact data from before. |
 | `a_backup_restores_to_the_same_data` | Export, clear and import give back the same company. |
+| `start_fresh_keeps_only_the_administrator_…` | Start fresh removes the demo users (no *demo* password works any more), the demo company's details and bank account, and asks for the company's details, which are saved only after the administrator chose a new password. |
+| `only_hr_and_payroll_see_salaries_…` | Managers, employees and sales see no salaries, bank details or payslips and cannot run payroll; a manager sees private details only of their team; saving a colleague's record keeps what the user does not see. |
+| `colleagues_see_that_someone_is_absent_…` | Sick leave shows as *Absent* to colleagues, its type to HR, payroll, the employee and their manager; dates stay, and saving keeps the type. |
+| `expense_claims_are_seen_by_their_owner_…` | Employees see their own claims, managers their team's, HR and finance all; managers approve only their team's; receipts follow the claim. |
+| `interviewers_see_their_own_interviews_…` | An interviewer outside recruiting gets their own interviews and only the candidate's name and job, also in the changes sent to their screen. |
 | `a_broken_backup_is_refused_and_nothing_changes` | A backup with broken links is refused, and the current data stays as it was. |
 
 ### 2. Robustness: `core/tests/robustness.rs`

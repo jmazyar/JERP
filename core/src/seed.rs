@@ -8,6 +8,31 @@ use crate::db::{Command, Ctx, Database, Outcome, SCHEMA_VERSION};
 use crate::model::*;
 use crate::util::*;
 
+/// A name for a web address: lower case, without accents or spaces.
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.to_lowercase().chars() {
+        match ch {
+            'á' | 'à' | 'â' | 'ã' => out.push('a'),
+            'ä' | 'æ' => out.push_str("ae"),
+            'ć' | 'č' | 'ç' => out.push('c'),
+            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
+            'í' | 'ì' | 'î' | 'ï' => out.push('i'),
+            'ñ' => out.push('n'),
+            'ó' | 'ò' | 'ô' | 'õ' => out.push('o'),
+            'ö' | 'ø' => out.push_str("oe"),
+            'š' => out.push('s'),
+            'ú' | 'ù' | 'û' => out.push('u'),
+            'ü' => out.push_str("ue"),
+            'ß' => out.push_str("ss"),
+            c if c.is_ascii_alphanumeric() => out.push(c),
+            ' ' | '-' => out.push('-'),
+            _ => {}
+        }
+    }
+    out
+}
+
 fn acc(code: &str, name: &str, kind: AccountKind, description: &str) -> Account {
     Account { id: 0, code: code.into(), name: name.into(), kind, description: description.into() }
 }
@@ -1042,21 +1067,21 @@ impl Seeder {
         let jobs = [
             ("Senior Rust Engineer", "Engineering", "Berlin · Remote (EU)", EmploymentType::FullTime, true, 75_000.0, 95_000.0, 1u32, JobStatus::Published, 8usize,
              "Build the firmware and cloud services behind our connected lights. You will own features end to end, from embedded Rust on the lamp to the API our customers use.",
-             "• 4+ years of professional Rust or C++\n• Embedded or IoT experience is a plus\n• Clear written communication"),
+             "• 4+ years of professional Rust or C++\n• Experience designing APIs or services used by customers\n• Clear written communication in English"),
             ("Field Installation Technician", "Operations", "Munich", EmploymentType::FullTime, false, 42_000.0, 50_000.0, 2, JobStatus::Published, 5,
              "Install and commission lighting systems at customer sites across southern Germany.",
              "• Electrician qualification\n• Driving licence (B)\n• Friendly with customers"),
             ("Account Executive DACH", "Sales", "Berlin", EmploymentType::FullTime, false, 55_000.0, 70_000.0, 1, JobStatus::Published, 1,
              "Win new architecture firms, hotel groups and facility managers in Germany, Austria and Switzerland.",
-             "• 3+ years B2B sales\n• Fluent German and English\n• Construction or lighting background is a plus"),
+             "• 3+ years B2B sales\n• Fluent German and English\n• Driving licence (B)"),
             ("Junior Accountant", "Finance", "Berlin (hybrid)", EmploymentType::PartTime, false, 38_000.0, 44_000.0, 1, JobStatus::Published, 3,
              "Support month-end closing, vendor bills and payroll in a small, friendly finance team.",
-             "• Degree or apprenticeship in accounting\n• Experience with an ERP\n• Eye for detail"),
+             "• Degree or apprenticeship in accounting\n• Eye for detail\n• Good German and English"),
             ("Product Marketing Manager", "Sales", "Berlin", EmploymentType::FullTime, true, 60_000.0, 75_000.0, 1, JobStatus::Draft, 1,
              "Tell the story of our products and launch the Aurora Pro v2.", "• 4+ years product marketing"),
             ("Warehouse Associate", "Operations", "Leipzig", EmploymentType::FullTime, false, 34_000.0, 38_000.0, 1, JobStatus::Published, 5,
              "Pick, pack and ship orders from our east distribution hub.",
-             "• Forklift licence is a plus\n• Reliable and careful"),
+             "• Reliable and careful\n• Able to lift parcels of up to 20 kg"),
         ];
         let mut job_ids = Vec::new();
         for (title, d, location, et, remote, min, max, openings, status, mgr, desc, req) in jobs {
@@ -1079,26 +1104,27 @@ impl Seeder {
                 ..Default::default()
             }));
         }
+        self.job_ads(&job_ids);
         use CandidateSource as Src;
         use Stage as S;
         let cands = [
-            ("Ana", "Petrović", 0usize, S::Offer, Src::LinkedIn, 5u32, "Ferrous Systems", 92_000.0, 30),
+            ("Ana", "Petrović", 0usize, S::Offer, Src::LinkedIn, 5u32, "Copperleaf Embedded", 92_000.0, 30),
             ("David", "Okafor", 0, S::Interview, Src::Referral, 4, "Freelance", 88_000.0, 21),
-            ("Mei", "Tanaka", 0, S::Screening, Src::CareersPage, 4, "Bosch", 85_000.0, 12),
-            ("Lars", "Johansson", 0, S::Applied, Src::JobBoard, 3, "Spotify", 90_000.0, 3),
-            ("Priya", "Raman", 0, S::Rejected, Src::LinkedIn, 2, "Infosys", 80_000.0, 35),
-            ("Tobias", "Lang", 1, S::Interview, Src::CareersPage, 4, "Elektro Huber", 47_000.0, 18),
-            ("Kemal", "Yilmaz", 1, S::Screening, Src::Agency, 3, "Siemens", 45_000.0, 9),
+            ("Mei", "Tanaka", 0, S::Screening, Src::CareersPage, 4, "Nordlicht Sensorik", 85_000.0, 12),
+            ("Lars", "Johansson", 0, S::Applied, Src::JobBoard, 3, "Wavecrest Audio", 90_000.0, 3),
+            ("Priya", "Raman", 0, S::Rejected, Src::LinkedIn, 2, "Brightpath Software", 80_000.0, 35),
+            ("Tobias", "Lang", 1, S::Interview, Src::CareersPage, 4, "Elektro Sonnberg", 47_000.0, 18),
+            ("Kemal", "Yilmaz", 1, S::Screening, Src::Agency, 3, "Kessler Automation", 45_000.0, 9),
             ("Sven", "Peters", 1, S::Applied, Src::CareersPage, 3, "", 44_000.0, 2),
-            ("Laura", "García", 2, S::Offer, Src::Referral, 5, "Zumtobel", 68_000.0, 28),
-            ("Moritz", "Kühn", 2, S::Interview, Src::LinkedIn, 4, "Signify", 64_000.0, 16),
-            ("Chloé", "Martin", 2, S::Applied, Src::CareersPage, 3, "Schneider Electric", 60_000.0, 4),
-            ("Ines", "Ferreira", 3, S::Screening, Src::JobBoard, 4, "PwC", 42_000.0, 10),
+            ("Laura", "García", 2, S::Offer, Src::Referral, 5, "Lumenhaus Interiors", 68_000.0, 28),
+            ("Moritz", "Kühn", 2, S::Interview, Src::LinkedIn, 4, "Glimmer Lighting", 64_000.0, 16),
+            ("Chloé", "Martin", 2, S::Applied, Src::CareersPage, 3, "Vantor Energy", 60_000.0, 4),
+            ("Ines", "Ferreira", 3, S::Screening, Src::JobBoard, 4, "Hartwig & Partner Audit", 42_000.0, 10),
             ("Jakob", "Wolff", 3, S::Applied, Src::CareersPage, 2, "", 40_000.0, 1),
-            ("Yara", "Mansour", 3, S::Interview, Src::Referral, 5, "KPMG", 43_000.0, 14),
+            ("Yara", "Mansour", 3, S::Interview, Src::Referral, 5, "Kestrel Tax Advisors", 43_000.0, 14),
             ("Nils", "Hansen", 1, S::Rejected, Src::JobBoard, 1, "", 50_000.0, 25),
-            ("Olivia", "Brown", 0, S::Applied, Src::CareersPage, 0, "Ableton", 87_000.0, 1),
-            ("Jonas", "Weber", 5, S::Offer, Src::CareersPage, 4, "DHL", 36_000.0, 62),
+            ("Olivia", "Brown", 0, S::Applied, Src::CareersPage, 0, "Tonfeld Studios", 87_000.0, 1),
+            ("Jonas", "Weber", 5, S::Offer, Src::CareersPage, 4, "Swiftline Logistics", 36_000.0, 62),
             ("Marco", "Rossi", 5, S::Rejected, Src::JobBoard, 2, "", 39_000.0, 430),
         ];
         let mut cand_ids = Vec::new();
@@ -1114,7 +1140,8 @@ impl Seeder {
                 rating,
                 current_company: company.into(),
                 expected_salary: salary,
-                linkedin: format!("https://www.linkedin.com/in/{}-{}", first.to_lowercase(), last.to_lowercase()),
+                // A placeholder profile: the demo people do not exist.
+                linkedin: format!("https://profiles.example.com/{}-{}", slug(first), slug(last)),
                 tags: if rating >= 4 { "strong".into() } else { String::new() },
                 applied_on: add_days(&self.today, -ago),
                 ..Default::default()
@@ -1129,6 +1156,8 @@ impl Seeder {
             (8, -8, "15:00", InterviewKind::Video, 1, InterviewStatus::Completed, 5, "Brings an existing network of architects."),
             (9, 3, "16:00", InterviewKind::Video, 1, InterviewStatus::Scheduled, 0, ""),
             (13, 0, "13:00", InterviewKind::Phone, 3, InterviewStatus::Scheduled, 0, ""),
+            // Nils did not come to his interview ("No show").
+            (14, -13, "10:00", InterviewKind::Onsite, 5, InterviewStatus::Cancelled, 0, "Did not come to the on-site interview and did not answer our follow-up e-mail."),
         ];
         for (cand, offset, time, kind, interviewer, status, score, feedback) in interviews {
             let _ = self.db.insert(Interview {
@@ -1144,6 +1173,71 @@ impl Seeder {
             });
         }
         self.hiring_extras(emps, &job_ids, &cand_ids);
+    }
+
+    /// The structured parts of the job ads: tasks, nice to have, benefits,
+    /// contract, hours, contact, closing date and hiring steps.
+    fn job_ads(&mut self, job_ids: &[Id]) {
+        use ContractTerm as T;
+        let benefits = "30 days of vacation\nPublic transport ticket or bike leasing\nCompany pension with an employer contribution\nTraining budget of 1,500 per year";
+        let ads = [
+            (
+                "Design and build features end to end, from the lamp firmware to the cloud API\nReview code and pair with the embedded and web teams\nImprove reliability and the speed of our over-the-air updates\nHelp customers' developers use our API",
+                "Embedded Rust or experience with IoT devices\nCloud services and message queues\nOpen source contributions",
+                "Remote within the EU, with two team weeks in Berlin per year\nHardware and home office budget",
+                T::Permanent, 0, 40.0, 45,
+                "Short call with our recruiter (30 minutes)\nVideo interview with the hiring manager\nTechnical interview: pair programming on a small task\nOffer within a week of the last interview",
+            ),
+            (
+                "Install and commission lighting systems at customer sites\nTrain facility staff to use the control app\nDocument each installation and report faults\nSupport the service team with repairs",
+                "Experience with building automation or lighting controls\nEnglish for international customers",
+                "Company van, also for the trip home\nTools and work clothes provided",
+                T::Permanent, 0, 40.0, 30,
+                "Short phone call with our recruiter\nOn-site interview at our Munich workshop, with a practical task\nOffer within a week",
+            ),
+            (
+                "Win new architecture firms, hotel groups and facility managers\nRun the sales cycle from first meeting to signed contract\nKeep the opportunity pipeline and forecast up to date\nWork with installation and service on large projects",
+                "Background in construction or lighting\nA network among architects or facility managers",
+                "Commission on top of the salary\nCompany car, also for private use",
+                T::Permanent, 0, 40.0, 21,
+                "Video call with our recruiter\nInterview with the head of sales\nPresentation of a sales case to the team\nOffer within a week",
+            ),
+            (
+                "Enter and check vendor bills and expense claims\nPrepare bank reconciliations and the monthly payroll\nHelp with month-end and year-end closing\nAnswer questions from colleagues and vendors",
+                "Experience with an ERP system\nKnowledge of payroll",
+                "Flexible hours and two days at home per week",
+                T::Permanent, 0, 25.0, 28,
+                "Short call with our recruiter\nInterview with the finance team lead\nOffer within a week",
+            ),
+            (
+                "Plan and run product launches\nWrite product pages, brochures and sales material\nAnalyse markets and competitors",
+                "Experience with lighting or smart-home products",
+                "Remote work up to three days per week",
+                T::Permanent, 0, 40.0, 0,
+                "Call with our recruiter\nInterview with the head of sales\nCase study presented to the team",
+            ),
+            (
+                "Pick, pack and ship customer orders\nReceive goods and put them away\nCount stock and report damaged goods",
+                "Forklift licence\nExperience in a warehouse",
+                "Shift allowance for early shifts\nSafety shoes and work clothes provided",
+                T::FixedTerm, 12, 38.0, 0,
+                "Short phone call\nTrial half day in the warehouse\nOffer in the same week",
+            ),
+        ];
+        for (k, (tasks, nice, extra, contract, months, hours, closes_in, steps)) in ads.into_iter().enumerate() {
+            let today = self.today.clone();
+            let Some(j) = job_ids.get(k).and_then(|j| self.db.get_mut::<Job>(*j)) else { continue };
+            j.responsibilities = tasks.into();
+            j.nice_to_have = nice.into();
+            j.benefits = format!("{benefits}\n{extra}");
+            j.contract = contract;
+            j.contract_months = months;
+            j.hours_per_week = hours;
+            j.contact_name = "Amira Haddad".into();
+            j.contact_email = "amira.haddad@aurora-lighting.example".into();
+            j.closes_on = if closes_in > 0 { add_days(&today, closes_in) } else { String::new() };
+            j.hiring_steps = steps.into();
+        }
     }
 
     /// Recruiting data: screening questions, scorecards, stage history,
@@ -1211,7 +1305,10 @@ impl Seeder {
             let applied = c.applied_on.clone();
             let age = days_between(&applied, &today).max(1);
             let target = c.stage;
+            // Nils had an interview, which he did not come to.
+            let no_show = target == Stage::Rejected && c.first_name == "Nils";
             let reached = match target {
+                Stage::Rejected if no_show => 3,
                 Stage::Rejected => if c.rating >= 2 && age > 20 { 2 } else { 1 },
                 s => order.iter().position(|x| *x == s).map(|p| p + 1).unwrap_or(1),
             };
@@ -1227,12 +1324,17 @@ impl Seeder {
                 .collect();
             if target == Stage::Rejected {
                 c.history.push(StageEvent { date: add_days(&applied, (span * steps as i64) / (steps as i64 + 1)), stage: Stage::Rejected, by: "amira".into() });
-                c.reject_reason = match n % 3 {
-                    0 => RejectReason::NotQualified,
-                    1 => RejectReason::SalaryExpectations,
-                    _ => RejectReason::NoShow,
+                // "No show" only for whoever missed an interview.
+                c.reject_reason = match (no_show, n % 2) {
+                    (true, _) => RejectReason::NoShow,
+                    (false, 0) => RejectReason::NotQualified,
+                    (false, _) => RejectReason::SalaryExpectations,
                 };
             }
+            // When they could start, as applicants state it.
+            let (notice, weeks) = [("1 month", 6), ("3 months", 14), ("Immediately", 2), ("6 weeks", 8)][n % 4];
+            c.notice_period = notice.into();
+            c.available_from = add_days(&applied, weeks * 7);
             if c.source == CandidateSource::Referral {
                 c.referred_by = referrers[referral % referrers.len()];
                 referral += 1;
@@ -1248,7 +1350,11 @@ impl Seeder {
                             answer: match q.kind {
                                 Q::YesNo => "Yes".into(),
                                 Q::Number => "5".into(),
-                                Q::Text => "https://github.com/example/lighting-tools".into(),
+                                Q::Text if q.question.starts_with("Link") => "https://portfolio.example.com/lighting-tools".into(),
+                                Q::Text if q.question.contains("accounting software") => {
+                                    "The ERP system of my training company, and spreadsheets for reports".into()
+                                }
+                                Q::Text => "Happy to tell you more in the interview".into(),
                             },
                             passed: true,
                         })
@@ -1309,7 +1415,8 @@ impl Seeder {
             prepared_by: "amira".into(),
             status,
             sent_on: sent,
-            terms: "This offer is subject to the signature of an employment contract. Probation period: 6 months. Vacation: 30 days per year.".into(),
+            vacation_days: 30.0,
+            terms: "This offer is subject to the signature of an employment contract. Probation period: 6 months.".into(),
             ..Default::default()
         };
         let ana = cand_ids.first().copied();

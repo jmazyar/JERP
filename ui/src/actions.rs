@@ -22,6 +22,8 @@ pub enum ActKind {
     Email { candidate: Id },
     /// Disqualify a candidate with a reason.
     Reject { candidate: Id, name: String },
+    /// The interviewer's scorecard and recommendation.
+    Feedback { interview: Id },
 }
 
 #[derive(Clone)]
@@ -68,6 +70,8 @@ fn allowed(act: &ActKind, user: &User) -> bool {
             _ => can_edit(role, *kind),
         },
         ActKind::Email { .. } | ActKind::Reject { .. } => role.can(EntityKind::Candidate.module()),
+        // Offered only to who may (see `for_record`).
+        ActKind::Feedback { .. } => true,
     }
 }
 
@@ -390,6 +394,10 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
                 a.push(act("Open employee", "arrow-right", true, ActKind::Open { kind: E::Employee, id: e }));
                 a.push(act("E-mail", "mail", false, ActKind::Email { candidate: id }));
             }
+        }
+        E::Interview if status != "Cancelled" && d.may_give_feedback(user, id) => {
+            let label = if vstr(v, "feedback_by").is_empty() { "Record feedback" } else { "Change feedback" };
+            a.push(act(label, "star", status == "Scheduled", ActKind::Feedback { interview: id }));
         }
         E::Offer => {
             let cand = vid(v, "candidate_id");

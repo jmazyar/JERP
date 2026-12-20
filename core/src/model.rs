@@ -127,7 +127,16 @@ str_enum!(MoveKind { Adjustment, Receipt, Delivery, Production, Consumption, Tra
 str_enum!(WoStatus { Planned, InProgress, Done, Cancelled });
 str_enum!(EmploymentType { FullTime, PartTime, Contract, Intern });
 str_enum!(EmployeeStatus { Active, OnLeave, Terminated });
-str_enum!(LeaveKind { Vacation, Sick, Unpaid, Parental, Other });
+str_enum!(LeaveKind {
+    Vacation,
+    Sick,
+    Unpaid,
+    Parental,
+    Other,
+    /// Never stored: how colleagues who may not know why see time off
+    /// that is not a vacation (see `Database::view_for`).
+    Absent,
+});
 str_enum!(
     /// An order over the customer's credit limit: confirm it and say so, let
     /// only finance and managers confirm it, or refuse it.
@@ -135,6 +144,10 @@ str_enum!(
 );
 str_enum!(Approval { Pending, Approved, Rejected });
 str_enum!(JobStatus { Draft, Published, Closed });
+str_enum!(
+    /// The kind of contract a job ad offers.
+    ContractTerm { Permanent, FixedTerm, Temporary, Freelance, Apprenticeship, Internship }
+);
 str_enum!(Stage { Applied, Screening, Interview, Offer, Hired, Rejected });
 str_enum!(CandidateSource { CareersPage, LinkedIn, Referral, Agency, JobBoard, Other });
 str_enum!(InterviewKind { Video, Phone, Onsite, Technical });
@@ -233,6 +246,9 @@ pub struct Settings {
     pub approval_limits: Vec<ApprovalLimit>,
     /// What happens when an order takes a customer over the credit limit.
     pub credit_rule: CreditRule,
+    /// After Start fresh: the administrator still has to enter the
+    /// company's details (and choose their own password).
+    pub setup_pending: bool,
 }
 
 /// Who has to approve expenses or purchase requests above an amount.
@@ -286,6 +302,7 @@ impl Default for Settings {
             refund_needs_second_person: true,
             approval_limits: Vec::new(),
             credit_rule: CreditRule::Warn,
+            setup_pending: false,
         }
     }
 }
@@ -1143,13 +1160,74 @@ pub struct Job {
     pub created: String,
     pub published_on: String,
     pub description: String,
+    /// What the role does: the tasks and responsibilities, one per line.
+    pub responsibilities: String,
+    /// What applicants must bring, one per line.
     pub requirements: String,
+    /// What is a plus but not needed, one per line.
+    pub nice_to_have: String,
+    /// What the company offers, one per line.
+    pub benefits: String,
+    pub contract: ContractTerm,
+    /// Length of a fixed-term contract (0: not stated).
+    pub contract_months: u32,
+    /// Working hours per week (0: not stated).
+    pub hours_per_week: f64,
+    /// Who applicants can ask about the job.
+    pub contact_name: String,
+    pub contact_email: String,
+    /// The last day applications are accepted (empty: until the job is closed).
+    pub closes_on: String,
+    /// The steps of the hiring process, one per line, as applicants see them.
+    pub hiring_steps: String,
     /// Screening questions shown on the careers page.
     pub questions: Vec<JobQuestion>,
     /// Interview scorecard criteria, one per line.
     pub scorecard: String,
     /// Applicants may apply without attaching a CV (by default it is required).
     pub resume_optional: bool,
+}
+
+impl Job {
+    /// Does the job take applications on `today`? Published, and the
+    /// closing date (if any) has not passed. Applications are accepted on
+    /// the closing date itself.
+    pub fn accepts_applications(&self, today: &str) -> bool {
+        self.status == JobStatus::Published && (self.closes_on.is_empty() || today <= self.closes_on.as_str())
+    }
+
+    /// The job ad as everybody may see it on the careers page: without what
+    /// is internal (the knockout answers, the scorecard, who is in charge).
+    pub fn public_ad(&self) -> Job {
+        Job {
+            id: self.id,
+            title: self.title.clone(),
+            department_id: self.department_id,
+            location: self.location.clone(),
+            employment_type: self.employment_type,
+            remote: self.remote,
+            salary_min: self.salary_min,
+            salary_max: self.salary_max,
+            openings: self.openings,
+            status: self.status,
+            published_on: self.published_on.clone(),
+            description: self.description.clone(),
+            responsibilities: self.responsibilities.clone(),
+            requirements: self.requirements.clone(),
+            nice_to_have: self.nice_to_have.clone(),
+            benefits: self.benefits.clone(),
+            contract: self.contract,
+            contract_months: self.contract_months,
+            hours_per_week: self.hours_per_week,
+            contact_name: self.contact_name.clone(),
+            contact_email: self.contact_email.clone(),
+            closes_on: self.closes_on.clone(),
+            hiring_steps: self.hiring_steps.clone(),
+            questions: self.questions.iter().map(|q| JobQuestion { must_be: String::new(), ..q.clone() }).collect(),
+            resume_optional: self.resume_optional,
+            ..Default::default()
+        }
+    }
 }
 
 /// A screening question. Applicants whose answer does not match `must_be`
@@ -1215,7 +1293,10 @@ pub struct Offer {
     pub candidate_id: Option<Id>,
     pub job_id: Option<Id>,
     pub salary: f64,
+    /// Paid once, with the first salary.
     pub bonus: f64,
+    /// Vacation days per year; they become the new employee's allowance.
+    pub vacation_days: f64,
     pub employment_type: EmploymentType,
     pub start_date: String,
     pub expires_on: String,
@@ -1252,7 +1333,12 @@ pub struct Candidate {
     pub source: CandidateSource,
     pub rating: u32,
     pub current_company: String,
+    /// Gross per year.
     pub expected_salary: f64,
+    /// As the applicant states it, e.g. "3 months".
+    pub notice_period: String,
+    /// The earliest date the applicant can start.
+    pub available_from: String,
     pub linkedin: String,
     pub resume_url: String,
     pub tags: String,
@@ -1289,6 +1375,9 @@ pub struct Interview {
     pub feedback: String,
     pub ratings: Vec<CriterionScore>,
     pub recommendation: Recommendation,
+    /// Who recorded the feedback with Record feedback (username), and when.
+    pub feedback_by: String,
+    pub feedback_on: String,
 }
 
 // ──────────────────────────── projects ───────────────────────────

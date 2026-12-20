@@ -10,7 +10,7 @@ use crate::api;
 use crate::components::PageHeader;
 use crate::fmt;
 use crate::icons::Icon;
-use crate::state::use_app;
+use crate::state::{use_app, Page};
 
 #[derive(Clone, PartialEq)]
 struct Event {
@@ -207,7 +207,9 @@ pub fn CalendarPage() -> impl IntoView {
     let st = use_app();
     let today = api::today();
     let month = RwSignal::new(today.get(..7).unwrap_or("2026-01").to_string());
-    let layers = RwSignal::new(Layer::ALL.iter().copied().filter(|l| st.can(l.module())).collect::<Vec<_>>());
+    // Interviewers outside recruiting see their own interviews.
+    let shown = move |l: Layer| st.can(l.module()) || (l == Layer::Recruiting && st.allows(Page::Interviews));
+    let layers = RwSignal::new(Layer::ALL.iter().copied().filter(|l| shown(*l)).collect::<Vec<_>>());
     let only_mine = RwSignal::new(false);
     let selected = RwSignal::new(today.clone());
 
@@ -339,7 +341,7 @@ pub fn CalendarPage() -> impl IntoView {
                     <button class="btn ghost" on:click=move |_| { month.set(t2.get(..7).unwrap_or("").to_string()); selected.set(t2.clone()); }>"Today"</button>
                 </div>
                 <div class="chips">
-                    {Layer::ALL.into_iter().filter(|l| st.can(l.module())).map(|l| view! {
+                    {Layer::ALL.into_iter().filter(|l| shown(*l)).map(|l| view! {
                         <button
                             class=move || if layers.with(|v| v.contains(&l)) { format!("chip active {}", l.tone()) } else { "chip".to_string() }
                             on:click=move |_| layers.update(|v| if let Some(i) = v.iter().position(|x| *x == l) { v.remove(i); } else { v.push(l); })

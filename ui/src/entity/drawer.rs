@@ -157,6 +157,12 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>, drafts:
         None => Vec::new(),
     };
     fixed.extend(user.as_ref().and_then(|u| own_field(u, kind)).map(|(field, _)| field));
+    // What the engine does not send this user (a colleague's salary, bank
+    // details or private details) is left out; saving keeps it as it is.
+    let hidden = match &user {
+        Some(u) => st.db.with_untracked(|d| d.hidden_fields(u, kind, (!is_new).then_some(id))),
+        None => Vec::new(),
+    };
     let locked = !is_new && st.db.with_untracked(|d| d.is_locked(kind, id));
     let read_only = locked || !can_edit || !m.creatable;
     let rec = RwSignal::new(v.clone());
@@ -224,6 +230,7 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>, drafts:
     let form = schema(kind)
         .into_iter()
         .filter(|f| !(is_new && matches!(f.kind, FieldKind::Status | FieldKind::Computed)))
+        .filter(|f| !hidden.contains(&f.key))
         .map(|f| {
             let read_only = read_only || fixed.contains(&f.key);
             field_view(f, rec, st, kind, read_only)
@@ -330,5 +337,6 @@ fn do_act(panel: Panel, act: ActKind) {
         ActKind::Reject { candidate, name } => {
             st.modal.set(Some(Modal::Reject { candidate_id: candidate, name, base, refresh: Some(open) }))
         }
+        ActKind::Feedback { interview } => st.modal.set(Some(Modal::Feedback { interview_id: interview, base, refresh: Some(open) })),
     }
 }

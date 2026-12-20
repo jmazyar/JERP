@@ -8,7 +8,7 @@ use crate::charts;
 use crate::components::{Avatar, Kpi};
 use crate::fmt;
 use crate::icons::Icon;
-use crate::state::{use_app, Page};
+use crate::state::{use_app, AppState, Modal, Page};
 
 fn greeting() -> &'static str {
     let h = js_sys::Date::new_0().get_hours();
@@ -135,6 +135,7 @@ pub fn Dashboard() -> impl IntoView {
             <div class="grid-3">
                 <AttentionCard/>
                 {move || st.can(Module::Recruiting).then(|| view! { <InterviewsCard/> })}
+                {move || (!st.can(Module::Recruiting) && has_own_interviews(st)).then(|| view! { <MyInterviewsCard/> })}
                 {move || people().then(|| view! { <HeadcountCard/> })}
             </div>
         </div>
@@ -278,6 +279,60 @@ fn AttentionCard() -> impl IntoView {
                             .collect_view()
                             .into_any()
                     }
+                }}
+            </div>
+        </div>
+    }
+}
+
+/// The interviews of the signed-in user (as interviewer), waiting for feedback.
+fn own_interviews(st: AppState) -> Vec<(String, String, String, u64)> {
+    let me = st.user.with(|u| u.as_ref().and_then(|u| u.employee_id));
+    let Some(me) = me else { return Vec::new() };
+    st.db.with(|d| {
+        let mut v: Vec<_> = d
+            .interviews
+            .iter()
+            .filter(|i| i.interviewer_id == Some(me) && i.status == InterviewStatus::Scheduled)
+            .map(|i| {
+                let who = i.candidate_id.map(|c| d.title_of(EntityKind::Candidate, c)).unwrap_or_default();
+                (i.date.clone(), i.time.clone(), who, i.id)
+            })
+            .collect();
+        v.sort();
+        v
+    })
+}
+
+fn has_own_interviews(st: AppState) -> bool {
+    !own_interviews(st).is_empty()
+}
+
+/// For interviewers without access to recruiting: their interviews, and
+/// feedback straight from the dashboard.
+#[component]
+fn MyInterviewsCard() -> impl IntoView {
+    let st = use_app();
+    let today = api::today();
+    view! {
+        <div class="card">
+            <div class="card-head"><h3>"My interviews"</h3></div>
+            <div class="list">
+                {move || {
+                    own_interviews(st)
+                        .into_iter()
+                        .map(|(date, time, who, id)| {
+                            let due = date.as_str() <= today.as_str();
+                            let open = move |_| st.modal.set(Some(Modal::Feedback { interview_id: id, base: api::rev(), refresh: None }));
+                            view! {
+                                <button class="list-item" on:click=open>
+                                    <Avatar name=who.clone() small=true/>
+                                    <span class="li-text">{who}<small class="muted">{if due { "Record your feedback" } else { "Upcoming" }}</small></span>
+                                    <span class="li-meta">{format!("{} {}", fmt::date(&date), time)}</span>
+                                </button>
+                            }
+                        })
+                        .collect_view()
                 }}
             </div>
         </div>

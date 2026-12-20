@@ -32,6 +32,22 @@ pub(crate) struct Application {
     pub cover_letter: String,
     pub answers: Vec<QuestionAnswer>,
     pub documents: Vec<NewFile>,
+    pub expected_salary: f64,
+    pub notice_period: String,
+    pub available_from: String,
+}
+
+/// The privacy consent applicants agree to on the careers page. It states
+/// the retention rule that [`Database::candidates_to_purge`] applies: a
+/// rejected applicant is anonymized `months` after the last change of their
+/// application (0: kept until somebody anonymizes them).
+pub fn consent_text(company: &str, months: u32) -> String {
+    let base = format!("I agree that {company} stores my data to process this application.");
+    match months.min(MAX_RETENTION_MONTHS) {
+        0 => format!("{base} If I am not hired, I can ask {company} to delete it at any time."),
+        1 => format!("{base} If I am not hired, my personal data is anonymized 1 month after my application is turned down."),
+        m => format!("{base} If I am not hired, my personal data is anonymized {m} months after my application is turned down."),
+    }
 }
 
 // ───────────────────────────── report types ─────────────────────────────
@@ -475,6 +491,8 @@ impl Database {
         }
         c.answers.clear();
         c.expected_salary = 0.0;
+        c.notice_period.clear();
+        c.available_from.clear();
         c.anonymized = true;
         self.close_open_offers(id);
         // Terms may name personal arrangements; the amounts stay for the reports.
@@ -712,10 +730,25 @@ impl Database {
             } else {
                 job.as_ref().map(|j| j.salary_min).unwrap_or(0.0)
             },
+            // 0 takes the usual allowance (see the employee's check).
+            annual_leave_days: offer.as_ref().map(|o| o.vacation_days).unwrap_or(0.0),
             notes: format!("Hired through recruiting (candidate #{id})"),
             ..Default::default()
         };
         let eid = self.insert(emp)?;
+        // The signing bonus is paid once, with the first salary.
+        if let Some(o) = offer.as_ref().filter(|o| o.bonus > 0.0) {
+            let start = self.get::<Employee>(eid).map(|e| e.hire_date.clone()).unwrap_or_else(|| ctx.today.clone());
+            self.insert(PayItem {
+                employee_id: Some(eid),
+                name: "Signing bonus".into(),
+                kind: PayItemKind::Pay,
+                amount: o.bonus,
+                monthly: false,
+                start_date: start,
+                ..Default::default()
+            })?;
+        }
         if let Some(cm) = self.get_mut::<Candidate>(id) {
             cm.employee_id = Some(eid);
         }
@@ -728,30 +761,137 @@ impl Database {
         for a in documents {
             self.add(Attachment { id: 0, record_kind: EntityKind::Employee, record_id: eid, ..a });
         }
+        let mut filled = None;
         if let Some(j) = job.as_ref().and_then(|j| self.get_mut::<Job>(j.id)) {
             j.openings = j.openings.saturating_sub(1);
             if j.openings == 0 {
                 j.status = JobStatus::Closed;
+                filled = Some(j.id);
             }
         }
+        // The last opening is filled: the others still waiting hear so.
+        let closed = filled.map(|j| self.reject_remaining(ctx, j)).unwrap_or(0);
         let no = self.get::<Employee>(eid).map(|e| e.employee_no.clone()).unwrap_or_default();
-        Ok(Outcome::new(
-            if tasks > 0 {
-                format!("Candidate #{id} hired 🎉 Employee record {no} and {tasks} onboarding tasks created")
-            } else {
-                format!("Candidate #{id} hired 🎉 Employee record {no} created")
-            },
-            Some(EntityKind::Employee),
-            Some(eid),
-        ))
+        let mut message = if tasks > 0 {
+            format!("Candidate #{id} hired 🎉 Employee record {no} and {tasks} onboarding tasks created")
+        } else {
+            format!("Candidate #{id} hired 🎉 Employee record {no} created")
+        };
+        if closed > 0 {
+            let who = if closed == 1 { "1 other candidate".to_string() } else { format!("{closed} other candidates") };
+            message.push_str(&format!(". The job is filled: {who} moved to Rejected (Position filled)"));
+        }
+        Ok(Outcome::new(message, Some(EntityKind::Employee), Some(eid)))
+    }
+
+    /// Candidates of a job who are still in the pipeline. Those with an
+    /// accepted offer are not counted: somebody has to talk to them.
+    pub fn open_candidates(&self, job: Id) -> Vec<Id> {
+        self.candidates
+            .iter()
+            .filter(|c| c.job_id == Some(job) && c.employee_id.is_none() && !c.anonymized)
+            .filter(|c| !matches!(c.stage, Stage::Hired | Stage::Rejected))
+            .filter(|c| self.accepted_offer(c.id).is_none())
+            .map(|c| c.id)
+            .collect()
+    }
+
+    /// Move the candidates still waiting for a filled job to Rejected with
+    /// the reason *Position filled* (their open offers are withdrawn).
+    pub(crate) fn reject_remaining(&mut self, ctx: &Ctx, job: Id) -> usize {
+        let ids = self.open_candidates(job);
+        for c in &ids {
+            self.move_candidate(ctx, *c, Stage::Rejected, RejectReason::PositionFilled);
+        }
+        ids.len()
+    }
+
+    /// May `user` record feedback on an interview? Recruiting, and the
+    /// interviewer (the employee linked to the user).
+    pub fn may_give_feedback(&self, user: &User, interview: Id) -> bool {
+        if user.role.can(Module::Recruiting) {
+            return true;
+        }
+        let Some(i) = self.get::<Interview>(interview) else { return false };
+        i.interviewer_id.is_some() && i.interviewer_id == user.employee_id
+    }
+
+    /// The interviewer's feedback: completes the interview with the
+    /// scorecard, a recommendation and notes. Who may is checked before.
+    pub(crate) fn record_feedback(
+        &mut self,
+        ctx: &Ctx,
+        id: Id,
+        ratings: Vec<CriterionScore>,
+        recommendation: Recommendation,
+        feedback: String,
+        score: u32,
+    ) -> Result<Outcome, String> {
+        let mut i = self.get::<Interview>(id).cloned().ok_or("Interview not found")?;
+        if i.status == InterviewStatus::Cancelled {
+            return Err("This interview was cancelled".into());
+        }
+        let c = i.candidate_id.and_then(|c| self.get::<Candidate>(c)).ok_or("Candidate not found")?;
+        if c.anonymized {
+            return Err("This candidate has been anonymized".into());
+        }
+        if recommendation == Recommendation::Pending {
+            return Err("Choose a recommendation: Strong yes, Yes, No or Strong no".into());
+        }
+        if ratings.iter().any(|r| r.score > 5) || score > 5 {
+            return Err("Scores go from 1 to 5".into());
+        }
+        // The criteria stay those of the interview; the interviewer only scores them.
+        for r in i.ratings.iter_mut() {
+            r.score = ratings.iter().find(|x| x.criterion == r.criterion).map(|x| x.score).unwrap_or(r.score);
+        }
+        if i.ratings.is_empty() {
+            i.ratings = ratings.into_iter().filter(|r| !r.criterion.trim().is_empty()).collect();
+        }
+        i.recommendation = recommendation;
+        i.feedback = feedback.trim().to_string();
+        i.score = score;
+        i.status = InterviewStatus::Completed;
+        crate::records::Hooks::check(&mut i, self)?;
+        i.feedback_by = ctx.user.clone();
+        i.feedback_on = ctx.today.clone();
+        let when = i.date.clone();
+        if let Some(x) = self.get_mut::<Interview>(id) {
+            *x = i;
+        }
+        Ok(Outcome::new(format!("Feedback on the interview of {when} recorded"), Some(EntityKind::Interview), Some(id)))
     }
 
     pub(crate) fn apply_for_job(&mut self, ctx: &Ctx, a: Application) -> Result<Outcome, String> {
-        let Application { job_id, first_name, last_name, email, phone, linkedin, notes, cover_letter, answers, documents } = a;
+        let Application {
+            job_id,
+            first_name,
+            last_name,
+            email,
+            phone,
+            linkedin,
+            notes,
+            cover_letter,
+            answers,
+            documents,
+            expected_salary,
+            notice_period,
+            available_from,
+        } = a;
         let job = self.get::<Job>(job_id).cloned().ok_or("Position not found")?;
         if job.status != JobStatus::Published {
             return Err("This position is no longer open".into());
         }
+        if !job.accepts_applications(&ctx.today) {
+            return Err(format!("Applications for this position closed on {}", job.closes_on));
+        }
+        if !expected_salary.is_finite() || expected_salary < 0.0 {
+            return Err("Please enter your expected salary as a positive amount, or leave it empty".into());
+        }
+        let available_from = match available_from.trim() {
+            "" => String::new(),
+            d => canonical_date(d).ok_or("Please enter the earliest start date as a date")?,
+        };
         let (answers, passed) = self.screen_answers(&job, &answers)?;
         if self
             .candidates
@@ -776,6 +916,9 @@ impl Database {
             cover_letter: cover_letter.trim().to_string(),
             answers,
             consent_on: ctx.today.clone(),
+            expected_salary: round2(expected_salary),
+            notice_period: notice_period.trim().to_string(),
+            available_from,
             ..Default::default()
         })?;
         self.log_stage(ctx, id);
@@ -824,6 +967,9 @@ mod tests {
             answers: answers.into_iter().map(|(q, a)| QuestionAnswer { question: q.into(), answer: a.into(), passed: false }).collect(),
             consent: true,
             documents: vec![cv(email)],
+            expected_salary: 0.0,
+            notice_period: String::new(),
+            available_from: String::new(),
         }
     }
 

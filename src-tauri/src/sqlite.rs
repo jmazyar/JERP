@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(store.file(sha).unwrap().as_deref(), Some(&b"%PDF-1.4 order"[..]));
         let (_, undo) = db.execute_undoable(env(Command::Delete { kind: EntityKind::Attachment, id: out.id.unwrap() })).unwrap();
         let released = jerp_core::files::released_files(undo.before(), &db);
-        assert_eq!(&released, &[sha.clone()]);
+        assert_eq!(&released[..], std::slice::from_ref(sha));
         store.write_since(&db, Some(undo.before()), FileChanges { released: &released, ..Default::default() }).unwrap();
         assert_eq!(store.file(sha).unwrap(), None);
     }

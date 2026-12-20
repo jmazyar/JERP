@@ -100,6 +100,7 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::EmailCandidate { .. }
         | C::AnonymizeCandidate { .. }
         | C::PurgeCandidates { .. }
+        | C::RecordFeedback { .. }
         | C::DecideLeave { .. }
         | C::DecideTime { .. }
         | C::ApproveProjectTime { .. }

@@ -398,16 +398,122 @@ pub fn DataPage() -> impl IntoView {
                     </button>
                     <button class="tile" on:click=move |_| confirm(
                         "Start with an empty company?",
-                        "All business data is deleted. Users, roles and settings are kept.",
+                        "All business data, the other users and the company settings are deleted. Only your account is kept. Next, you enter your company's details and choose a new password.",
                         "Clear data",
                         Command::ClearAll,
                     )>
                         <Icon name="trash"/>
                         <strong>"Start fresh"</strong>
-                        <span class="muted">"Remove demo data and enter your own."</span>
+                        <span class="muted">"Remove the demo data and users, and enter your own company."</span>
                     </button>
                 </div>
             </div>
+        </div>
+    }
+}
+
+/// After Start fresh: the company's real details and a new password for the
+/// administrator, before anything else.
+#[component]
+pub fn CompanySetup() -> impl IntoView {
+    let st = use_app();
+    let s = RwSignal::new(st.db.with_untracked(|d| d.settings.clone()));
+    let me = st.user.get_untracked();
+    let name = RwSignal::new(me.as_ref().map(|u| u.full_name.clone()).unwrap_or_default());
+    let email = RwSignal::new(me.as_ref().map(|u| u.email.clone()).unwrap_or_default());
+    let pw = RwSignal::new(String::new());
+    let pw2 = RwSignal::new(String::new());
+
+    let text = move |label: &'static str, required: bool, get: fn(&Settings) -> String, put: fn(&mut Settings, String)| {
+        let initial = s.with_untracked(get);
+        view! {
+            <label class="field">
+                <span class="label">{label}</span>
+                <input type="text" required=required prop:value=initial on:input=move |ev| { let v = event_target_value(&ev); s.update(|x| put(x, v)); }/>
+            </label>
+        }
+    };
+
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let settings = s.get_untracked();
+        let missing = [
+            (settings.company_name.trim().is_empty(), "the company name"),
+            (settings.address.trim().is_empty() || settings.city.trim().is_empty(), "the address"),
+            (settings.currency.trim().is_empty(), "the currency"),
+            (settings.bank_iban.trim().is_empty(), "the IBAN of the company's bank account"),
+        ];
+        if let Some((_, what)) = missing.iter().find(|(empty, _)| *empty) {
+            st.toast(false, format!("Please enter {what}"));
+            return;
+        }
+        let password = pw.get_untracked();
+        if password != pw2.get_untracked() {
+            st.toast(false, "The passwords do not match");
+            return;
+        }
+        let Some(user_id) = st.my_id() else { return };
+        let Some(mut user) = st.db.with_untracked(|d| d.get_value(EntityKind::User, user_id)) else { return };
+        user["full_name"] = name.get_untracked().into();
+        user["email"] = email.get_untracked().into();
+        // Your account, then the new password, then the company: the form
+        // stays until the last step is saved.
+        st.run_from(Some(api::rev()), Command::Save { kind: EntityKind::User, record: user }, move |_| {
+            st.run_from(Some(api::rev()), Command::SetPassword { user_id, password }, move |_| {
+                st.run_from(Some(api::rev()), Command::UpdateSettings { settings }, move |_| st.toast(true, "Your company is set up"));
+            });
+        });
+    };
+
+    view! {
+        <div class="page narrow">
+            <PageHeader title="Set up your company" icon="settings"
+                subtitle="The demo data is gone. Enter your company's details: they appear on invoices, payslips and payment files."/>
+            <form on:submit=submit>
+                <div class="card">
+                    <div class="card-head"><h3>"Company"</h3></div>
+                    <div class="form-grid">
+                        {text("Company name", true, |x| x.company_name.clone(), |x, v| x.company_name = v)}
+                        {text("VAT ID or tax number", false, |x| x.tax_id.clone(), |x, v| x.tax_id = v)}
+                        {text("Address", true, |x| x.address.clone(), |x, v| x.address = v)}
+                        {text("Postcode & city", true, |x| x.city.clone(), |x, v| x.city = v)}
+                        {text("Country", false, |x| x.country.clone(), |x, v| x.country = v)}
+                        {text("Currency (ISO code, such as EUR or USD)", true, |x| x.currency.clone(), |x, v| x.currency = v)}
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-head"><h3>"Bank account"</h3></div>
+                    <div class="form-grid">
+                        {text("IBAN or account number", true, |x| x.bank_iban.clone(), |x, v| x.bank_iban = v)}
+                        {text("BIC, sort code or routing number", false, |x| x.bank_bic.clone(), |x, v| x.bank_bic = v)}
+                    </div>
+                </div>
+                <div class="card">
+                    <div class="card-head"><h3>"Your account"</h3></div>
+                    <p class="muted pad">"Only your account was kept. Choose a new password: the starting passwords of the demo are known to everybody."</p>
+                    <div class="form-grid">
+                        <label class="field">
+                            <span class="label">"Your name"</span>
+                            <input type="text" required prop:value=name.get_untracked() on:input=move |ev| name.set(event_target_value(&ev))/>
+                        </label>
+                        <label class="field">
+                            <span class="label">"Your e-mail"</span>
+                            <input type="email" prop:value=email.get_untracked() on:input=move |ev| email.set(event_target_value(&ev))/>
+                        </label>
+                        <label class="field">
+                            <span class="label">"New password (at least 8 characters)"</span>
+                            <input type="password" autocomplete="new-password" required minlength="8" on:input=move |ev| pw.set(event_target_value(&ev))/>
+                        </label>
+                        <label class="field">
+                            <span class="label">"Repeat password"</span>
+                            <input type="password" autocomplete="new-password" required minlength="8" on:input=move |ev| pw2.set(event_target_value(&ev))/>
+                        </label>
+                    </div>
+                </div>
+                <div class="pad">
+                    <button type="submit" class="btn primary" disabled=move || st.busy.get()><Icon name="check"/><span>"Save and start"</span></button>
+                </div>
+            </form>
         </div>
     }
 }

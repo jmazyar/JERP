@@ -333,7 +333,8 @@ def main():
         step("a signed-out applicant applies with a CV", apply)
 
         def a_fake_file_is_refused():
-            applicant.goto(URL + "#careers")
+            # After sending, the page thanks the applicant; they go back to the positions from there.
+            applicant.get_by_role("button", name="See other positions").click()
             applicant.locator(".job-card").first.click()
             expect(form).to_be_visible(timeout=30_000)
             form.get_by_label("CV (résumé)", exact=True).set_input_files(

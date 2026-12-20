@@ -806,6 +806,10 @@ fn changes_of_the_manager(db: &Database, project: Id, customer: Id) {
 fn large_amounts_need_the_approvers_the_company_chose() {
     let mut db = demo();
     let paul = db.user_by_name("paul").unwrap().employee_id;
+    // A manager approves the expenses of their team: Paul reports to Hannah.
+    let hannah = db.user_by_name("hannah").unwrap().employee_id;
+    let cmd = edited(&db, EntityKind::Employee, paul.unwrap(), "manager_id", json!(hannah));
+    run(&mut db, "admin", cmd);
     let claim = |db: &mut Database, amount: f64| {
         save(db, "paul", EntityKind::ExpenseClaim, json!({"employee_id": paul, "date": TODAY, "amount": amount, "category": "Travel", "description": "Trip"}))
     };
@@ -2019,6 +2023,9 @@ fn the_audit_log_never_names_a_candidate() {
             answers: Vec::new(),
             consent: true,
             documents: vec![cv(&format!("Zebulon_Quimby_CV_{n}.pdf"))],
+            expected_salary: 0.0,
+            notice_period: String::new(),
+            available_from: String::new(),
         };
         run(db, "", cmd).id.unwrap()
     };
@@ -2545,6 +2552,9 @@ fn applications_bring_their_documents_and_a_cv_when_the_job_asks_for_one() {
         answers: Vec::new(),
         consent: true,
         documents,
+        expected_salary: 0.0,
+        notice_period: String::new(),
+        available_from: String::new(),
     };
     let e = refused(&mut db, "", application("ada@lux.example", Vec::new()));
     assert!(e.contains("CV"), "{e}");
@@ -2641,4 +2651,408 @@ fn anonymizing_or_deleting_takes_the_documents_and_their_contents() {
     broken.attachments.push(orphan);
     let report = broken.integrity_check(&format!("{TODAY}T10:00:00"));
     assert!(report.findings().any(|f| f.message.contains("#999999")), "the orphaned document is reported");
+}
+
+// ── Recruiting like the big suites: job ads, applications, filled jobs ─────
+
+/// An application from the careers page with a CV.
+fn application(job: Id, email: &str) -> Command {
+    Command::Apply {
+        job_id: job,
+        first_name: "Robin".into(),
+        last_name: "Example".into(),
+        email: email.into(),
+        phone: String::new(),
+        linkedin: String::new(),
+        notes: String::new(),
+        cover_letter: String::new(),
+        answers: Vec::new(),
+        consent: true,
+        documents: vec![cv("Robin Example CV.pdf")],
+        expected_salary: 0.0,
+        notice_period: String::new(),
+        available_from: String::new(),
+    }
+}
+
+#[test]
+fn job_ads_have_structured_fields_and_close_on_their_closing_date() {
+    let mut db = demo();
+    let ad = json!({
+        "title": "Lighting planner", "status": "Published", "openings": 1,
+        "responsibilities": "Plan lighting for hotels\nVisit sites", "requirements": "Degree in lighting design",
+        "nice_to_have": "Experience with daylight simulation", "benefits": "30 days of vacation",
+        "contract": "FixedTerm", "contract_months": 18, "hours_per_week": 32.0,
+        "contact_name": "Amira Haddad", "contact_email": "amira@example.com",
+        "closes_on": TODAY, "hiring_steps": "Call\nInterview\nOffer", "salary_min": 50_000.0, "salary_max": 60_000.0
+    });
+    let job = save(&mut db, "amira", EntityKind::Job, ad.clone());
+    let j = db.get::<Job>(job).unwrap().clone();
+    assert_eq!((j.contract, j.contract_months, j.hours_per_week), (ContractTerm::FixedTerm, 18, 32.0));
+    assert!(j.accepts_applications(TODAY), "applications are taken on the closing date itself");
+    assert!(!j.accepts_applications(&util::add_days(TODAY, 1)));
+    // The careers page shows everything public, nothing internal.
+    let public = j.public_ad();
+    assert_eq!((public.benefits.as_str(), public.closes_on.as_str(), public.contact_email.as_str()), ("30 days of vacation", TODAY, "amira@example.com"));
+    assert!(public.scorecard.is_empty() && public.hiring_manager_id.is_none());
+    run(&mut db, "", application(job, "robin@example.com"));
+
+    // After the closing date, applications are refused.
+    let yesterday = util::add_days(TODAY, -1);
+    let cmd = edited(&db, EntityKind::Job, job, "closes_on", json!(yesterday));
+    run(&mut db, "amira", cmd);
+    let e = refused(&mut db, "", application(job, "late@example.com"));
+    assert!(e.contains("closed on"), "{e}");
+
+    // Only a fixed-term contract has a length; the contact's address must be one.
+    let mut permanent = ad.clone();
+    permanent["contract"] = json!("Permanent");
+    let id = save(&mut db, "amira", EntityKind::Job, permanent);
+    assert_eq!(db.get::<Job>(id).unwrap().contract_months, 0);
+    let mut bad = ad;
+    bad["contact_email"] = json!("not an address");
+    refused(&mut db, "amira", Command::Save { kind: EntityKind::Job, record: bad });
+    assert_sound(&db);
+}
+
+#[test]
+fn applicants_state_salary_notice_period_and_start_date() {
+    let mut db = demo();
+    let job = save(&mut db, "amira", EntityKind::Job, json!({"title": "Service technician", "status": "Published"}));
+    let with = |email: &str, salary: f64, start: &str| {
+        let mut cmd = application(job, email);
+        if let Command::Apply { expected_salary, notice_period, available_from, .. } = &mut cmd {
+            *expected_salary = salary;
+            *notice_period = " 3 months ".into();
+            *available_from = start.into();
+        }
+        cmd
+    };
+    let id = run(&mut db, "", with("kim@example.com", 52_000.0, "2027-03-01")).id.unwrap();
+    let c = db.get::<Candidate>(id).unwrap();
+    assert_eq!((c.expected_salary, c.notice_period.as_str(), c.available_from.as_str()), (52_000.0, "3 months", "2027-03-01"));
+    let e = refused(&mut db, "", with("neg@example.com", -1.0, ""));
+    assert!(e.contains("salary"), "{e}");
+    let e = refused(&mut db, "", with("date@example.com", 0.0, "next spring"));
+    assert!(e.contains("date"), "{e}");
+    assert_sound(&db);
+}
+
+#[test]
+fn the_new_employee_keeps_the_offers_bonus_and_vacation_days() {
+    let mut db = demo();
+    let c = candidate(&db);
+    let offer = save(
+        &mut db,
+        "amira",
+        EntityKind::Offer,
+        json!({"candidate_id": c, "salary": 64_000.0, "bonus": 3_000.0, "vacation_days": 28.0, "start_date": "2027-02-01"}),
+    );
+    run(&mut db, "amira", Command::SubmitOffer { id: offer });
+    run(&mut db, "felix", Command::DecideOffer { id: offer, approve: true });
+    run(&mut db, "amira", Command::SendOffer { id: offer });
+    run(&mut db, "amira", Command::RespondOffer { id: offer, accept: true });
+    let employee = run(&mut db, "amira", Command::HireCandidate { id: c }).id.unwrap();
+    let e = db.get::<Employee>(employee).unwrap();
+    assert_eq!((e.salary, e.annual_leave_days, e.hire_date.as_str()), (64_000.0, 28.0, "2027-02-01"));
+    let bonus: Vec<&PayItem> = db.pay_items.iter().filter(|p| p.employee_id == Some(employee)).collect();
+    assert_eq!(bonus.len(), 1, "the signing bonus becomes a pay item");
+    assert_eq!((bonus[0].kind, bonus[0].amount, bonus[0].monthly, bonus[0].start_date.as_str()), (PayItemKind::Pay, 3_000.0, false, "2027-02-01"));
+    // Without vacation days and bonus on the offer: the usual allowance, no pay item.
+    let c2 = candidate(&db);
+    accept_offer(&mut db, c2);
+    let other = run(&mut db, "amira", Command::HireCandidate { id: c2 }).id.unwrap();
+    assert!(db.get::<Employee>(other).unwrap().annual_leave_days > 0.0);
+    assert!(db.pay_items.iter().all(|p| p.employee_id != Some(other)));
+    refused(&mut db, "amira", Command::Save { kind: EntityKind::Offer, record: json!({"candidate_id": candidate(&db), "salary": 1.0, "vacation_days": 400.0}) });
+    assert_sound(&db);
+}
+
+#[test]
+fn a_filled_job_turns_down_the_candidates_still_waiting() {
+    let mut db = demo();
+    let job = save(&mut db, "amira", EntityKind::Job, json!({"title": "Lighting engineer", "status": "Published", "openings": 2}));
+    let person = |db: &mut Database, name: &str, stage: &str| {
+        save(db, "amira", EntityKind::Candidate, json!({"first_name": name, "last_name": "Filled", "email": format!("{name}@filled.example"), "job_id": job, "stage": stage}))
+    };
+    let first = person(&mut db, "first", "Interview");
+    let second = person(&mut db, "second", "Interview");
+    let waiting = person(&mut db, "waiting", "Screening");
+    let accepted = person(&mut db, "accepted", "Interview");
+    let turned_down = person(&mut db, "turned", "Rejected");
+    run(&mut db, "amira", Command::RejectCandidate { id: turned_down, reason: "Overqualified".into() });
+
+    accept_offer(&mut db, first);
+    run(&mut db, "amira", Command::HireCandidate { id: first });
+    // One opening left: nobody is turned down yet.
+    assert_eq!(db.get::<Job>(job).unwrap().status, JobStatus::Published);
+    assert_eq!(db.get::<Candidate>(waiting).unwrap().stage, Stage::Screening);
+
+    accept_offer(&mut db, accepted);
+    accept_offer(&mut db, second);
+    let out = run(&mut db, "amira", Command::HireCandidate { id: second });
+    assert!(out.message.contains("Position filled"), "{}", out.message);
+    assert_eq!(db.get::<Job>(job).unwrap().status, JobStatus::Closed);
+    let w = db.get::<Candidate>(waiting).unwrap();
+    assert_eq!((w.stage, w.reject_reason), (Stage::Rejected, RejectReason::PositionFilled));
+    // Somebody who accepted an offer is not turned down by the system.
+    assert_eq!(db.get::<Candidate>(accepted).unwrap().stage, Stage::Offer);
+    assert_eq!(db.open_candidates(job), Vec::<Id>::new());
+    // Earlier reasons stay.
+    assert_eq!(db.get::<Candidate>(turned_down).unwrap().reject_reason, RejectReason::Overqualified);
+    // The messages never name a candidate.
+    assert!(!out.message.contains("waiting"));
+    assert_sound(&db);
+}
+
+#[test]
+fn the_consent_states_the_retention_rule_that_is_applied() {
+    let mut db = demo();
+    let months = db.settings.candidate_retention_months;
+    assert!(months > 0);
+    let text = consent_text(&db.settings.company_name, months);
+    assert!(text.contains(&format!("{months} months after my application is turned down")), "{text}");
+    assert!(!consent_text("Acme", 0).contains("anonymized"));
+    // The clean-up keeps a candidate turned down today for exactly that long.
+    let id = save(&mut db, "amira", EntityKind::Candidate, json!({"first_name": "Kept", "last_name": "Long", "email": "kept@example.com"}));
+    run(&mut db, "amira", Command::RejectCandidate { id, reason: "NotQualified".into() });
+    let later = |m: i32| util::add_days(&util::add_months(TODAY, m), 1);
+    assert!(!db.candidates_to_purge(&later(months as i32 - 1), months).contains(&id));
+    assert!(db.candidates_to_purge(&later(months as i32), months).contains(&id));
+}
+
+#[test]
+fn interviewers_record_feedback_on_their_own_interviews() {
+    let mut db = demo();
+    let paul = db.user_by_name("paul").unwrap().employee_id.expect("paul is an employee");
+    let c = candidate(&db);
+    let ratings = serde_json::to_value(db.scorecard_template(c)).unwrap();
+    let interview = save(
+        &mut db,
+        "amira",
+        EntityKind::Interview,
+        json!({"candidate_id": c, "date": TODAY, "time": "10:00", "interviewer_id": paul, "status": "Scheduled", "ratings": ratings}),
+    );
+    let criteria = db.get::<Interview>(interview).unwrap().ratings.clone();
+    assert!(!criteria.is_empty());
+    let feedback = |recommendation: Recommendation| Command::RecordFeedback {
+        id: interview,
+        ratings: criteria.iter().map(|r| CriterionScore { criterion: r.criterion.clone(), score: 4 }).collect(),
+        recommendation,
+        feedback: "Clear answers, good questions.".into(),
+        score: 0,
+    };
+    // Paul (an employee, without access to recruiting) is the interviewer.
+    assert!(!db.user_by_name("paul").unwrap().role.can(Module::Recruiting));
+    let e = refused(&mut db, "paul", feedback(Recommendation::Pending));
+    assert!(e.contains("recommendation"), "{e}");
+    refused(&mut db, "lukas", feedback(Recommendation::Yes));
+    run(&mut db, "paul", feedback(Recommendation::Yes));
+    let i = db.get::<Interview>(interview).unwrap();
+    assert_eq!((i.status, i.recommendation, i.score), (InterviewStatus::Completed, Recommendation::Yes, 4));
+    assert_eq!((i.feedback_by.as_str(), i.feedback_on.as_str()), ("paul", TODAY));
+    assert!(i.ratings.iter().all(|r| r.score == 4) && i.ratings.len() == criteria.len());
+    assert!(db.scorecard(c).interviews >= 1);
+    // Not on somebody else's interview, and recruiting may always.
+    let other = save(&mut db, "amira", EntityKind::Interview, json!({"candidate_id": c, "date": TODAY, "status": "Scheduled"}));
+    let cmd = Command::RecordFeedback { id: other, ratings: Vec::new(), recommendation: Recommendation::No, feedback: String::new(), score: 2 };
+    refused(&mut db, "paul", cmd.clone());
+    run(&mut db, "amira", cmd);
+    assert_eq!(db.get::<Interview>(other).unwrap().score, 2);
+    // Who recorded the feedback cannot be changed in the form.
+    let forged = edited(&db, EntityKind::Interview, other, "feedback_by", json!("paul"));
+    run(&mut db, "amira", forged);
+    assert_eq!(db.get::<Interview>(other).unwrap().feedback_by, "amira");
+    assert_sound(&db);
+}
+
+#[test]
+fn the_demo_recruiting_data_is_plausible() {
+    let db = demo();
+    for c in &db.candidates {
+        assert!(c.linkedin.is_empty() || c.linkedin.contains("example."), "{} has a real profile address", c.linkedin);
+        assert!(c.answers.iter().all(|a| !a.answer.contains("github")), "{:?}", c.answers);
+        if c.reject_reason == RejectReason::NoShow {
+            assert!(db.interviews.iter().any(|i| i.candidate_id == Some(c.id)), "a no-show without an interview");
+        }
+    }
+    let open: Vec<&Job> = db.jobs.iter().filter(|j| j.accepts_applications(TODAY)).collect();
+    assert!(!open.is_empty());
+    assert!(open.iter().all(|j| !j.responsibilities.is_empty() && !j.benefits.is_empty() && !j.hiring_steps.is_empty() && !j.contact_email.is_empty()));
+}
+
+// ── Privacy: pay, absences, expenses, interviews; starting fresh ────────────
+
+#[test]
+fn start_fresh_keeps_only_the_administrator_and_asks_for_the_company() {
+    let mut db = demo();
+    assert!(db.users.len() > 1 && db.authenticate("paul", "demo").is_some());
+    run(&mut db, "admin", Command::ClearAll);
+    let names: Vec<&str> = db.users.iter().map(|u| u.username.as_str()).collect();
+    assert_eq!(names, ["admin"]);
+    assert!(db.users[0].employee_id.is_none() && db.employees.is_empty() && db.customers.is_empty());
+    for name in ["paul", "hannah", "emma", "felix", "amira"] {
+        assert!(db.authenticate(name, "demo").is_none(), "{name} can still sign in");
+    }
+    let s = &db.settings;
+    assert!(s.setup_pending && s.company_name.is_empty() && s.bank_iban.is_empty() && s.tax_id.is_empty());
+    assert!(!s.invoice_footer.contains("IBAN") && s.address.is_empty());
+    // The company's details come with a password nobody else knows.
+    let settings = Settings {
+        company_name: "Mueller Bau GmbH".into(),
+        address: "Hauptstr. 1".into(),
+        city: "80331 Muenchen".into(),
+        tax_id: "DE999999999".into(),
+        currency: "eur".into(),
+        bank_iban: "DE89 3704 0044 0532 0130 00".into(),
+        bank_bic: "COBADEFFXXX".into(),
+        ..db.settings.clone()
+    };
+    let e = refused(&mut db, "admin", Command::UpdateSettings { settings: settings.clone() });
+    assert!(e.contains("password"), "{e}");
+    let admin = db.users[0].id;
+    run(&mut db, "admin", Command::SetPassword { user_id: admin, password: "a long new secret".into() });
+    run(&mut db, "admin", Command::UpdateSettings { settings });
+    assert!(!db.settings.setup_pending && db.settings.currency == "EUR");
+    assert!(db.authenticate("admin", "admin").is_none() && db.authenticate("admin", "a long new secret").is_some());
+    assert_sound(&db);
+}
+
+#[test]
+fn only_hr_and_payroll_see_salaries_and_bank_details() {
+    let mut db = demo();
+    let view = |db: &Database, name: &str| db.view_for(Some(db.user_by_name(name).unwrap()));
+    for name in ["admin", "felix", "emma"] {
+        let v = view(&db, name);
+        assert!(v.employees.iter().any(|e| e.salary > 0.0 && !e.iban.is_empty()), "{name} pays the salaries");
+    }
+    for name in ["hannah", "paul", "lukas"] {
+        let v = view(&db, name);
+        assert!(v.employees.iter().all(|e| e.salary == 0.0 && e.iban.is_empty() && e.bank_code.is_empty()), "{name} sees salaries");
+        assert!(v.payslips.is_empty() && v.pay_items.is_empty(), "{name} sees payslips");
+    }
+    refused(&mut db, "hannah", Command::RunPayroll { period: "2026-12".into() });
+    // A manager gets the private details of their team only.
+    let hannah = db.user_by_name("hannah").unwrap().clone();
+    let team = db.team_of(hannah.employee_id);
+    assert!(!team.is_empty());
+    let v = db.view_for(Some(&hannah));
+    for e in v.employees.iter() {
+        let sees = Some(e.id) == hannah.employee_id || team.contains(&e.id);
+        assert_eq!(!e.birth_date.is_empty(), sees, "{}", e.full_name());
+    }
+    // Saving a colleague's record keeps what the manager does not see.
+    let member = *team.iter().min().unwrap();
+    let stored = db.get::<Employee>(member).unwrap().clone();
+    let mut record = serde_json::to_value(v.get::<Employee>(member).unwrap()).unwrap();
+    record["job_title"] = json!("Senior specialist");
+    run(&mut db, "hannah", Command::Save { kind: EntityKind::Employee, record });
+    let now = db.get::<Employee>(member).unwrap();
+    assert_eq!((now.salary, &now.iban, &now.birth_date), (stored.salary, &stored.iban, &stored.birth_date));
+    assert_eq!(now.job_title, "Senior specialist");
+    let other = v.employees.iter().find(|e| !team.contains(&e.id) && Some(e.id) != hannah.employee_id).unwrap().id;
+    let stored = db.get::<Employee>(other).unwrap().clone();
+    let record = serde_json::to_value(v.get::<Employee>(other).unwrap()).unwrap();
+    run(&mut db, "hannah", Command::Save { kind: EntityKind::Employee, record });
+    assert_eq!(db.get::<Employee>(other).unwrap(), &stored, "nothing hidden was erased");
+    assert!(db.hidden_fields(&hannah, EntityKind::Employee, Some(other)).contains(&"birth_date"));
+    assert!(db.hidden_fields(&hannah, EntityKind::Employee, None).contains(&"salary"));
+    assert_sound(&db);
+}
+
+#[test]
+fn colleagues_see_that_someone_is_absent_not_why() {
+    let mut db = demo();
+    let sees = |db: &Database, name: &str, id: Id| db.view_for(Some(db.user_by_name(name).unwrap())).get::<LeaveRequest>(id).map(|l| l.kind);
+    let sick = db.leave_requests.iter().find(|l| l.kind == LeaveKind::Sick).expect("sick leave in the demo").id;
+    for (name, kind) in [("admin", LeaveKind::Sick), ("felix", LeaveKind::Sick), ("emma", LeaveKind::Sick), ("hannah", LeaveKind::Absent), ("paul", LeaveKind::Absent), ("lukas", LeaveKind::Absent)] {
+        assert_eq!(sees(&db, name, sick), Some(kind), "{name}");
+    }
+    let vacation = db.leave_requests.iter().find(|l| l.kind == LeaveKind::Vacation).unwrap().id;
+    assert_eq!(sees(&db, "lukas", vacation), Some(LeaveKind::Vacation), "vacations stay visible for planning");
+    // The employee sees their own, and whoever they report to.
+    let day = util::add_days(TODAY, 40);
+    let paul = db.user_by_name("paul").unwrap().employee_id;
+    let own = save(&mut db, "paul", EntityKind::LeaveRequest, json!({"employee_id": paul, "kind": "Sick", "start_date": day, "end_date": day, "reason": "Dentist"}));
+    assert_eq!(sees(&db, "paul", own), Some(LeaveKind::Sick));
+    assert_eq!(sees(&db, "lukas", own), Some(LeaveKind::Absent));
+    let hannah = db.user_by_name("hannah").unwrap().clone();
+    let member = *db.team_of(hannah.employee_id).iter().min().unwrap();
+    let theirs = save(&mut db, "admin", EntityKind::LeaveRequest, json!({"employee_id": member, "kind": "Sick", "start_date": day, "end_date": day}));
+    assert_eq!(sees(&db, "hannah", theirs), Some(LeaveKind::Sick));
+    // Saved as seen, the type and the reason stay; nobody stores Absent.
+    let seen = db.view_for(Some(&hannah)).get::<LeaveRequest>(own).unwrap().clone();
+    assert!(seen.kind == LeaveKind::Absent && seen.reason.is_empty());
+    assert!(db.fixed_fields(&hannah, EntityKind::LeaveRequest, Some(own)).contains(&"kind"));
+    let stored = db.get::<LeaveRequest>(own).unwrap().clone();
+    assert_eq!((&seen.start_date, &seen.end_date, seen.days), (&stored.start_date, &stored.end_date, stored.days), "calendars still show the absence");
+    run(&mut db, "hannah", Command::Save { kind: EntityKind::LeaveRequest, record: json_of(&seen) });
+    let now = db.get::<LeaveRequest>(own).unwrap();
+    assert_eq!((now.kind, now.reason.as_str()), (LeaveKind::Sick, "Dentist"));
+    let cmd = edited(&db, EntityKind::LeaveRequest, own, "kind", json!("Absent"));
+    refused(&mut db, "paul", cmd);
+    assert_sound(&db);
+}
+
+#[test]
+fn expense_claims_are_seen_by_their_owner_the_team_manager_hr_and_finance() {
+    let mut db = demo();
+    let hannah = db.user_by_name("hannah").unwrap().clone();
+    let member = *db.team_of(hannah.employee_id).iter().min().unwrap();
+    let paul = db.user_by_name("paul").unwrap().employee_id;
+    let claim = |e: Option<Id>| json!({"employee_id": e, "date": TODAY, "amount": 40.0, "category": "Travel", "description": "Taxi"});
+    let theirs = save(&mut db, "admin", EntityKind::ExpenseClaim, claim(Some(member)));
+    let his = save(&mut db, "paul", EntityKind::ExpenseClaim, claim(paul));
+    let seen = |db: &Database, name: &str| -> Vec<Id> { db.view_for(Some(db.user_by_name(name).unwrap())).expense_claims.iter().map(|c| c.id).collect() };
+    for name in ["admin", "felix", "emma"] {
+        assert_eq!(seen(&db, name).len(), db.expense_claims.len(), "{name}");
+    }
+    let hers = seen(&db, "hannah");
+    assert!(hers.contains(&theirs) && !hers.contains(&his));
+    let pauls = seen(&db, "paul");
+    assert!(pauls.contains(&his) && pauls.iter().all(|id| db.get::<ExpenseClaim>(*id).unwrap().employee_id == paul));
+    // A manager approves and changes those of the team only.
+    let e = refused(&mut db, "hannah", Command::DecideExpense { id: his, approve: true });
+    assert!(e.contains("team"), "{e}");
+    let cmd = edited(&db, EntityKind::ExpenseClaim, his, "amount", json!(1.0));
+    refused(&mut db, "hannah", cmd);
+    run(&mut db, "hannah", Command::DecideExpense { id: theirs, approve: true });
+    // The receipts go with the claim.
+    let receipt = received("receipt.pdf", DocCategory::Receipt, b"%PDF-1.4 taxi receipt");
+    let doc = run(&mut db, "paul", Command::Attach { kind: EntityKind::ExpenseClaim, id: his, file: receipt }).id.unwrap();
+    assert!(db.attachment_for(&hannah, doc).is_err());
+    assert!(!db.view_for(Some(&hannah)).attachments.iter().any(|a| a.id == doc));
+    let emma = db.user_by_name("emma").unwrap().clone();
+    assert!(db.attachment_for(&emma, doc).is_ok());
+    assert_sound(&db);
+}
+
+#[test]
+fn interviewers_see_their_own_interviews_and_the_candidates_name() {
+    let db = demo();
+    let paul = db.user_by_name("paul").unwrap().clone();
+    let v = db.view_for(Some(&paul));
+    assert!(!v.interviews.is_empty(), "paul interviews in the demo");
+    assert!(v.interviews.iter().all(|i| i.interviewer_id == paul.employee_id));
+    assert_eq!(v.interviews.len(), db.interviews.iter().filter(|i| i.interviewer_id == paul.employee_id).count());
+    for c in v.candidates.iter() {
+        let full = db.get::<Candidate>(c.id).unwrap();
+        assert!(v.interviews.iter().any(|i| i.candidate_id == Some(c.id)));
+        assert_eq!((c.full_name(), c.job_id), (full.full_name(), full.job_id));
+        assert!(c.email.is_empty() && c.phone.is_empty() && c.notes.is_empty() && c.expected_salary == 0.0, "only the name and job");
+    }
+    assert!(v.offers.is_empty() && v.email_templates.is_empty());
+    // A colleague who interviews nobody sees no recruiting at all.
+    let mia = db.user_by_name("mia").unwrap().clone();
+    let v = db.view_for(Some(&mia));
+    assert!(v.interviews.is_empty() && v.candidates.is_empty());
+    // Changes reach the interviewer's screen like a full download.
+    let mut screen = db.view_for(Some(&paul));
+    let mut server = db.clone();
+    let mine = server.interviews.iter().find(|i| i.interviewer_id == paul.employee_id).unwrap().id;
+    let cmd = edited(&server, EntityKind::Interview, mine, "time", json!("08:30"));
+    run(&mut server, "amira", cmd);
+    let keys = [(EntityKind::Interview, mine)];
+    screen.merge(server.delta(&keys, 0, &paul));
+    assert_eq!(screen.get::<Interview>(mine).unwrap().time, "08:30");
 }

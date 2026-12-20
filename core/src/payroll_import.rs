@@ -223,7 +223,8 @@ impl Database {
                 LeaveKind::Vacation => &mut p.vacation_days,
                 LeaveKind::Sick => &mut p.sick_days,
                 LeaveKind::Unpaid => &mut p.unpaid_days,
-                LeaveKind::Parental | LeaveKind::Other => &mut p.other_days,
+                // Absent is only what colleagues see, never stored.
+                LeaveKind::Parental | LeaveKind::Other | LeaveKind::Absent => &mut p.other_days,
             };
             *sum = money::add(*sum, days);
         }

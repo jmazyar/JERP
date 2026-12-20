@@ -273,7 +273,7 @@ On first start JERP creates the demo company **Aurora Lighting GmbH** (Berlin) w
 | `paul` | `demo` | Employee | dashboard, projects, own HR items |
 | `nina` | `demo` | Support | customer service cases, CRM, activities |
 
-To start with your own company, go to **Data & backup → Start fresh**. This removes all business records and keeps your users and company settings. You start with the standard chart of accounts and one main warehouse. **Reset demo company** brings the demo back.
+To start with your own company, go to **Data & backup → Start fresh**. This removes all business records, the demo users and the demo company's settings; only your own account is kept. JERP then asks for your company's details and a new password. You start with the standard chart of accounts and one main warehouse. **Reset demo company** brings the demo back.
 
 ---
 

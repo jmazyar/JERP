@@ -995,6 +995,9 @@ impl Hooks for LeaveRequest {
     fn check(&mut self, _db: &Database) -> Result<(), String> {
         need(&self.employee_id, "Employee")?;
         required(&self.start_date, "Start date")?;
+        if self.kind == LeaveKind::Absent {
+            return Err("Choose the type of time off: vacation, sick, unpaid, parental or other".into());
+        }
         if self.end_date.is_empty() {
             self.end_date = self.start_date.clone();
         }
@@ -1150,6 +1153,18 @@ impl Hooks for Job {
         if self.openings == 0 {
             self.openings = 1;
         }
+        self.contact_name = self.contact_name.trim().to_string();
+        self.contact_email = self.contact_email.trim().to_string();
+        optional_email(&self.contact_email)?;
+        if !(0.0..=80.0).contains(&self.hours_per_week) {
+            return Err("Hours per week must be between 0 and 80".into());
+        }
+        if self.contract != ContractTerm::FixedTerm {
+            self.contract_months = 0;
+        }
+        if self.contract_months > 120 {
+            return Err("A fixed-term contract can be at most 120 months".into());
+        }
         self.questions.retain(|q| !q.question.trim().is_empty());
         for q in self.questions.iter_mut() {
             q.question = q.question.trim().to_string();
@@ -1187,6 +1202,10 @@ impl Hooks for Candidate {
         required(&self.last_name, "Last name")?;
         required(&self.email, "E-mail")?;
         optional_email(&self.email)?;
+        if self.expected_salary < 0.0 {
+            return Err("The expected salary cannot be negative".into());
+        }
+        self.notice_period = self.notice_period.trim().to_string();
         self.rating = self.rating.min(5);
         if self.referred_by.is_some() && self.source == CandidateSource::CareersPage {
             self.source = CandidateSource::Referral;
@@ -1236,6 +1255,11 @@ impl Hooks for Interview {
         }
         Ok(())
     }
+    fn guard(&mut self, old: Option<&Self>) {
+        // Set only by Record feedback.
+        self.feedback_by = old.map(|o| o.feedback_by.clone()).unwrap_or_default();
+        self.feedback_on = old.map(|o| o.feedback_on.clone()).unwrap_or_default();
+    }
 }
 
 impl Hooks for Offer {
@@ -1264,6 +1288,9 @@ impl Hooks for Offer {
         }
         if self.bonus < 0.0 {
             return Err("The bonus cannot be negative".into());
+        }
+        if !(0.0..=366.0).contains(&self.vacation_days) {
+            return Err("Vacation days must be between 0 and 366 per year".into());
         }
         Ok(())
     }

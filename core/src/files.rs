@@ -25,6 +25,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::auth::Sight;
 use crate::db::{Command, Ctx, Database};
 use crate::model::*;
 use crate::table::Before;
@@ -380,11 +381,14 @@ impl Database {
         }
         let role = user.role;
         let own = |employee: Option<Id>| employee.is_some() && employee == user.employee_id;
+        // Managers: only for the people of their team.
+        let sight = self.sight(user);
+        let people = |employee: Option<Id>| own(employee) || (role.manages_people() && sight.private(employee));
         let allowed = role.sees(kind)
             && match kind {
-                E::Employee => role.manages_people() || user.employee_id == Some(id),
-                E::LeaveRequest => role.manages_people() || self.get::<LeaveRequest>(id).is_some_and(|l| own(l.employee_id)),
-                E::ExpenseClaim => role.manages_people() || self.get::<ExpenseClaim>(id).is_some_and(|c| own(c.employee_id)),
+                E::Employee => people(Some(id)),
+                E::LeaveRequest => self.get::<LeaveRequest>(id).is_some_and(|l| people(l.employee_id)),
+                E::ExpenseClaim => self.get::<ExpenseClaim>(id).is_some_and(|c| own(c.employee_id) || (role.manages_people() && sight.expense(c.employee_id))),
                 E::Invoice => role.can(Module::Finance) || role.can(Module::Sales),
                 _ => true,
             };
@@ -414,11 +418,34 @@ impl Database {
     /// The document `id` for `user` to download, if they may.
     pub fn attachment_for(&self, user: &User, id: Id) -> Result<&Attachment, String> {
         let a = self.get::<Attachment>(id).ok_or("This document no longer exists")?;
-        if may_see_attachment(user, a) {
+        if self.may_see_document(user, a) {
             Ok(a)
         } else {
             Err(format!("Your role ({}) cannot open this document", user.role))
         }
+    }
+
+    /// May `user` see (list and download) this document? As
+    /// [`may_see_attachment`] says, and documents of people only for whom
+    /// may see the person's private details or expense claims: a manager
+    /// those of their team.
+    pub fn may_see_document(&self, user: &User, a: &Attachment) -> bool {
+        self.sees_document(user, &self.sight(user), a)
+    }
+
+    pub(crate) fn sees_document(&self, user: &User, sight: &Sight, a: &Attachment) -> bool {
+        use EntityKind as E;
+        if !may_see_attachment(user, a) {
+            return false;
+        }
+        let attached_it = !a.uploaded_by.is_empty() && a.uploaded_by == user.username;
+        attached_it
+            || match a.record_kind {
+                E::Employee => sight.private(Some(a.record_id)),
+                E::LeaveRequest => self.get::<LeaveRequest>(a.record_id).is_none_or(|l| sight.private(l.employee_id)),
+                E::ExpenseClaim => self.get::<ExpenseClaim>(a.record_id).is_none_or(|c| sight.expense(c.employee_id)),
+                _ => true,
+            }
     }
 }
 
@@ -600,6 +627,9 @@ mod tests {
             answers: Vec::new(),
             consent: true,
             documents: vec![upload("cv.pdf", DocCategory::Resume), upload("b.pdf", DocCategory::Certificate), upload("c.pdf", DocCategory::Other)],
+            expected_salary: 0.0,
+            notice_period: String::new(),
+            available_from: String::new(),
         };
         let e = receive_files(&mut apply, vec![PDF.to_vec(), PDF.to_vec(), [PDF, &[b' '; 60][..]].concat()], &limits).unwrap_err();
         assert!(e.contains("together"), "{e}");

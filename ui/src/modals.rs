@@ -47,6 +47,7 @@ pub fn ModalHost() -> impl IntoView {
                 Modal::Reject { candidate_id, name, base, refresh } => {
                     (format!("Disqualify {name}"), reject_view(candidate_id, name, base, refresh))
                 }
+                Modal::Feedback { interview_id, base, refresh } => ("Interview feedback".into(), feedback_view(interview_id, base, refresh)),
             };
             let dialog = NodeRef::<leptos::html::Div>::new();
             let trap = crate::focus::trap(dialog);
@@ -284,6 +285,115 @@ fn reject_view(candidate_id: u64, name: String, base: u64, refresh: Option<RwSig
     .into_any()
 }
 
+/// The interviewer's scorecard, recommendation and notes.
+fn feedback_view(interview_id: u64, base: u64, refresh: Option<RwSignal<Option<Value>>>) -> AnyView {
+    let st = use_app();
+    let data = st.db.with_untracked(|d| {
+        d.get::<jerp_core::Interview>(interview_id).cloned().map(|i| {
+            let who = i.candidate_id.map(|c| d.title_of(EntityKind::Candidate, c)).unwrap_or_default();
+            // Criteria from the job when the interview has none yet.
+            let ratings = if i.ratings.is_empty() { i.candidate_id.map(|c| d.scorecard_template(c)).unwrap_or_default() } else { i.ratings.clone() };
+            (i, who, ratings)
+        })
+    });
+    let Some((i, who, ratings)) = data else {
+        return view! { <div class="modal-body">"Not found"</div> }.into_any();
+    };
+    let has_criteria = !ratings.is_empty();
+    let rows: Vec<(usize, String, u32)> = ratings.iter().enumerate().map(|(k, r)| (k, r.criterion.clone(), r.score)).collect();
+    let scores: RwSignal<Vec<jerp_core::CriterionScore>> = RwSignal::new(ratings);
+    let current = if i.recommendation == jerp_core::Recommendation::Pending { String::new() } else { i.recommendation.as_str().to_string() };
+    let rec = RwSignal::new(current.clone());
+    let text = RwSignal::new(i.feedback.clone());
+    let overall = RwSignal::new(i.score);
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let Some(recommendation) = jerp_core::Recommendation::parse(&rec.get_untracked()) else {
+            st.toast(false, "Choose a recommendation");
+            return;
+        };
+        let cmd = Command::RecordFeedback {
+            id: interview_id,
+            ratings: scores.get_untracked(),
+            recommendation,
+            feedback: text.get_untracked(),
+            // With criteria, the overall score is their average.
+            score: if has_criteria { 0 } else { overall.get_untracked() },
+        };
+        st.run_from(Some(base), cmd, move |_| {
+            st.modal.set(None);
+            if let Some(r) = refresh {
+                r.set(st.db.with_untracked(|d| d.get_value(EntityKind::Interview, interview_id)));
+            }
+        });
+    };
+    let stars = |n: u32| if n == 0 { "Not rated".to_string() } else { "★".repeat(n as usize) };
+    let criteria = rows
+        .into_iter()
+        .map(|(k, name, score)| {
+            let pick = move |ev: leptos::ev::Event| {
+                let x = event_target_value(&ev).parse::<u32>().unwrap_or(0);
+                scores.update(|v| {
+                    if let Some(r) = v.get_mut(k) {
+                        r.score = x;
+                    }
+                });
+            };
+            view! {
+                <label class="field">
+                    <span class="label">{name}</span>
+                    <select on:change=pick>
+                        {(0..=5u32).map(|n| view! { <option value=n.to_string() prop:selected={n == score}>{stars(n)}</option> }).collect_view()}
+                    </select>
+                </label>
+            }
+        })
+        .collect_view();
+    let overall_view = (!has_criteria).then(|| {
+        let now = i.score;
+        view! {
+            <label class="field">
+                <span class="label">"Overall score"</span>
+                <select on:change=move |ev| overall.set(event_target_value(&ev).parse::<u32>().unwrap_or(0))>
+                    {(0..=5u32).map(|n| view! { <option value=n.to_string() prop:selected={n == now}>{stars(n)}</option> }).collect_view()}
+                </select>
+            </label>
+        }
+    });
+    let choices = ["StrongYes", "Yes", "No", "StrongNo"];
+    let when = format!("{} {} · {}", fmt::date(&i.date), i.time, fmt::humanize(i.kind.as_str()));
+    let initial = i.feedback.clone();
+    view! {
+        <form on:submit=save>
+            <div class="modal-body">
+                <div class="modal-icon"><Icon name="star"/></div>
+                <h3>"Feedback on " {who}</h3>
+                <p class="muted">{when}</p>
+                {criteria}
+                {overall_view}
+                <label class="field">
+                    <span class="label">"Recommendation" <em class="req">" *"</em></span>
+                    <select required=true on:change=move |ev| rec.set(event_target_value(&ev))>
+                        <option value="">"Choose…"</option>
+                        {choices.into_iter().map(|r| view! { <option value=r prop:selected={r == current}>{fmt::humanize(r)}</option> }).collect_view()}
+                    </select>
+                </label>
+                <label class="field">
+                    <span class="label">"Feedback"</span>
+                    <textarea rows="5" placeholder="What went well, what did not, and why you recommend this" prop:value=initial
+                        on:input=move |ev| text.set(event_target_value(&ev))></textarea>
+                </label>
+                <p class="muted small">"Saving completes the interview. Recruiting sees your feedback on the candidate."</p>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn ghost" on:click=move |_| st.modal.set(None)>"Cancel"</button>
+                <button type="submit" class="btn primary" disabled=move || st.busy.get()>"Save feedback"</button>
+            </div>
+        </form>
+    }
+    .into_any()
+}
+
 /// Printable offer letter.
 fn print_offer(id: u64) -> AnyView {
     let st = use_app();
@@ -342,6 +452,7 @@ fn print_offer(id: u64) -> AnyView {
                     <tr><td>"Start date"</td><td class="num">{fmt::date(&o.start_date)}</td></tr>
                     <tr><td>"Yearly gross salary"</td><td class="num">{fmt::money(o.salary, &cur)}</td></tr>
                     {(o.bonus > 0.0).then(|| view! { <tr><td>"Signing bonus"</td><td class="num">{fmt::money(o.bonus, &cur)}</td></tr> })}
+                    {(o.vacation_days > 0.0).then(|| view! { <tr><td>"Vacation days per year"</td><td class="num">{fmt::num(o.vacation_days)}</td></tr> })}
                 </tbody>
             </table>
             {terms.into_iter().map(|t| view! { <p class="doc-letter-plain small">{t}</p> }).collect_view()}

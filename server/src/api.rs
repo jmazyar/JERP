@@ -7,7 +7,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use jerp_core::files::{base64_decode, may_see_attachment, receive_files, FileContent, FILE_TYPES};
+use jerp_core::files::{base64_decode, receive_files, FileContent, FILE_TYPES};
 use jerp_core::{check_password, Attachment, Command, Database, Delta, Envelope, FileLimits, Id, LoginResult, Module, User};
 use serde_json::Value;
 
@@ -182,7 +182,7 @@ pub async fn download(State(app): State<App>, Path(id): Path<String>, headers: H
         match (app.session_user(&data.db, token.as_deref(), true), attachment) {
             (None, _) => Err((StatusCode::UNAUTHORIZED, "Please sign in again")),
             (Some(_), None) => Err((StatusCode::NOT_FOUND, "This document no longer exists")),
-            (Some(u), Some(a)) if !may_see_attachment(&u, a) => Err((StatusCode::FORBIDDEN, "Your role cannot open this document")),
+            (Some(u), Some(a)) if !data.db.may_see_document(&u, a) => Err((StatusCode::FORBIDDEN, "Your role cannot open this document")),
             (Some(_), Some(a)) => Ok(a.clone()),
         }
     };

@@ -1,7 +1,7 @@
 //! Public careers page with an application form (no sign-in needed).
 
 use jerp_core::files::{self, size_text, FileLimits, MAX_FILES};
-use jerp_core::{Command, DocCategory, Id, JobQuestion, JobStatus, NewFile, QuestionAnswer, QuestionKind};
+use jerp_core::{consent_text, Command, ContractTerm, DocCategory, Id, JobQuestion, NewFile, QuestionAnswer, QuestionKind};
 use leptos::prelude::*;
 
 use crate::api;
@@ -19,8 +19,16 @@ struct JobCard {
     kind: String,
     remote: bool,
     salary: String,
+    /// Contract, hours and the closing date, e.g. "Permanent · 40 hours a week".
+    terms: Vec<String>,
     description: String,
-    requirements: String,
+    responsibilities: Vec<String>,
+    requirements: Vec<String>,
+    nice_to_have: Vec<String>,
+    benefits: Vec<String>,
+    hiring_steps: Vec<String>,
+    contact_name: String,
+    contact_email: String,
     questions: Vec<JobQuestion>,
     /// The job asks for no CV (e.g. student jobs).
     resume_optional: bool,
@@ -32,6 +40,30 @@ struct Picked {
     name: String,
     category: DocCategory,
     bytes: Vec<u8>,
+}
+
+/// The lines of a list in a job ad, without bullets the text may have.
+fn ad_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.trim().trim_start_matches(['•', '-', '*']).trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// Contract, hours and closing date of a job, as short phrases.
+fn ad_terms(j: &jerp_core::Job) -> Vec<String> {
+    let mut out = Vec::new();
+    out.push(match j.contract {
+        ContractTerm::FixedTerm if j.contract_months > 0 => format!("Fixed term, {}", fmt::count(j.contract_months as usize, "month", "months")),
+        c => fmt::humanize(c.as_str()),
+    });
+    if j.hours_per_week > 0.0 {
+        out.push(format!("{} hours a week", fmt::num(j.hours_per_week)));
+    }
+    if !j.closes_on.is_empty() {
+        out.push(format!("Apply by {}", fmt::date(&j.closes_on)));
+    }
+    out
 }
 
 /// Check and read a picked file: its type (by its contents) and its size.
@@ -64,11 +96,13 @@ pub fn Careers(#[prop(optional)] public: bool) -> impl IntoView {
     let selected: RwSignal<Option<Id>> = RwSignal::new(None);
     let done: RwSignal<Option<String>> = RwSignal::new(None);
     let jobs = Memo::new(move |_| {
+        let today = api::today();
         st.db.with(|d| {
             let cur = d.settings.currency.clone();
             d.jobs
                 .iter()
-                .filter(|j| j.status == JobStatus::Published)
+                // Closed ads, and those past their closing date, are not shown.
+                .filter(|j| j.accepts_applications(&today))
                 .map(|j| JobCard {
                     id: j.id,
                     title: j.title.clone(),
@@ -77,12 +111,19 @@ pub fn Careers(#[prop(optional)] public: bool) -> impl IntoView {
                     kind: fmt::humanize(j.employment_type.as_str()),
                     remote: j.remote,
                     salary: if j.salary_max > 0.0 {
-                        format!("{} – {}", fmt::compact(j.salary_min, &cur), fmt::compact(j.salary_max, &cur))
+                        format!("{} – {} gross per year", fmt::compact(j.salary_min, &cur), fmt::compact(j.salary_max, &cur))
                     } else {
                         String::new()
                     },
+                    terms: ad_terms(j),
                     description: j.description.clone(),
-                    requirements: j.requirements.clone(),
+                    responsibilities: ad_lines(&j.responsibilities),
+                    requirements: ad_lines(&j.requirements),
+                    nice_to_have: ad_lines(&j.nice_to_have),
+                    benefits: ad_lines(&j.benefits),
+                    hiring_steps: ad_lines(&j.hiring_steps),
+                    contact_name: j.contact_name.clone(),
+                    contact_email: j.contact_email.clone(),
                     questions: j.questions.iter().filter(|q| !q.question.trim().is_empty()).cloned().collect(),
                     resume_optional: j.resume_optional,
                 })
@@ -110,6 +151,7 @@ pub fn Careers(#[prop(optional)] public: bool) -> impl IntoView {
                                 {(!j.location.is_empty()).then(|| view! { <Icon name="map-pin"/>{j.location.clone()} })}
                                 <Icon name="clock"/>{j.kind.clone()}
                             </p>
+                            {(!j.terms.is_empty()).then(|| view! { <p class="muted small">{j.terms.join(" · ")}</p> })}
                         </div>
                         <div class="job-side">
                             {j.remote.then(|| view! { <span class="badge green">"Remote friendly"</span> })}
@@ -170,6 +212,9 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
     let phone = RwSignal::new(String::new());
     let linkedin = RwSignal::new(String::new());
     let notes = RwSignal::new(String::new());
+    let expected = RwSignal::new(String::new());
+    let notice = RwSignal::new(String::new());
+    let start = RwSignal::new(String::new());
     let cover = RwSignal::new(String::new());
     let consent = RwSignal::new(false);
     // The documents: a CV, a cover letter as a file, certificates and others.
@@ -208,6 +253,12 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
             st.toast(false, problem);
             return;
         }
+        let salary = expected.get_untracked().trim().replace(',', ".");
+        let expected_salary = if salary.is_empty() { Ok(0.0) } else { salary.parse::<f64>() };
+        let Ok(expected_salary) = expected_salary.map(|x| x.max(0.0)) else {
+            st.toast(false, "Please enter your expected salary as a number, or leave it empty.");
+            return;
+        };
         file_error.set(None);
         let (documents, contents): (Vec<NewFile>, Vec<Vec<u8>>) =
             picked.into_iter().map(|p| (NewFile { name: p.name, category: p.category, ..NewFile::default() }, p.bytes)).unzip();
@@ -227,6 +278,9 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
                 .collect(),
             consent: consent.get_untracked(),
             documents,
+            expected_salary,
+            notice_period: notice.get_untracked(),
+            available_from: start.get_untracked(),
         };
         st.run_files(None, cmd, contents, move |out| {
             selected.set(None);
@@ -349,14 +403,28 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
     };
     let cv_label = if cv_required { "CV (résumé)" } else { "CV (résumé), optional for this position" };
     let has_questions = !job.questions.is_empty();
-    let privacy = if months > 0 {
-        format!(
-            "I agree that {company} stores my data to process this application. It is deleted {} after the position is closed if I am not hired.",
-            fmt::count(months as usize, "month", "months")
-        )
-    } else {
-        format!("I agree that {company} stores my data to process this application.")
+    // The same retention rule that the privacy clean-up applies.
+    let privacy = consent_text(&company, months);
+    let bullets = |title: &'static str, items: Vec<String>| {
+        (!items.is_empty()).then(|| {
+            view! {
+                <h4>{title}</h4>
+                <ul class="ad-list">{items.into_iter().map(|t| view! { <li>{t}</li> }).collect_view()}</ul>
+            }
+        })
     };
+    let steps = (!job.hiring_steps.is_empty()).then(|| {
+        let items = job.hiring_steps.clone().into_iter().map(|t| view! { <li>{t}</li> }).collect_view();
+        view! { <h4>"How we hire"</h4><ol class="ad-list">{items}</ol> }
+    });
+    let contact = (!job.contact_name.is_empty() || !job.contact_email.is_empty()).then(|| {
+        let name = if job.contact_name.is_empty() { job.contact_email.clone() } else { job.contact_name.clone() };
+        let mail = (!job.contact_email.is_empty()).then(|| {
+            let href = format!("mailto:{}", job.contact_email);
+            view! { " · " <a href=href>{job.contact_email.clone()}</a> }
+        });
+        view! { <p class="muted small ad-contact">"Questions about this job? " {name} {mail}</p> }
+    });
     view! {
         <div class="job-detail">
             <button class="link-btn" on:click=move |_| selected.set(None)><Icon name="arrow-left"/>" All positions"</button>
@@ -365,10 +433,15 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
                     <h2>{job.title.clone()}</h2>
                     <p class="muted">{[&job.department, &job.location, &job.kind].into_iter().filter(|s| !s.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" · ")}</p>
                     {(!job.salary.is_empty()).then(|| view! { <p class="salary">{job.salary.clone()}</p> })}
+                    {(!job.terms.is_empty()).then(|| view! { <p class="muted">{job.terms.join(" · ")}</p> })}
                     <h4>"About the role"</h4>
                     {paragraphs(job.description.clone())}
-                    <h4>"What you bring"</h4>
-                    {paragraphs(job.requirements.clone())}
+                    {bullets("Your tasks", job.responsibilities.clone())}
+                    {bullets("What you bring", job.requirements.clone())}
+                    {bullets("Nice to have", job.nice_to_have.clone())}
+                    {bullets("What we offer", job.benefits.clone())}
+                    {steps}
+                    {contact}
                 </div>
                 <form class="card apply" on:submit=submit>
                     <h3>"Apply now"</h3>
@@ -411,8 +484,21 @@ fn JobDetail(job: JobCard, selected: RwSignal<Option<Id>>, done: RwSignal<Option
                         <textarea rows="5" placeholder="Tell us about yourself and why this role interests you"
                             on:input=move |ev| cover.set(event_target_value(&ev))></textarea>
                     </label>
+                    <h4 class="apply-section">"Salary and availability"</h4>
                     <label class="field">
-                        <span class="label">"Anything else? (salary expectations, notice period …)"</span>
+                        <span class="label">"Expected salary (gross per year, optional)"</span>
+                        <input type="number" min="0" step="any" inputmode="decimal" on:input=move |ev| expected.set(event_target_value(&ev))/>
+                    </label>
+                    <label class="field">
+                        <span class="label">"Notice period (optional)"</span>
+                        <input type="text" placeholder="e.g. 3 months" on:input=move |ev| notice.set(event_target_value(&ev))/>
+                    </label>
+                    <label class="field">
+                        <span class="label">"Earliest start date (optional)"</span>
+                        <input type="date" on:input=move |ev| start.set(event_target_value(&ev))/>
+                    </label>
+                    <label class="field">
+                        <span class="label">"Anything else?"</span>
                         <textarea rows="2" on:input=move |ev| notes.set(event_target_value(&ev))></textarea>
                     </label>
                     <label class="consent">

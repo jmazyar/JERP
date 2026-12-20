@@ -349,6 +349,12 @@ pub enum Modal {
         base: u64,
         refresh: Option<RwSignal<Option<Value>>>,
     },
+    /// The interviewer's scorecard and recommendation for an interview.
+    Feedback {
+        interview_id: Id,
+        base: u64,
+        refresh: Option<RwSignal<Option<Value>>>,
+    },
     /// Ask before an action that is not a data command (e.g. a server
     /// administration request); `action` runs on confirm.
     Ask {
@@ -358,6 +364,12 @@ pub enum Modal {
         danger: bool,
         action: Arc<dyn Fn() + Send + Sync>,
     },
+}
+
+/// Does `user` see interviews only as their interviewer, without access to
+/// recruiting? (The engine sends them those interviews only.)
+pub fn interviews_only(user: &User, d: &Database) -> bool {
+    !user.role.can(Module::Recruiting) && user.employee_id.is_some() && d.interviews.iter().any(|i| i.interviewer_id == user.employee_id)
 }
 
 /// May this role create, change and delete records of `kind`? (same rule as the engine)
@@ -473,9 +485,10 @@ impl AppState {
         self.user.with(|u| u.as_ref().is_some_and(|u| u.role.sees(kind)))
     }
 
-    /// May the signed-in user open this page?
+    /// May the signed-in user open this page? Interviewers outside
+    /// recruiting open their own interviews too.
     pub fn allows(&self, page: Page) -> bool {
-        self.user.with(|u| u.as_ref().is_some_and(|u| page.allowed(u.role)))
+        self.user.with(|u| u.as_ref().is_some_and(|u| page.allowed(u.role) || (page == Page::Interviews && self.db.with(|d| interviews_only(u, d)))))
     }
 
     /// May the signed-in user approve requests of `kind`? (same rule as the engine)

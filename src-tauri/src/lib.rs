@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use jerp_core::files::{base64_decode, clean_name, may_see_attachment, receive_files, released_files};
+use jerp_core::files::{base64_decode, clean_name, receive_files, released_files};
 use jerp_core::{Attachment, Command, Database, Delta, EntityKind, Envelope, ExecResult, FileLimits, Id, LoginResult, Module, SyncResult, User};
 use tauri::Manager;
 
@@ -264,7 +264,7 @@ fn save_attachment(app: tauri::AppHandle, state: tauri::State<'_, AppData>, id: 
             .and_then(|id| g.db.get::<Attachment>(id))
             .cloned()
             .ok_or("This document no longer exists")?;
-        if !may_see_attachment(&user, &doc) {
+        if !g.db.may_see_document(&user, &doc) {
             return Err(format!("Your role ({}) cannot open this document", user.role));
         }
         let store = g.store.as_ref().ok_or("The company data could not be opened")?;

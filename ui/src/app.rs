@@ -17,7 +17,7 @@ use crate::pages::{
     payroll::{Payroll, PayrollRulesPage}, reports::Reports, server::ServerConsole,
     stock::StockPage,
 };
-use crate::state::{hash_page, nav_groups, use_app, AppState, Modal, Page};
+use crate::state::{hash_page, interviews_only, nav_groups, use_app, AppState, Modal, Page};
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -255,13 +255,20 @@ fn Login() -> impl IntoView {
 #[component]
 fn Shell() -> impl IntoView {
     let st = use_app();
+    let setup_pending = move || {
+        st.db.with(|d| d.settings.setup_pending) && st.user.with(|u| u.as_ref().is_some_and(|u| u.role == jerp_core::Role::Admin))
+    };
     view! {
         <div class=move || if st.nav_open.get() { "shell nav-open" } else { "shell" }>
             <Sidebar/>
             <div class="scrim" on:click=move |_| st.nav_open.set(false)></div>
             <div class="main">
                 <Topbar/>
-                <main class="content">{move || page_view(st.page.get())}</main>
+                <main class="content">{move || match setup_pending() {
+                    // After Start fresh: the company's details come first.
+                    true => view! { <admin::CompanySetup/> }.into_any(),
+                    false => page_view(st.page.get()),
+                }}</main>
             </div>
         </div>
     }
@@ -277,7 +284,10 @@ fn page_view(page: Page) -> AnyView {
         }
         .into_any();
     }
-    if !st.user.with_untracked(|u| u.as_ref().is_some_and(|u| page.allowed(u.role))) {
+    let allowed = st.user.with_untracked(|u| {
+        u.as_ref().is_some_and(|u| page.allowed(u.role) || (page == Page::Interviews && st.db.with_untracked(|d| interviews_only(u, d))))
+    });
+    if !allowed {
         return view! {
             <div class="page">
                 <Empty icon="lock" title="No access" text="Your role does not include this area. Ask an administrator if you need it."/>

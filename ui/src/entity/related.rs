@@ -300,6 +300,22 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
                     .collect_view();
                 view! { <section class="extra"><h4>"Screening answers"</h4>{rows}</section> }
             });
+            // What the applicant said about salary and availability.
+            let availability = (c.expected_salary > 0.0 || !c.notice_period.is_empty() || !c.available_from.is_empty()).then(|| {
+                let salary = (c.expected_salary > 0.0).then(|| {
+                    let s = format!("{} gross / year", fmt::money(c.expected_salary, &cur));
+                    view! { <div class="mini-row"><span>"Expected salary"</span><strong>{s}</strong></div> }
+                });
+                let notice = (!c.notice_period.is_empty()).then(|| {
+                    let n = c.notice_period.clone();
+                    view! { <div class="mini-row"><span>"Notice period"</span><strong>{n}</strong></div> }
+                });
+                let start = (!c.available_from.is_empty()).then(|| {
+                    let d = fmt::date(&c.available_from);
+                    view! { <div class="mini-row"><span>"Earliest start"</span><strong>{d}</strong></div> }
+                });
+                view! { <section class="extra"><h4>"Salary and availability"</h4>{salary}{notice}{start}</section> }
+            });
             let letter = (!c.cover_letter.trim().is_empty()).then(|| {
                 let t = c.cover_letter.clone();
                 view! { <section class="extra"><h4>"Cover letter"</h4><p class="cover-letter">{t}</p></section> }
@@ -377,6 +393,7 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
                 {reason}
                 {referral}
                 {score_view}
+                {availability}
                 {answers}
                 {mini_list("Offers", offers, panel)}
                 <section class="extra"><h4>"Interviews"</h4>{interviews}</section>
@@ -441,7 +458,17 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
                     view! { <div class="mini-row"><span>{fmt::humanize(&stage)}</span><strong>{n}</strong></div> }
                 })
                 .collect_view();
-            view! { <section class="extra"><h4>"Candidates by stage"</h4>{list}</section> }.into_any()
+            // A closed job whose candidates were not told yet.
+            let closed = d.get::<jerp_core::Job>(id).is_some_and(|j| j.status == jerp_core::JobStatus::Closed);
+            let waiting = if closed { d.open_candidates(id).len() } else { 0 };
+            let flag = (waiting > 0).then(|| {
+                let text = format!(
+                    "This job is closed, but {} still in the pipeline. Disqualify them with the reason Position filled, or publish the job again.",
+                    fmt::count(waiting, "candidate is", "candidates are")
+                );
+                view! { <div class="notice">{text}</div> }
+            });
+            view! { {flag}<section class="extra"><h4>"Candidates by stage"</h4>{list}</section> }.into_any()
         }
         EntityKind::Project => {
             let (hours, pct) = d.project_progress(id);
