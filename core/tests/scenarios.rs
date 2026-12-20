@@ -1187,7 +1187,7 @@ fn a_bill_of_materials_may_list_services() {
     assert_stock_value(&db, 8.0);
 
     // The other way round, the parts would vanish into a service.
-    let bom = new_bom(&mut db, labour, &[(made, 1.0)]);
+    let bom = new_bom(&mut db, labour, &[(part, 1.0)]);
     let order = save(&mut db, "admin", EntityKind::WorkOrder, json!({"bom_id": bom, "quantity": 1.0}));
     refused(&mut db, "admin", Command::CompleteWorkOrder { id: order });
 }
@@ -1229,10 +1229,11 @@ fn planning_covers_sub_assemblies_created_before_their_parent() {
     let expected = [("MID", 5.0), ("RAW", 40.0), ("SUB", 20.0), ("TOP", 5.0)].map(|(s, q)| (s.to_string(), q));
     assert_eq!(plan(&db), expected);
 
-    // Bills of materials that go round in a circle still give a plan.
+    // Bills of materials that would go round in a circle are refused, and the plan stays.
     let cmd = edited(&db, EntityKind::Bom, mid_bom, "components", json!([{"product_id": top, "quantity": 1.0}]));
-    run(&mut db, "admin", cmd);
-    assert!(plan(&db).contains(&("TOP".to_string(), 5.0)));
+    let err = refused(&mut db, "admin", cmd);
+    assert!(err.contains("circle"), "{err}");
+    assert_eq!(plan(&db), expected);
 }
 
 // ── bank, payments, payroll and depreciation ──
@@ -1689,14 +1690,20 @@ fn an_order_is_invoiced_at_its_confirmed_prices() {
 #[test]
 fn invoices_and_bills_of_zero_or_less_are_not_posted() {
     let (mut db, customer, vendor) = new_company();
-    for price in [0.0, -100.0] {
-        let line = json!({"description": "Work", "quantity": 1.0, "unit_price": price, "tax_rate": 19.0});
-        let invoice = save(&mut db, "admin", EntityKind::Invoice, json!({"customer_id": customer, "date": TODAY, "lines": [line.clone()]}));
-        let err = refused(&mut db, "admin", Command::PostInvoice { id: invoice });
-        assert!(err.contains("more than zero"), "{err}");
-        let bill = save(&mut db, "admin", EntityKind::Bill, json!({"vendor_id": vendor, "date": TODAY, "lines": [line]}));
-        refused(&mut db, "admin", Command::PostBill { id: bill });
-    }
+    // A free draft may be kept, but not posted.
+    let line = json!({"description": "Work", "quantity": 1.0, "unit_price": 0.0, "tax_rate": 19.0});
+    let invoice = save(&mut db, "admin", EntityKind::Invoice, json!({"customer_id": customer, "date": TODAY, "lines": [line.clone()]}));
+    let err = refused(&mut db, "admin", Command::PostInvoice { id: invoice });
+    assert!(err.contains("more than zero"), "{err}");
+    let bill = save(&mut db, "admin", EntityKind::Bill, json!({"vendor_id": vendor, "date": TODAY, "lines": [line]}));
+    refused(&mut db, "admin", Command::PostBill { id: bill });
+    // Below zero is not even saved: money back is a credit note or a refund.
+    let line = json!({"description": "Work", "quantity": 1.0, "unit_price": -100.0, "tax_rate": 19.0});
+    let invoice = json!({"customer_id": customer, "date": TODAY, "lines": [line.clone()]});
+    let err = refused(&mut db, "admin", Command::Save { kind: EntityKind::Invoice, record: invoice });
+    assert!(err.contains("credit note"), "{err}");
+    let bill = json!({"vendor_id": vendor, "date": TODAY, "lines": [line]});
+    refused(&mut db, "admin", Command::Save { kind: EntityKind::Bill, record: bill });
 }
 
 #[test]
@@ -1906,7 +1913,9 @@ fn employees_enter_time_off_expenses_and_requests_for_themselves_only() {
     let mut db = demo();
     let paul = user(&db, Role::Employee).clone();
     let me = paul.employee_id.unwrap();
-    let other = db.employees.iter().find(|e| e.id != me).unwrap().id;
+    // A colleague in hannah's team, so that she, their manager, may enter for them.
+    let hannah = db.user_by_name("hannah").unwrap().employee_id;
+    let other = db.team_of(hannah).into_iter().find(|e| *e != me).unwrap();
     let leave = |who: Id| json!({"employee_id": who, "start_date": "2027-03-01", "end_date": "2027-03-02"});
     let claim = |who: Id| json!({"employee_id": who, "date": TODAY, "amount": 20.0});
     for (kind, mine, theirs) in [(EntityKind::LeaveRequest, leave(me), leave(other)), (EntityKind::ExpenseClaim, claim(me), claim(other))] {
@@ -2940,7 +2949,8 @@ fn only_hr_and_payroll_see_salaries_and_bank_details() {
     let v = db.view_for(Some(&hannah));
     for e in v.employees.iter() {
         let sees = Some(e.id) == hannah.employee_id || team.contains(&e.id);
-        assert_eq!(!e.birth_date.is_empty(), sees, "{}", e.full_name());
+        let stored = &db.get::<Employee>(e.id).unwrap().birth_date;
+        assert_eq!(e.birth_date.as_str(), if sees { stored.as_str() } else { "" }, "{}", e.full_name());
     }
     // Saving a colleague's record keeps what the manager does not see.
     let member = *team.iter().min().unwrap();

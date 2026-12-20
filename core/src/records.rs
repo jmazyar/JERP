@@ -804,6 +804,9 @@ impl Hooks for Invoice {
         need(&self.customer_id, "Customer")?;
         required(&self.date, "Date")?;
         check_lines(&mut self.lines, db)?;
+        if self.total() < 0.0 {
+            return Err("An invoice cannot total below zero: to give money back, issue a credit note".into());
+        }
         // An order is invoiced at the prices it was confirmed with.
         if self.sales_order_id.is_none() {
             db.apply_prices(self.customer_id, &self.date, &mut self.lines);
@@ -851,6 +854,9 @@ impl Hooks for Bill {
         need(&self.vendor_id, "Vendor")?;
         required(&self.date, "Date")?;
         check_lines(&mut self.lines, db)?;
+        if self.total() < 0.0 {
+            return Err("A bill cannot total below zero: record what the vendor gives back as a refund".into());
+        }
         if self.due_date.is_empty() {
             let terms = self.vendor_id.and_then(|id| db.get::<Vendor>(id)).map(|v| v.payment_terms_days);
             self.due_date = due_after_terms(&self.date, terms, db);
