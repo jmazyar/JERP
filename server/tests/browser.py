@@ -28,12 +28,20 @@ PANICS = []
 
 def watch(page, who):
     """Collect app crashes (Rust panics) printed to the browser console."""
-    page.on("console", lambda m: m.type == "error" and "panicked" in m.text and PANICS.append(f"{who}: {m.text.splitlines()[0][:200]}"))
-    page.on("pageerror", lambda e: PANICS.append(f"{who}: {str(e)[:200]}"))
+    # The panic's place is on the first line and its message on the next ones.
+    def panic(text):
+        return " ".join(x.strip() for x in text.splitlines()[:3])[:400]
+    page.on("console", lambda m: m.type == "error" and "panicked" in m.text
+            and PANICS.append(f"{who}, during '{STEP[0]}': {panic(m.text)}"))
+    page.on("pageerror", lambda e: PANICS.append(f"{who}, during '{STEP[0]}': {panic(str(e))}"))
     return page
 
 
+STEP = ["starting"]  # the step running, to say when the app crashed
+
+
 def step(what, fn):
+    STEP[0] = what
     try:
         fn()
         print("  ok   " + what)
@@ -41,15 +49,15 @@ def step(what, fn):
         lines = str(e).splitlines() or [repr(e)]
         print(f"  FAIL {what}: {lines[0][:200]}")
         # Playwright's call log says why it waited: covered, disabled, moving, or never there.
-        for line in [x for x in lines[1:] if x.strip()][:12]:
+        for line in [x for x in lines[1:] if x.strip()][:20]:
             print(f"         {line.strip()[:200]}")
         FAILURES.append(what)
-        annotate("Browser check failed", what, lines[:13])
+        annotate("Browser check failed", what, lines[:21])
 
 
 def annotate(title, what, lines=()):
     """A failure shown on the run's summary page, readable without signing in."""
-    text = "\n".join([what] + [x.strip()[:200] for x in lines if x.strip()])
+    text = "\n".join([what] + [x.strip()[:400] for x in lines if x.strip()])
     text = text.replace("%", "%25").replace("\r", "").replace("\n", "%0A")
     print(f"::error title={title}::{text}", flush=True)
 
@@ -371,7 +379,7 @@ def main():
         step("signing out shows the login page again", lambda: (
             admin.goto(URL), admin.locator(".user-chip").click(), admin.get_by_role("button", name="Sign out").click(),
             expect(admin.locator(".login-card")).to_be_visible()))
-        step("the app did not crash in any browser", lambda: (_ for _ in ()).throw(AssertionError("; ".join(PANICS))) if PANICS else None)
+        step("the app did not crash in any browser", lambda: (_ for _ in ()).throw(AssertionError("\n".join(["the app crashed:"] + PANICS))) if PANICS else None)
         browser.close()
 
     print()

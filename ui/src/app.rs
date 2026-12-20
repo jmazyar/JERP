@@ -255,16 +255,18 @@ fn Login() -> impl IntoView {
 #[component]
 fn Shell() -> impl IntoView {
     let st = use_app();
-    let setup_pending = move || {
+    // A memo, so that the page is rebuilt only when this answer changes, not
+    // with every change to the data (which would close open forms).
+    let setup_pending = Memo::new(move |_| {
         st.db.with(|d| d.settings.setup_pending) && st.user.with(|u| u.as_ref().is_some_and(|u| u.role == jerp_core::Role::Admin))
-    };
+    });
     view! {
         <div class=move || if st.nav_open.get() { "shell nav-open" } else { "shell" }>
             <Sidebar/>
             <div class="scrim" on:click=move |_| st.nav_open.set(false)></div>
             <div class="main">
                 <Topbar/>
-                <main class="content">{move || match setup_pending() {
+                <main class="content">{move || match setup_pending.get() {
                     // After Start fresh: the company's details come first.
                     true => view! { <admin::CompanySetup/> }.into_any(),
                     false => page_view(st.page.get()),

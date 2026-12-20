@@ -2764,7 +2764,8 @@ fn the_new_employee_keeps_the_offers_bonus_and_vacation_days() {
     let other = run(&mut db, "amira", Command::HireCandidate { id: c2 }).id.unwrap();
     assert!(db.get::<Employee>(other).unwrap().annual_leave_days > 0.0);
     assert!(db.pay_items.iter().all(|p| p.employee_id != Some(other)));
-    refused(&mut db, "amira", Command::Save { kind: EntityKind::Offer, record: json!({"candidate_id": candidate(&db), "salary": 1.0, "vacation_days": 400.0}) });
+    let someone = candidate(&db);
+    refused(&mut db, "amira", Command::Save { kind: EntityKind::Offer, record: json!({"candidate_id": someone, "salary": 1.0, "vacation_days": 400.0}) });
     assert_sound(&db);
 }
 
