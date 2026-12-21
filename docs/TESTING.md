@@ -38,7 +38,7 @@ nothing if one fails.
 
 - **Screenshots** retakes the pictures in `docs/screenshots/` and commits
   those whose pixels changed to the branch it ran on, in the name of whoever
-  started the run (`git pull` afterwards). The browser test's own pictures are
+  started the run (run `git pull --rebase` before your next push; the run says so). The browser test's own pictures are
   under *Artifacts* on the run's page.
 - **Bench** writes its figures to the run's summary.
 - Compiler and lint errors, failed Rust tests and failed server or browser

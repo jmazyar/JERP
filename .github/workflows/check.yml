@@ -384,7 +384,11 @@ jobs:
           {
             echo "New pictures committed to $BRANCH:"
             git show --stat --format= HEAD | sed 's/^/    /'
+            echo
+            echo "Before your next push, run \`git pull --rebase\` (once: \`git config pull.rebase true\`)."
           } >> "$GITHUB_STEP_SUMMARY"
+          # Shown on the run's page: the branch moved on, so a local copy must catch up before pushing.
+          echo "::notice title=Pull before your next push::New pictures were committed to $BRANCH. Run git pull --rebase before pushing again."
           echo "committed=true" >> "$GITHUB_OUTPUT"
       - name: Browser test, keeping its pictures
         run: JERP_TEST_PICTURES="$PWD/browser-pictures" scripts/test.sh browser
