@@ -2218,7 +2218,8 @@ mod tests {
         let sales = db.users.iter().find(|u| u.role == Role::Sales).unwrap();
         let v = db.view_for(Some(sales));
         assert!(v.users.iter().all(|u| u.password_hash.is_empty() && u.salt.is_empty()));
-        assert!(v.payslips.is_empty() && v.employees.iter().all(|e| e.salary == 0.0));
+        // Their own payslips only (self-service), and nobody's salary.
+        assert!(v.payslips.iter().all(|p| p.employee_id.is_some() && p.employee_id == sales.employee_id) && v.employees.iter().all(|e| e.salary == 0.0));
         // Of candidates, only the names of those they interview.
         let interviewee = |c: &Candidate| c.email.is_empty() && c.phone.is_empty() && v.interviews.iter().any(|i| i.candidate_id == Some(c.id));
         assert!(v.candidates.iter().all(interviewee) && v.audit_log.is_empty());

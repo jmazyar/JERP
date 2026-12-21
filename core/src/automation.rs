@@ -1193,7 +1193,7 @@ impl AuditScrub {
             .filter(|c| before.get(&c.field).is_some_and(Value::is_string))
             .map(|c| c.old.clone())
             .chain(extra.iter().cloned());
-        let mut scrub = AuditScrub::fields(kind, id, changed.iter().map(|c| c.field.as_str()).filter(|f| !skip(*f)));
+        let mut scrub = AuditScrub::fields(kind, id, changed.iter().map(|c| c.field.as_str()).filter(|f| !skip(f)));
         scrub.add_values(values);
         scrub
     }

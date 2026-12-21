@@ -125,7 +125,12 @@ pub fn SettingsPage() -> impl IntoView {
                     // The numbers the next documents would get, with the formats as typed.
                     let settings = s.get();
                     let today = api::today();
-                    let preview = st.db.with_untracked(|d| Database { settings, next_ids: d.next_ids.clone(), ..Default::default() });
+                    let preview = st.db.with_untracked(|d| {
+                        let mut p = Database::default();
+                        p.settings = settings;
+                        p.next_ids = d.next_ids.clone();
+                        p
+                    });
                     let next = |seq| preview.preview_doc_number(seq, &today);
                     format!(
                         "Next: invoice {}, credit note {}, bill {}, vendor credit note {}",

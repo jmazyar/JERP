@@ -625,8 +625,18 @@ fn accountants_enter_only_their_own_hours_off_and_expenses() {
     let id = save(&mut db, "emma", EntityKind::ExpenseClaim, claim(emma));
     refused(&mut db, "emma", Command::Save { kind: EntityKind::ExpenseClaim, record: claim(other) });
     refused(&mut db, "emma", Command::DecideExpense { id, approve: true });
-    let employee = db.get_value(EntityKind::Employee, emma.unwrap()).unwrap();
-    refused(&mut db, "emma", Command::Save { kind: EntityKind::Employee, record: employee });
+    // Their own record: only their contact details change, not their job or pay.
+    let mut employee = db.get_value(EntityKind::Employee, emma.unwrap()).unwrap();
+    let before = db.get::<Employee>(emma.unwrap()).unwrap().clone();
+    employee["job_title"] = json!("Chief financial officer");
+    employee["phone"] = json!("+49 30 1234567");
+    run(&mut db, "emma", Command::Save { kind: EntityKind::Employee, record: employee });
+    let after = db.get::<Employee>(emma.unwrap()).unwrap();
+    assert_eq!((after.job_title.as_str(), after.salary), (before.job_title.as_str(), before.salary));
+    assert_eq!(after.phone, "+49 30 1234567");
+    // Not a colleague's record.
+    let theirs = db.get_value(EntityKind::Employee, other.unwrap()).unwrap();
+    refused(&mut db, "emma", Command::Save { kind: EntityKind::Employee, record: theirs });
 }
 
 #[test]
@@ -5517,7 +5527,9 @@ fn a_salesperson_keeps_their_own_time_off_expenses_hours_and_payslips() {
     assert!(v.expense_claims.iter().all(|c| c.employee_id == Some(me)) && v.expense_claims.iter().any(|c| c.id == own_claim));
     assert!(v.attendance.iter().all(|a| a.employee_id == Some(me)) && v.trainings.iter().all(|t| t.employee_id == Some(me)));
     let seen = v.get::<LeaveRequest>(theirs).unwrap();
-    assert!(seen.kind == LeaveKind::Absent && seen.reason.is_empty(), "a colleague is away, not why");
+    // Not why, unless the colleague reports to them.
+    let reports = db.team_of(lukas.employee_id).contains(&mia);
+    assert!(seen.reason.is_empty() && (seen.kind == LeaveKind::Absent) != reports, "a colleague is away, not why");
     assert_eq!(v.get::<LeaveRequest>(leave).unwrap().reason, "Family");
     assert!(v.employees.iter().all(|e| e.salary == 0.0 && e.iban.is_empty()));
     assert_sound(&db);

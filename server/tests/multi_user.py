@@ -337,12 +337,16 @@ def automation(admin, paul):
     other = next((l for l in db["leave_requests"] if l.get("employee_id") not in (None, me)), None)
     if other:
         check(lukas.call("history", kind="LeaveRequest", id=str(other["id"]))[0] == 403, "not of a colleague's")
-    # A role that sees time off still gets only the records on its own screen.
+    # Colleagues' time off is on everyone's calendar as "Absent": its history
+    # may be read, but never says why (type and reason are hidden).
     paul_me = next(u.get("employee_id") for u in db["users"] if u["username"] == "paul")
-    theirs = next((l for l in db["leave_requests"] if l.get("employee_id") not in (None, paul_me)), None)
+    theirs = next((l for l in db["leave_requests"] if l.get("employee_id") not in (None, paul_me)
+                   and l.get("kind") != "Vacation"), None)
     if theirs:
-        check(paul.call("history", kind="LeaveRequest", id=str(theirs["id"]))[0] == 403,
-              "an employee does not read the history of a colleague's time off")
+        status, _, body = paul.call("history", kind="LeaveRequest", id=str(theirs["id"]))
+        changes = [c for e in (json.loads(body) if status == 200 else []) for c in e.get("changes", [])]
+        check(status in (200, 403) and all(c["old"] == c["new"] == "(hidden)" for c in changes if c["field"] in ("kind", "reason")),
+              f"the history of a colleague's time off does not say why they are away ({status})")
 
     print("Webhooks")
     status, _, body = admin.call("admin_webhook_save", url="http://127.0.0.1:9/jerp-hook", events="customer.*,invoice.posted", secret="", active="1")
