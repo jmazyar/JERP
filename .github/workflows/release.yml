@@ -9,6 +9,8 @@ name: Build / Release
 #                    pre-release: no :latest image and no Pages update.
 #   Build only       tests and builds; download the files from the run's Artifacts.
 #                    Without a tag it is a development build.
+#                    Publishing without a tag takes the next patch version
+#                    after the newest release (v1.2.3 -> v1.2.4).
 #
 # Every run starts with the essential tests (check.yml); nothing is built if one
 # fails, and nothing is published unless every chosen platform built.
@@ -19,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Version tag, such as v1.2.0 or v1.2.0-beta.1. Needed to publish; without one, Build only makes a development build.
+        description: Version tag, such as v1.2.0 or v1.2.0-beta.1. Empty - Publish takes the next patch after the last release (v1.2.3 to v1.2.4); Build only makes a development build.
         type: string
         default: ''
       mode:
@@ -92,12 +94,21 @@ jobs:
             android=${{ inputs.android }} ios=${{ inputs.ios }} web=${{ inputs.web }} server=${{ inputs.server }}
         run: |
           tag="${TAG// /}"
-          if [[ -z "$tag" ]]; then
-            if [[ "$MODE" != 'Build only' ]]; then
-              echo '::error::Enter a tag, such as v1.2.0, to publish a release.'
-              exit 1
+          if [[ -z "$tag" && "$MODE" == 'Publish release' ]]; then
+            # No tag: the next patch version after the newest published release
+            # (v1.2.3 -> v1.2.4); the version in Cargo.toml when there is none yet.
+            last=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 200 \
+              --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+            if [[ -n "$last" ]]; then
+              IFS=. read -r major minor patch <<< "${last#v}"
+              tag="v$major.$minor.$((patch + 1))"
+              echo "::notice::No tag entered: publishing $tag, the patch after $last."
+            else
+              tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+              echo "::notice::No tag entered and no release yet: publishing $tag from Cargo.toml."
             fi
-          else
+          fi
+          if [[ -n "$tag" ]]; then
             [[ "$tag" == v* ]] || tag="v$tag"
             if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
               echo "::error::$tag is not a version tag. Use the form v1.2.3 or v1.2.3-beta.1."
