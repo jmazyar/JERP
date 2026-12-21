@@ -16,6 +16,7 @@ use rust_decimal::Decimal;
 use crate::db::Database;
 use crate::model::*;
 use crate::money;
+use crate::records::Hooks;
 use crate::tax::{check_vat_id, country_iso, normalize_vat_id, vat_id_country, EInvoiceFormat, TaxCode, TaxKind, TaxPosition};
 
 const NS_RSM: &str = "urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100";

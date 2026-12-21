@@ -13,6 +13,7 @@ use crate::accounting::{AccountRole, YearEnd};
 use crate::db::{Ctx, Database, Outcome};
 use crate::model::*;
 use crate::money::{self, SumExact};
+use crate::records::Hooks;
 use crate::tax::{Part, TaxRole, TaxTag};
 use crate::util::*;
 

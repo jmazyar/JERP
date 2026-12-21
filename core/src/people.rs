@@ -39,7 +39,7 @@ impl Database {
             return Ok(Outcome::new(first_approval(&claim.number), Some(EntityKind::ExpenseClaim), Some(id)));
         }
         if approve {
-            self.check_receipt(&claim)?;
+            self.check_claim_receipt(&claim)?;
         }
         let mut je = None;
         // The VAT on the receipt as input tax, when the company reclaims it.

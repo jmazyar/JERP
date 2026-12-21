@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::{Ctx, Database, Outcome};
 use crate::model::*;
+use crate::records::Hooks;
 use crate::util::*;
 
 // ───────────────────────────── account roles ─────────────────────────────

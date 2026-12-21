@@ -996,7 +996,7 @@ impl Database {
     // ───────────────────────── expenses ─────────────────────────
 
     /// Is the receipt there that this claim needs to be approved?
-    pub(crate) fn check_receipt(&self, claim: &ExpenseClaim) -> Result<(), String> {
+    pub(crate) fn check_claim_receipt(&self, claim: &ExpenseClaim) -> Result<(), String> {
         let s = &self.settings.hr;
         if !s.receipt_required || claim.kind != ExpenseKind::Receipt || claim.amount <= s.receipt_required_above {
             return Ok(());

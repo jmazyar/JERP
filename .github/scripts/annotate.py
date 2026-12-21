@@ -68,10 +68,12 @@ def main():
         if key in seen:
             continue
         seen.add(key)
-        if len(seen) > LIMIT:
+        if len(seen) > 3 * LIMIT:
             break
+        # GitHub shows ten of each level a step: further errors go out as warnings, then notices.
+        level = ("error", "warning", "notice")[(len(seen) - 1) // LIMIT]
         where = f"file={escape(f['file'], True)},line={f['line']},col={f['col']}," if f["file"] else ""
-        print(f"::error {where}title={escape(f['title'], True)}::{escape(f['message'] or f['title'])}")
+        print(f"::{level} {where}title={escape(f['title'], True)}::{escape(f['message'] or f['title'])}")
 
 
 if __name__ == "__main__":

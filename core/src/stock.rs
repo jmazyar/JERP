@@ -662,7 +662,7 @@ impl Database {
 
     /// Post the differences of a count: one stock move per difference at the
     /// average cost, and one entry against inventory adjustments.
-    pub(crate) fn post_count(&mut self, ctx: &Ctx, id: Id) -> Result<Outcome, String> {
+    pub(crate) fn post_count(&mut self, _ctx: &Ctx, id: Id) -> Result<Outcome, String> {
         let c = self.get::<StockCount>(id).cloned().ok_or("Stock count not found")?;
         if c.status != CountStatus::Counting {
             return Err("This count is closed".into());
