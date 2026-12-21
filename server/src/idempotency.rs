@@ -31,6 +31,7 @@ fn money_or_stock(kind: EntityKind) -> bool {
             | K::Payslip
             | K::ExpenseClaim
             | K::StockMove
+            | K::Transfer
             | K::Product
             | K::SalesOrder
             | K::PurchaseOrder
@@ -57,6 +58,7 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::BillPurchase { .. }
         | C::PostInvoice { .. }
         | C::PostBill { .. }
+        | C::SettleVendorCredit { .. }
         | C::PostJournal { .. }
         | C::RegisterPayment { .. }
         | C::RunDepreciation { .. }
@@ -76,14 +78,20 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::InvoiceProject { .. }
         | C::StartWorkOrder { .. }
         | C::CompleteWorkOrder { .. }
+        | C::ShipTransfer { .. }
+        | C::CompleteTransfer { .. }
+        | C::ReverseTransfer { .. }
         | C::DecideExpense { .. }
+        | C::PayExpenses { .. }
         | C::RunPayroll { .. }
         | C::ImportPayroll { .. }
         | C::PayPayroll { .. }
         | C::UndoPayroll { .. }
         | C::ResetDemo
-        | C::ClearAll
-        | C::Import { .. } => true,
+        | C::ClearAll { .. }
+        | C::Import { .. }
+        // Sent twice by accident, the customer would get it twice.
+        | C::SendDocument { .. } => true,
         // Opening stock and balances, open invoices and bills; a dry run changes nothing.
         C::ImportRecords { dry_run, .. } => !*dry_run,
         C::ConvertLead { .. }
@@ -110,6 +118,7 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::Apply { .. }
         | C::Attach { .. }
         | C::SetPassword { .. }
+        | C::SetNotifyPrefs { .. }
         | C::UpdateSettings { .. } => false,
     }
 }
@@ -149,6 +158,7 @@ mod tests {
         assert!(needs_request_id(&Command::Delete { kind: EntityKind::Invoice, id: 1 }));
         assert!(needs_request_id(&Command::Save { kind: EntityKind::StockMove, record: json!({}) }));
         assert!(needs_request_id(&Command::RunPayroll { period: "2026-12".into() }));
+        assert!(needs_request_id(&Command::CompleteTransfer { id: 1 }));
         assert!(!needs_request_id(&Command::Save { kind: EntityKind::Customer, record: json!({}) }));
         assert!(!needs_request_id(&Command::DecideLeave { id: 1, approve: true }));
     }

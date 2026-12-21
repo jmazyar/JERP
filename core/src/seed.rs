@@ -4,6 +4,8 @@
 //! invoice, stock move and payroll run is backed by proper journal entries,
 //! and the books balance.
 
+use chrono::Datelike;
+
 use crate::db::{Command, Ctx, Database, Outcome, SCHEMA_VERSION};
 use crate::model::*;
 use crate::util::*;
@@ -40,10 +42,18 @@ fn acc(code: &str, name: &str, kind: AccountKind, description: &str) -> Account 
 /// Account for customers' credit balances (credit notes not yet used or refunded).
 pub const CUSTOMER_CREDITS: &str = "2150";
 
+/// Account for credits from vendors (vendor credit notes not yet set
+/// against bills or paid back).
+pub const VENDOR_CREDITS: &str = "1450";
+
+/// The demo company's name: its untouched books need no confirmation to be
+/// replaced (see [`Database::confirm_replacing`]).
+pub const DEMO_COMPANY: &str = "Aurora Lighting GmbH";
+
 /// The accounts JERP itself posts to or checks, found by their code. Their
 /// code and type cannot be changed.
-pub(crate) const ENGINE_ACCOUNTS: [&str; 25] = [
-    "1000", "1100", "1200", "1400", "1500", "1590", "2000", "2050", "2100", CUSTOMER_CREDITS, "2200", "2210", "2220", "2300", "2400",
+pub(crate) const ENGINE_ACCOUNTS: [&str; 26] = [
+    "1000", "1100", "1200", "1400", VENDOR_CREDITS, "1500", "1590", "2000", "2050", "2100", CUSTOMER_CREDITS, "2200", "2210", "2220", "2300", "2400",
     "4000", "5000", "5100", "6000", "6050", "6300", "6400", "6700", "6800", "6900",
 ];
 
@@ -55,6 +65,7 @@ pub fn default_accounts() -> Vec<Account> {
         acc("1100", "Accounts receivable", Asset, "Open customer invoices"),
         acc("1200", "Inventory", Asset, "Stock valued at moving average cost"),
         acc("1400", "Input VAT", Asset, "Recoverable VAT on purchases"),
+        acc(VENDOR_CREDITS, "Vendor credits", Asset, "Vendor credit notes not yet set against bills or paid back"),
         acc("1500", "Fixed assets", Asset, "Equipment, machinery, vehicles"),
         acc("1590", "Accumulated depreciation", Asset, "Contra asset"),
         acc("2000", "Accounts payable", Liability, "Open vendor bills"),
@@ -173,6 +184,7 @@ impl Seeder {
             unit_price: if price > 0.0 { price } else { p.map(|p| p.sale_price).unwrap_or(0.0) },
             discount_pct: 0.0,
             tax_rate: self.db.settings.default_tax_rate,
+            ..Default::default()
         }
     }
 
@@ -221,7 +233,21 @@ impl Seeder {
         }
         // transfer some stock to the east hub
         let date = self.d(6, 12);
-        for (sku, qty) in [("BULB-E27", 20.0), ("LAMP-MINI", 10.0)] {
+        let sent = [("BULB-E27", 20.0), ("LAMP-MINI", 10.0)];
+        let lines: Vec<TransferLine> = sent.iter().map(|(sku, qty)| TransferLine { product_id: self.pid(sku), quantity: *qty }).collect();
+        let transfer = self.db.add(Transfer {
+            date: date.clone(),
+            from_warehouse_id: wh1,
+            to_warehouse_id: Some(wh2),
+            lines,
+            status: TransferStatus::Done,
+            shipped_on: date.clone(),
+            received_on: date.clone(),
+            notes: "Stock for the east hub".into(),
+            ..Default::default()
+        });
+        let number = self.db.get::<Transfer>(transfer).map(|t| t.number.clone()).unwrap_or_default();
+        for (sku, qty) in sent {
             if let Some(p) = self.pid(sku) {
                 let cost = self.db.get::<Product>(p).map(|p| p.cost_price).unwrap_or(0.0);
                 for (wh, q) in [(wh1, -qty), (Some(wh2), qty)] {
@@ -232,7 +258,7 @@ impl Seeder {
                         quantity: q,
                         unit_cost: cost,
                         kind: MoveKind::Transfer,
-                        reference: "TR-00001".into(),
+                        reference: number.clone(),
                         ..Default::default()
                     });
                 }
@@ -300,6 +326,7 @@ impl Seeder {
         }
 
         self.hr_requests(&emps);
+        self.people_extras(&emps);
         self.crm(&customers);
         self.recruiting(&emps);
         self.projects(&emps, &customers);
@@ -329,7 +356,7 @@ impl Seeder {
 
     fn settings(&mut self) {
         let s = &mut self.db.settings;
-        s.company_name = "Aurora Lighting GmbH".into();
+        s.company_name = DEMO_COMPANY.into();
         s.address = "Industriestraße 4".into();
         s.city = "10115 Berlin".into();
         s.country = "Germany".into();
@@ -342,6 +369,11 @@ impl Seeder {
         s.careers_intro = "We design and build beautiful, efficient lighting for offices, hotels and schools across Europe. \
                            Join a small, kind team that ships real products."
             .into();
+        // People: Berlin's public holidays, working time and certificates.
+        s.hr.holiday_region = "DE-BE".into();
+        s.hr.time_tracking = TimeTracking::HoursPerDay;
+        s.hr.required_certificates = "Warehouse Specialist: Forklift licence, First aid\nProduction Lead: First aid".into();
+        s.hr.per_diem_rates = "Germany = 28 / 14\nAustria = 30 / 15\nFrance = 53 / 36".into();
     }
 
     fn cost_centers(&mut self) {
@@ -727,6 +759,68 @@ impl Seeder {
             });
         }
         self.je(&date, "Purchase of fixed assets", "FA-OPEN", &[("1500", total, 0.0), ("1000", 0.0, total)]);
+    }
+
+    /// Employment history, company holidays, working time and certificates.
+    fn people_extras(&mut self, emps: &[Id]) {
+        let e = |i: usize| emps.get(i).copied();
+        let year = self.today.get(..4).unwrap_or("2026").to_string();
+        // Half days off on Christmas Eve and New Year's Eve.
+        for (day, name) in [("12-24", "Christmas Eve"), ("12-31", "New Year's Eve")] {
+            self.db.add(Holiday { date: format!("{year}-{day}"), name: name.into(), half_day: true, ..Default::default() });
+        }
+        // A raise and a promotion, with the terms before them.
+        let changes = [
+            (9usize, 72_000.0, "Engineer", year_start(&self.today), "Annual raise and promotion"),
+            (2, 55_000.0, "Sales Representative", month_start(&add_months(&self.today, -6)), "Promotion to Account Executive"),
+        ];
+        for (i, before, title, from, reason) in changes {
+            let Some(emp) = e(i).and_then(|id| self.db.get::<Employee>(id)).cloned() else { continue };
+            if emp.hire_date >= from {
+                continue;
+            }
+            self.db.add(Employment { salary: before, job_title: title.into(), reason: "Hired".into(), ..Employment::of(&emp) });
+            self.db.add(Employment { valid_from: from, reason: reason.into(), ..Employment::of(&emp) });
+        }
+        // A part-time contract of 20 hours; a fixed-term contract on probation.
+        if let Some(lea) = e(7).and_then(|id| self.db.get_mut::<Employee>(id)) {
+            lea.weekly_hours = 20.0;
+        }
+        let (probation, fixed) = (add_months(&self.today, -3), add_months(&self.today, 15));
+        if let Some(amira) = e(11).and_then(|id| self.db.get_mut::<Employee>(id)) {
+            amira.contract_type = ContractTerm::FixedTerm;
+            amira.contract_until = fixed;
+            amira.probation_until = add_months(&amira.hire_date, 6).max(probation);
+        }
+        // Certificates: one runs out soon, one has run out.
+        let trainings = [
+            (7usize, "Forklift licence", TrainingKind::License, add_months(&self.today, -34), add_days(&self.today, 40)),
+            (7, "First aid", TrainingKind::Certificate, add_months(&self.today, -20), add_months(&self.today, 4)),
+            (6, "First aid", TrainingKind::Certificate, add_months(&self.today, -26), add_days(&self.today, -10)),
+            (5, "Fire warden", TrainingKind::Training, add_months(&self.today, -8), String::new()),
+            (9, "Functional safety engineer (IEC 61508)", TrainingKind::Certificate, add_months(&self.today, -14), add_months(&self.today, 22)),
+        ];
+        for (i, title, kind, issued, until) in trainings {
+            let _ = self.db.insert(Training {
+                employee_id: e(i),
+                title: title.into(),
+                kind,
+                provider: "Berlin Safety Academy".into(),
+                issued_on: issued,
+                valid_until: until,
+                ..Default::default()
+            });
+        }
+        // Two weeks of recorded hours, with some overtime.
+        if let Some(paul) = e(9) {
+            for back in 1..=14 {
+                let day = add_days(&self.today, -back);
+                if parse_date(&day).is_some_and(|d| d.weekday().number_from_monday() <= 5) {
+                    let hours = if back % 3 == 0 { 9.5 } else { 8.0 };
+                    let _ = self.db.insert(Attendance { employee_id: Some(paul), date: day, hours, ..Default::default() });
+                }
+            }
+        }
     }
 
     fn hr_requests(&mut self, emps: &[Id]) {
@@ -1805,6 +1899,7 @@ impl Seeder {
             unit_price: 240.0,
             discount_pct: 0.0,
             tax_rate: self.db.settings.default_tax_rate,
+            ..Default::default()
         };
         for (who, lines, vendor, status, reason, back) in [
             (paul, vec![probes], None, ReqStatus::Submitted, "EMC pre-compliance testing for Aurora Pro v2", 2),

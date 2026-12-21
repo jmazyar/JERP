@@ -642,6 +642,9 @@ impl Database {
         if r.status != ReturnStatus::Draft {
             return Err("This return has already been received".into());
         }
+        if r.credit_only {
+            return Err(format!("{} is a credit note only: no goods come back. Issue the credit note instead", r.number));
+        }
         let invoice = self.invoice_of_return(&r)?;
         if r.lines.is_empty() {
             return Err("Add the returned items first".into());
@@ -696,7 +699,7 @@ impl Database {
             .any(|l| l.product_id.and_then(|p| self.get::<Product>(p)).map(|p| p.kind != ProductKind::Service).unwrap_or(false));
         match r.status {
             ReturnStatus::Received => {}
-            ReturnStatus::Draft if !has_goods => {}
+            ReturnStatus::Draft if !has_goods || r.credit_only => {}
             ReturnStatus::Draft => return Err("Receive the goods before issuing the credit".into()),
             _ => return Err("This return has already been credited or cancelled".into()),
         }
@@ -721,8 +724,14 @@ impl Database {
         if kept > 0.0 {
             lines.push((self.standard_acct(crate::seed::CUSTOMER_CREDITS)?, 0.0, kept));
         }
-        let je = self.post_je(&ctx.today, &format!("Credit note {}", r.number), "Sales", &r.number, lines)?;
-        let mut msg = format!("Credit of {total:.2} issued for {}", r.number);
+        // The credit note gets its number now, from the company's sequence.
+        self.check_open(&ctx.today)?;
+        let credit_number = match r.credit_number.trim() {
+            "" => self.next_doc_number(crate::numbering::DocSeq::CreditNote, &ctx.today),
+            n => n.to_string(),
+        };
+        let je = self.post_je(&ctx.today, &format!("Credit note {credit_number} ({})", r.number), "Sales", &credit_number, lines)?;
+        let mut msg = format!("Credit note {credit_number} of {total:.2} issued for {}", r.number);
         if applied > 0.0 {
             if let Some(inv) = r.invoice_id.and_then(|i| self.get_mut::<Invoice>(i)) {
                 inv.paid = round2(inv.paid + applied);
@@ -739,6 +748,7 @@ impl Database {
             x.journal_id = je;
             x.credit_applied = applied;
             x.customer_credit = kept;
+            x.credit_number = credit_number;
         }
         Ok(Outcome::new(msg, Some(EntityKind::ReturnOrder), Some(id)))
     }
@@ -896,8 +906,11 @@ impl Database {
                         unit_price: c.amount,
                         discount_pct: 0.0,
                         tax_rate: c.tax_rate,
+                        ..Default::default()
                     }],
                     notes: format!("Contract {}", c.number),
+                    service_from: start.clone(),
+                    service_to: end.clone(),
                     ..Default::default()
                 };
                 let inv_id = self.insert(inv)?;
@@ -1282,6 +1295,7 @@ impl Database {
                         unit_price: p.map(|p| p.cost_price).unwrap_or(0.0),
                         discount_pct: 0.0,
                         tax_rate: p.map(|p| p.tax_rate).unwrap_or(self.settings.default_tax_rate),
+                        ..Default::default()
                     }
                 })
                 .collect();
@@ -1417,6 +1431,7 @@ impl Database {
                 unit_price: p.hourly_rate,
                 discount_pct: 0.0,
                 tax_rate: tax,
+                ..Default::default()
             })
             .collect();
         let inv = self.insert(Invoice {
@@ -1430,9 +1445,8 @@ impl Database {
         let hours: f64 = entries.iter().map(|t| t.hours).sum_exact();
         let billed: std::collections::BTreeSet<Id> = entries.iter().map(|e| e.id).collect();
         self.time_entries.update_where(|t| billed.contains(&t.id), |t| t.invoice_id = Some(inv));
-        let number = self.get::<Invoice>(inv).map(|i| i.number.clone()).unwrap_or_default();
         Ok(Outcome::new(
-            format!("Draft invoice {number} created for {} hours. Check it and click Post.", round2(hours)),
+            format!("Draft invoice created for {} hours. Check it and click Post: it gets its number then.", round2(hours)),
             Some(EntityKind::Invoice),
             Some(inv),
         ))
@@ -1578,7 +1592,11 @@ impl Database {
         let purchases_net = self
             .bills
             .iter()
-            .map(|b| self.booked_net(b.status, &b.date, b.journal_id, &b.lines, (from, to)))
+            .map(|b| {
+                let net = self.booked_net(b.status, &b.date, b.journal_id, &b.lines, (from, to));
+                // A vendor's credit note takes purchases back.
+                if b.credit_note { -net } else { net }
+            })
             .sum_exact();
         VatReturn {
             from: from.to_string(),

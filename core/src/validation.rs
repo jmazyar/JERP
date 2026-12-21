@@ -338,7 +338,8 @@ impl Database {
 
     /// Returns stay within what their invoice sold.
     fn check_returns(&self, changed: impl Iterator<Item = Id>, out: &mut Vec<String>) {
-        let open = |r: &&ReturnOrder| r.status != ReturnStatus::Cancelled && r.invoice_id.is_some();
+        // A credit note only takes nothing back from the invoice's lines.
+        let open = |r: &&ReturnOrder| r.status != ReturnStatus::Cancelled && r.invoice_id.is_some() && !r.credit_only;
         let mine: Vec<&ReturnOrder> = changed.filter_map(|id| self.get::<ReturnOrder>(id)).filter(open).collect();
         if mine.is_empty() {
             return;
@@ -574,6 +575,9 @@ pub(crate) fn reference(field: &str) -> Option<EntityKind> {
         "journal_id" | "reversed_by" => K::JournalEntry,
         "quote_id" => K::SalesOrder,
         "expense_account_id" => K::Account,
+        "from_warehouse_id" | "to_warehouse_id" => K::Warehouse,
+        "reverses_id" | "reversed_by_id" => K::Transfer,
+        "credits_bill_id" => K::Bill,
         _ => {
             let words = field.strip_suffix("_id")?.split('_');
             let name: String = words
@@ -669,7 +673,7 @@ mod tests {
         let before = serde_json::to_value(&db).unwrap();
         let mut backup = db.clone();
         backup.contracts[0].start_date = "2025-13-01".into();
-        let err = run(&mut db, Command::Import { data: Box::new(backup) }).unwrap_err();
+        let err = run(&mut db, Command::Import { data: Box::new(backup), confirm: String::new() }).unwrap_err();
         assert!(err.contains("not a valid date"), "{err}");
         let mut after = serde_json::to_value(&db).unwrap();
         after["audit_log"] = before["audit_log"].clone();

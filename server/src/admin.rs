@@ -205,6 +205,13 @@ fn settings(app: &App) -> Vec<Value> {
         ("JERP_BACKUP_EXPORT_AT", b.export_at.map(|t| t.format("%H:%M").to_string()).unwrap_or_else(|| "off".into())),
         ("JERP_BACKUP_EXPORT_KEEP", b.keep.to_string()),
         ("TZ", setting("TZ", "UTC")),
+        ("JERP_PUBLIC_URL", crate::reset::public_url().unwrap_or_else(|| "not set".into())),
+        ("JERP_SMTP_HOST", setting("JERP_SMTP_HOST", "not set")),
+        ("JERP_SMTP_PORT", app.mail.as_ref().map(|m| m.port.to_string()).unwrap_or_else(|| "-".into())),
+        ("JERP_SMTP_USER", setting("JERP_SMTP_USER", "not set")),
+        ("JERP_SMTP_PASSWORD", set("JERP_SMTP_PASSWORD")),
+        ("JERP_SMTP_FROM", app.mail.as_ref().map(|m| m.from.clone()).unwrap_or_else(|| "not set".into())),
+        ("JERP_SMTP_TLS", setting("JERP_SMTP_TLS", "starttls")),
     ];
     pairs.into_iter().map(|(name, value)| object!({ "name": name, "value": value })).collect()
 }
@@ -245,12 +252,9 @@ async fn run(app: &App, cmd: &str, args: &Value, token: Option<&str>, touch: boo
         "admin_sessions" => sessions(app, token).await,
         "admin_end_session" => {
             let id = arg(args, "id");
-            let ended = app.sessions.lock().map(|mut s| {
-                let token = s.keys().find(|t| !id.is_empty() && session_id(t) == id).cloned();
-                token.and_then(|t| s.remove(&t)).is_some()
-            });
-            match ended {
-                Ok(true) => {
+            let found = app.sessions.lock().ok().and_then(|s| s.keys().find(|t| !id.is_empty() && session_id(t) == id).cloned());
+            match found.map(|t| app.drop_session(&t)) {
+                Some(true) => {
                     app.events.info("An administrator ended a session");
                     Ok("1".into())
                 }
@@ -304,6 +308,8 @@ async fn run(app: &App, cmd: &str, args: &Value, token: Option<&str>, touch: boo
             return detached(async move { restore(&app, &name, token.as_deref()).await }).await.unwrap_or_else(|e| (Err(e), rev, None));
         }
         "admin_events" => json(&app.events.list()),
+        // E-mail, daily jobs, API tokens, webhooks, two-factor sign-in.
+        c if crate::console::handles(c) => crate::console::run(app, c, args, &user).await,
         "integrity" => match run_integrity(app, true).await {
             Some(r) => json(&r),
             None => Err((StatusCode::SERVICE_UNAVAILABLE, crate::MAINTENANCE.into())),
@@ -330,6 +336,7 @@ async fn status(app: &App) -> Result<String, Failure> {
             object!({ "checked_at": r.checked_at, "critical": critical, "warning": warning, "info": info })
         })
     });
+    let (mail_waiting, mail_failed) = app.side.mail_counts().await.unwrap_or((0, 0));
     let m = &app.metrics;
     let (ok, failed) = m.sign_ins();
     let (write_wait, read_wait) = (m.lock_wait_ms(metrics::Lock::Write), m.lock_wait_ms(metrics::Lock::Read));
@@ -358,6 +365,7 @@ async fn status(app: &App) -> Result<String, Failure> {
         "sign_ins": { "ok": ok, "failed": failed },
         "last_backup": last_backup,
         "integrity": integrity,
+        "mail": { "configured": app.mail_ready(), "waiting": mail_waiting, "failed": mail_failed },
         "settings": settings(app),
     });
     json(&body)
@@ -401,7 +409,7 @@ pub fn safety_note(cmd: &Command) -> Option<&'static str> {
     match cmd {
         Command::Import { .. } => Some(backup::BEFORE_IMPORT),
         Command::ResetDemo => Some(backup::BEFORE_DEMO),
-        Command::ClearAll => Some(backup::BEFORE_START_FRESH),
+        Command::ClearAll { .. } => Some(backup::BEFORE_START_FRESH),
         _ => None,
     }
 }
@@ -517,7 +525,13 @@ async fn restore(app: &App, name: &str, token: Option<&str>) -> (Result<String, 
         Ok(Err(e)) => return fail(StatusCode::NOT_FOUND, e),
         Err(e) => return (Err(blocking_err(e)), 0, None),
     };
-    let cmd = Command::Import { data: Box::new(db) };
+    // The console asked the administrator to confirm this restore already,
+    // and a safety backup is written first: posted books need no name typed.
+    let confirm = match app.data.read().await.db.settings.company_name.trim() {
+        "" => "DELETE".to_string(),
+        name => name.to_string(),
+    };
+    let cmd = Command::Import { data: Box::new(db), confirm };
     let (cmd, hash) = match tokio::task::spawn_blocking(move || {
         let h = idempotency::command_hash(&cmd);
         (cmd, h)

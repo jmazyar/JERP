@@ -353,12 +353,35 @@ pub fn may_remove_attachment(user: &User, a: &Attachment) -> bool {
     attached_it
         || user.role == Role::Admin
         || match a.record_kind {
-            E::Employee | E::LeaveRequest | E::ExpenseClaim => user.role.manages_people(),
+            E::Employee | E::LeaveRequest | E::ExpenseClaim | E::Training | E::Employment | E::Termination => user.role.manages_people(),
             _ => true,
         }
 }
 
 impl Database {
+    /// Why a document stays with the books, if it does: it belongs to a
+    /// posted invoice, bill or journal entry, a payment, or an expense claim
+    /// that was paid. The record says what it is (in the words of the
+    /// refusal).
+    pub fn document_kept_because(&self, a: &Attachment) -> Option<String> {
+        use EntityKind as E;
+        let id = a.record_id;
+        match a.record_kind {
+            E::Invoice => self.get::<Invoice>(id).filter(|i| i.status != InvoiceStatus::Draft).map(|i| format!("posted invoice {}", i.number)),
+            E::Bill => self.get::<Bill>(id).filter(|b| b.status != InvoiceStatus::Draft).map(|b| format!("posted bill {}", b.number)),
+            E::JournalEntry => self.get::<JournalEntry>(id).filter(|j| j.status != DocStatus::Draft).map(|j| format!("posted journal entry {}", j.number)),
+            E::Payment => self.get::<Payment>(id).map(|p| format!("payment {}", p.number)),
+            E::ExpenseClaim => self.get::<ExpenseClaim>(id).filter(|c| !c.paid_on.is_empty()).map(|c| format!("expense claim {}, paid on {}", c.number, c.paid_on)),
+            _ => None,
+        }
+    }
+
+    /// May `user` delete this document (the same rules as the engine)?
+    pub fn may_delete_document(&self, user: &User, a: &Attachment) -> bool {
+        may_remove_attachment(user, a)
+            && (self.document_kept_because(a).is_none() || (user.role == Role::Admin && self.settings.admins_delete_posted_documents))
+    }
+
     /// The documents of a record, newest first.
     pub fn attachments_for(&self, kind: EntityKind, id: Id) -> Vec<&Attachment> {
         let mut v: Vec<&Attachment> = self.attachments.iter().filter(|a| a.record_kind == kind && a.record_id == id).collect();
@@ -388,6 +411,9 @@ impl Database {
             && match kind {
                 E::Employee => people(Some(id)),
                 E::LeaveRequest => self.get::<LeaveRequest>(id).is_some_and(|l| people(l.employee_id)),
+                E::Training => self.get::<Training>(id).is_some_and(|t| people(t.employee_id)),
+                E::Employment => self.get::<Employment>(id).is_some_and(|x| role.manages_people() && sight.private(x.employee_id)),
+                E::Termination => self.get::<Termination>(id).is_some_and(|x| role.manages_people() && sight.private(x.employee_id)),
                 E::ExpenseClaim => self.get::<ExpenseClaim>(id).is_some_and(|c| own(c.employee_id) || (role.manages_people() && sight.expense(c.employee_id))),
                 E::Invoice => role.can(Module::Finance) || role.can(Module::Sales),
                 _ => true,
@@ -443,6 +469,9 @@ impl Database {
             || match a.record_kind {
                 E::Employee => sight.private(Some(a.record_id)),
                 E::LeaveRequest => self.get::<LeaveRequest>(a.record_id).is_none_or(|l| sight.private(l.employee_id)),
+                E::Training => self.get::<Training>(a.record_id).is_none_or(|t| sight.private(t.employee_id)),
+                E::Employment => self.get::<Employment>(a.record_id).is_none_or(|x| sight.private(x.employee_id)),
+                E::Termination => self.get::<Termination>(a.record_id).is_none_or(|x| sight.private(x.employee_id)),
                 E::ExpenseClaim => self.get::<ExpenseClaim>(a.record_id).is_none_or(|c| sight.expense(c.employee_id)),
                 _ => true,
             }

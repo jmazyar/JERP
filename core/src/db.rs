@@ -64,6 +64,7 @@ pub struct Database {
     pub products: Table<Product>,
     pub warehouses: Table<Warehouse>,
     pub stock_moves: Table<StockMove>,
+    pub transfers: Table<Transfer>,
     pub boms: Table<Bom>,
     pub work_orders: Table<WorkOrder>,
     pub inspections: Table<Inspection>,
@@ -78,6 +79,13 @@ pub struct Database {
     pub payroll_rules: Table<PayrollRules>,
     pub pay_items: Table<PayItem>,
     pub reviews: Table<Review>,
+    /// Dated terms of employment (salary, job, hours, contract).
+    pub employments: Table<Employment>,
+    /// The company's own days off (public holidays come from templates).
+    pub holidays: Table<Holiday>,
+    pub attendance: Table<Attendance>,
+    pub trainings: Table<Training>,
+    pub terminations: Table<Termination>,
     pub jobs: Table<Job>,
     pub candidates: Table<Candidate>,
     pub interviews: Table<Interview>,
@@ -173,6 +181,13 @@ pub enum Command {
     // finance
     PostInvoice { id: Id },
     PostBill { id: Id },
+    /// Use what is left of a vendor credit note: against the vendor's open
+    /// bills, or (`refund`) as paid back by the vendor into the bank.
+    SettleVendorCredit {
+        id: Id,
+        #[serde(default)]
+        refund: bool,
+    },
     PostJournal { id: Id },
     RegisterPayment {
         direction: PaymentDirection,
@@ -239,12 +254,30 @@ pub enum Command {
         #[serde(default)]
         score: u32,
     },
+    // inventory
+    /// Send the goods of a transfer on their way (two-step transfers): they
+    /// leave the source warehouse and are in transit.
+    ShipTransfer { id: Id },
+    /// Move the goods of a draft transfer at once (one-step transfers), or
+    /// receive those in transit into the destination warehouse.
+    CompleteTransfer { id: Id },
+    /// Take a transfer back: a done one by a counter-transfer, one in transit
+    /// by returning the goods to the source warehouse.
+    ReverseTransfer { id: Id },
     // manufacturing
     StartWorkOrder { id: Id },
     CompleteWorkOrder { id: Id },
     // people
     DecideLeave { id: Id, approve: bool },
     DecideExpense { id: Id, approve: bool },
+    /// Pay approved expense claims out from the bank (none named: all that
+    /// are waiting), on `date` (empty: today).
+    PayExpenses {
+        #[serde(default)]
+        ids: Vec<Id>,
+        #[serde(default)]
+        date: String,
+    },
     RunPayroll { period: String },
     /// The results of the payroll provider: a table with a header line.
     ImportPayroll {
@@ -287,6 +320,30 @@ pub enum Command {
     },
     /// Attach a document to a record (its contents travel next to the command).
     Attach { kind: EntityKind, id: Id, file: NewFile },
+    /// E-mail a document (a quote, order confirmation, invoice, credit note,
+    /// payment reminder or purchase order) with its printable page attached.
+    /// The record gets a note of it; a company server sends the e-mail.
+    SendDocument {
+        #[serde(default)]
+        doc: crate::automation::DocMail,
+        id: Id,
+        #[serde(default)]
+        to: String,
+        #[serde(default)]
+        cc: String,
+        #[serde(default)]
+        subject: String,
+        #[serde(default)]
+        body: String,
+        /// The printable page of the document (HTML), sent as the attachment.
+        #[serde(default)]
+        attachment: String,
+    },
+    /// The signed-in user's choice of notifications.
+    SetNotifyPrefs {
+        #[serde(default)]
+        prefs: crate::automation::NotifyPrefs,
+    },
     /// Records or opening balances from a previous system: a table read with
     /// [`crate::import::read_csv`]. A dry run checks every row and changes
     /// nothing; otherwise all rows are imported, or none when one is wrong.
@@ -307,11 +364,19 @@ pub enum Command {
     SetPassword { user_id: Id, password: String },
     UpdateSettings { settings: Settings },
     ResetDemo,
-    ClearAll,
-    /// A backup (one from a newer version is refused).
+    /// Start fresh. `confirm`: the company name, typed by the administrator
+    /// when the books hold postings (see [`Database::confirm_replacing`]).
+    ClearAll {
+        #[serde(default)]
+        confirm: String,
+    },
+    /// A backup (one from a newer version is refused). `confirm`: as for
+    /// [`Command::ClearAll`].
     Import {
         #[serde(deserialize_with = "checked_backup")]
         data: Box<Database>,
+        #[serde(default)]
+        confirm: String,
     },
 }
 
@@ -354,7 +419,7 @@ impl Command {
             C::QuoteOpportunity { id } => (K::Opportunity, *id),
             C::OrderPurchase { id } | C::ReceivePurchase { id } | C::BillPurchase { id } => (K::PurchaseOrder, *id),
             C::PostInvoice { id } | C::RemindInvoice { id } => (K::Invoice, *id),
-            C::PostBill { id } => (K::Bill, *id),
+            C::PostBill { id } | C::SettleVendorCredit { id, .. } => (K::Bill, *id),
             C::PostJournal { id } => (K::JournalEntry, *id),
             C::RegisterPayment { direction: PaymentDirection::Incoming, doc_id, .. } => (K::Invoice, *doc_id),
             C::RegisterPayment { direction: PaymentDirection::Outgoing, doc_id, .. } => (K::Bill, *doc_id),
@@ -372,6 +437,7 @@ impl Command {
             C::RecordFeedback { id, .. } => (K::Interview, *id),
             C::SubmitOffer { id } | C::DecideOffer { id, .. } | C::ReviseOffer { id } | C::SendOffer { id } | C::RespondOffer { id, .. } => (K::Offer, *id),
             C::StartWorkOrder { id } | C::CompleteWorkOrder { id } => (K::WorkOrder, *id),
+            C::ShipTransfer { id } | C::CompleteTransfer { id } | C::ReverseTransfer { id } => (K::Transfer, *id),
             C::DecideLeave { id, .. } => (K::LeaveRequest, *id),
             C::DecideExpense { id, .. } => (K::ExpenseClaim, *id),
             C::SetPassword { user_id, .. } => (K::User, *user_id),
@@ -390,10 +456,14 @@ impl Command {
             | C::Apply { .. }
             // A document does not change its record: no conflict with a colleague's edit.
             | C::Attach { .. }
+            // An e-mail and a person's own preferences change no record anyone edits.
+            | C::SendDocument { .. }
+            | C::SetNotifyPrefs { .. }
             | C::ImportRecords { .. }
             | C::UpdateSettings { .. }
             | C::ResetDemo
-            | C::ClearAll
+            | C::PayExpenses { .. }
+            | C::ClearAll { .. }
             | C::Import { .. } => return None,
         };
         Some(t)
@@ -419,6 +489,8 @@ impl Command {
             C::BillPurchase { .. } => "Bill purchase order".into(),
             C::PostInvoice { .. } => "Post invoice".into(),
             C::PostBill { .. } => "Post bill".into(),
+            C::SettleVendorCredit { refund: false, .. } => "Use vendor credit".into(),
+            C::SettleVendorCredit { refund: true, .. } => "Vendor refund received".into(),
             C::PostJournal { .. } => "Post journal entry".into(),
             C::RegisterPayment { .. } => "Register payment".into(),
             C::RunDepreciation { .. } => "Run depreciation".into(),
@@ -453,10 +525,14 @@ impl Command {
             C::AnonymizeCandidate { .. } => "Anonymize candidate".into(),
             C::PurgeCandidates { .. } => "Anonymize old candidates".into(),
             C::RecordFeedback { .. } => "Record interview feedback".into(),
+            C::ShipTransfer { .. } => "Ship transfer".into(),
+            C::CompleteTransfer { .. } => "Complete transfer".into(),
+            C::ReverseTransfer { .. } => "Reverse transfer".into(),
             C::StartWorkOrder { .. } => "Start work order".into(),
             C::CompleteWorkOrder { .. } => "Complete work order".into(),
             C::DecideLeave { approve, .. } => (if *approve { "Approve leave" } else { "Reject leave" }).into(),
             C::DecideExpense { approve, .. } => (if *approve { "Approve expense" } else { "Reject expense" }).into(),
+            C::PayExpenses { .. } => "Pay expense claims".into(),
             C::RunPayroll { .. } => "Run payroll".into(),
             C::ImportPayroll { .. } => "Import payroll".into(),
             C::PayPayroll { .. } => "Pay salaries".into(),
@@ -464,12 +540,14 @@ impl Command {
             C::HireCandidate { .. } => "Hire candidate".into(),
             C::Apply { .. } => "Job application".into(),
             C::Attach { .. } => "Attach document".into(),
+            C::SendDocument { doc, .. } => format!("E-mail {}", doc.label().to_lowercase()),
+            C::SetNotifyPrefs { .. } => "Change notifications".into(),
             C::ImportRecords { kind, dry_run: true, .. } => format!("Check {} to import", kind.label().to_lowercase()),
             C::ImportRecords { kind, .. } => format!("Import {}", kind.label().to_lowercase()),
             C::SetPassword { .. } => "Set password".into(),
             C::UpdateSettings { .. } => "Update settings".into(),
             C::ResetDemo => "Reset demo data".into(),
-            C::ClearAll => "Clear all data".into(),
+            C::ClearAll { .. } => "Clear all data".into(),
             C::Import { .. } => "Import backup".into(),
         }
     }
@@ -499,7 +577,12 @@ impl Command {
             | C::ConvertLead { .. }
             | C::QuoteOpportunity { .. } => Module::Sales,
             C::OrderPurchase { .. } | C::ReceivePurchase { .. } | C::BillPurchase { .. } => Module::Purchasing,
-            C::PostInvoice { .. } | C::PostBill { .. } | C::PostJournal { .. } | C::RegisterPayment { .. } => {
+            C::PostInvoice { .. }
+            | C::PostBill { .. }
+            | C::SettleVendorCredit { .. }
+            | C::PostJournal { .. }
+            | C::RegisterPayment { .. }
+            | C::PayExpenses { .. } => {
                 Module::Finance
             }
             C::RunDepreciation { .. } => Module::Assets,
@@ -518,6 +601,7 @@ impl Command {
             C::RunMrp | C::PlanMaintenance { .. } | C::CompleteMaintenance { .. } => Module::Manufacturing,
             C::InvoiceProject { .. } | C::DecideTime { .. } | C::ApproveProjectTime { .. } => Module::Projects,
             C::StartWorkOrder { .. } | C::CompleteWorkOrder { .. } => Module::Manufacturing,
+            C::ShipTransfer { .. } | C::CompleteTransfer { .. } | C::ReverseTransfer { .. } => Module::Inventory,
             C::DecideLeave { .. } | C::DecideExpense { .. } => Module::Hr,
             C::RunPayroll { .. } | C::ImportPayroll { .. } | C::PayPayroll { .. } | C::UndoPayroll { .. } => Module::Payroll,
             C::HireCandidate { .. }
@@ -530,10 +614,13 @@ impl Command {
             | C::EmailCandidate { .. }
             | C::AnonymizeCandidate { .. }
             | C::PurgeCandidates { .. } => Module::Recruiting,
-            C::UpdateSettings { .. } | C::ResetDemo | C::ClearAll | C::Import { .. } => Module::Admin,
+            C::UpdateSettings { .. } | C::ResetDemo | C::ClearAll { .. } | C::Import { .. } => Module::Admin,
             C::Attach { kind, .. } => kind.module(),
             C::ImportRecords { kind, .. } => kind.module(),
             // Interviewers without access to recruiting too: see authorize_own.
+            C::SendDocument { doc, .. } => doc.module(),
+            // Everybody keeps their own notifications.
+            C::SetNotifyPrefs { .. } => return None,
             C::SetPassword { .. } | C::Apply { .. } | C::RecordFeedback { .. } => return None,
         })
     }
@@ -831,6 +918,12 @@ impl Database {
                 v["date"] = today.into();
                 v["warehouse_id"] = json!(wh);
             }
+            E::Transfer => {
+                v["date"] = today.into();
+                v["from_warehouse_id"] = json!(wh);
+                v["to_warehouse_id"] = json!(self.warehouses.get(1).map(|w| w.id));
+                v["lines"] = json!([{"product_id": null, "quantity": 1.0}]);
+            }
             E::WorkOrder => {
                 v["planned_date"] = today.into();
                 v["quantity"] = 1.0.into();
@@ -915,6 +1008,7 @@ Probation period: 6 months. Vacation: 30 days per year."
             }
             _ => {}
         }
+        self.people_defaults(kind, today, &mut v);
         v
     }
 
@@ -1016,15 +1110,29 @@ Probation period: 6 months. Vacation: 30 days per year."
     /// Like [`execute`](Self::execute), and also return how to take the
     /// command back (when it could not be saved): see [`undo`](Self::undo).
     pub fn execute_undoable(&mut self, env: Envelope) -> Result<(Outcome, Undo), String> {
+        self.run_undoable(env, true)
+    }
+
+    /// Like [`execute_undoable`](Self::execute_undoable), for work a company
+    /// server does by itself (its daily jobs, a password reset by e-mail): no
+    /// user's permissions are checked, and the audit log names `env.user`
+    /// (e.g. `system`). Never for commands that come with a request.
+    pub fn execute_system(&mut self, env: Envelope) -> Result<(Outcome, Undo), String> {
+        self.run_undoable(env, false)
+    }
+
+    fn run_undoable(&mut self, env: Envelope, check: bool) -> Result<(Outcome, Undo), String> {
         let ctx = Ctx::new(&env.user, &env.now);
-        self.authorize(&ctx, &env.cmd)?;
-        let own = self.approves_own(&ctx, &env.cmd);
+        if check {
+            self.authorize(&ctx, &env.cmd)?;
+        }
+        let own = check && self.approves_own(&ctx, &env.cmd);
         let label = env.cmd.label();
         let audit_last = self.audit_log.last().map_or(0, |a| a.id);
         // Replacing the whole data set (an admin action, audited and done after
         // a checkpoint on the server) validates the new data as a whole: posted
         // documents may go, as long as what is left is consistent.
-        if matches!(env.cmd, Command::Import { .. } | Command::ClearAll | Command::ResetDemo) {
+        if matches!(env.cmd, Command::Import { .. } | Command::ClearAll { .. } | Command::ResetDemo) {
             // A backup import replaces the audit log too.
             let replaced_log = matches!(env.cmd, Command::Import { .. }).then(|| self.audit_log.clone());
             // The copy shares the records (see [`Table`]); the audit log is
@@ -1051,6 +1159,15 @@ Probation period: 6 months. Vacation: 30 days per year."
         // journal of what it changed, to validate, store and take back just
         // that.
         let dry_run = matches!(env.cmd, Command::ImportRecords { dry_run: true, .. });
+        // A save notes the fields it changed (old → new) with its audit entry.
+        let saved_before = match &env.cmd {
+            Command::Save { kind, record } => record
+                .get("id")
+                .and_then(Value::as_u64)
+                .filter(|id| *id != 0)
+                .and_then(|id| self.get_value(*kind, id).map(|v| (*kind, id, v))),
+            _ => None,
+        };
         let journal = Journal::begin(self);
         let result = self.apply(&ctx, env.cmd);
         let journal = journal.finish(self);
@@ -1070,6 +1187,12 @@ Probation period: 6 months. Vacation: 30 days per year."
                     out.message += " (own request)";
                 }
                 let audit_dropped = self.audit(&ctx, label, &out);
+                if let Some((kind, id, old)) = saved_before {
+                    let changes = self.get_value(kind, id).map(|new| crate::automation::field_changes(&old, &new)).unwrap_or_default();
+                    if let Some(entry) = self.audit_log.last_mut() {
+                        entry.changes = changes;
+                    }
+                }
                 Ok((out, Undo { before: Before(Was::Changed(Box::new(journal))), audit_last, audit_dropped, replaced_log: None }))
             }
             Err(e) => {
@@ -1107,6 +1230,9 @@ Probation period: 6 months. Vacation: 30 days per year."
             .user_by_name(&ctx.user)
             .filter(|u| u.active)
             .ok_or("Please sign in again")?;
+        if self.access_ended(user, &ctx.today) {
+            return Err("Your access ended with your last working day".into());
+        }
         match cmd {
             Command::SetPassword { user_id, .. } => {
                 if user.role == Role::Admin || user.id == *user_id {
@@ -1182,6 +1308,10 @@ Probation period: 6 months. Vacation: 30 days per year."
             id.and_then(|id| db.get::<T>(id)).cloned().into_iter().chain(sent).collect()
         }
         let me = |employee: Option<Id>| employee.is_some() && employee == user.employee_id;
+        // Employment history, leavers, holidays, working time, certificates.
+        if let Some(rule) = self.authorize_people(user, cmd) {
+            return rule;
+        }
         match cmd {
             Command::Save { kind: E::LeaveRequest, .. } | Command::Delete { kind: E::LeaveRequest, .. }
                 if !user.role.manages_people() && !versions::<LeaveRequest>(self, cmd).iter().all(|l| me(l.employee_id)) =>
@@ -1269,7 +1399,14 @@ Probation period: 6 months. Vacation: 30 days per year."
             }
             Command::Attach { kind, id, .. } => self.check_attach(user, *kind, *id),
             Command::Delete { kind: E::Attachment, id } => match self.get::<Attachment>(*id) {
-                Some(a) if crate::files::may_remove_attachment(user, a) && self.may_see_document(user, a) => Ok(()),
+                Some(a) if crate::files::may_remove_attachment(user, a) && self.may_see_document(user, a) => {
+                    match self.document_kept_because(a) {
+                        Some(why) if !(user.role == Role::Admin && self.settings.admins_delete_posted_documents) => Err(format!(
+                            "This document belongs to {why}, so it is kept with the books. An administrator can allow deleting such documents in Company settings"
+                        )),
+                        _ => Ok(()),
+                    }
+                }
                 Some(_) => Err("You cannot delete this document".into()),
                 None => Err("This document no longer exists".into()),
             },
@@ -1319,6 +1456,7 @@ Probation period: 6 months. Vacation: 30 days per year."
                 }
                 // Business dates are stored as plain YYYY-MM-DD (a time of day is dropped).
                 normalize_dates(&mut record);
+                let before = self.before_save_people(kind, &record);
                 let id = with_type!(kind, T => self.save::<T>(record))?;
                 if is_new && kind == EntityKind::StockMove {
                     self.post_adjustment(id)?;
@@ -1326,6 +1464,7 @@ Probation period: 6 months. Vacation: 30 days per year."
                 self.after_save(ctx, kind, id);
                 self.after_save_ops(ctx, kind, id, is_new);
                 self.after_save_hiring(ctx, kind, id, is_new);
+                self.after_save_people(ctx, kind, id, is_new, before);
                 if is_new && kind == EntityKind::User {
                     return Ok(Outcome::new(
                         "User created. Choose Set password, so that they can sign in",
@@ -1341,7 +1480,9 @@ Probation period: 6 months. Vacation: 30 days per year."
                 ))
             }
             C::Delete { kind, id } => {
+                let employee = self.before_delete_people(kind, id);
                 let title = with_type!(kind, T => self.delete::<T>(id))?;
+                self.after_delete_people(ctx, employee);
                 // The audit log is kept for good, so it never names a candidate
                 // (they can be anonymized) or repeats a comment.
                 let what = match kind {
@@ -1365,6 +1506,7 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::BillPurchase { id } => self.bill_po(ctx, id),
             C::PostInvoice { id } => self.post_invoice(id),
             C::PostBill { id } => self.post_bill(id),
+            C::SettleVendorCredit { id, refund } => self.settle_vendor_credit(ctx, id, refund),
             C::PostJournal { id } => self.post_journal(id),
             C::RegisterPayment { direction, doc_id, amount, method, date, reference } => {
                 self.register_payment(ctx, direction, doc_id, amount, method, date, reference)
@@ -1400,10 +1542,14 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::EmailCandidate { id, subject, body } => self.email_candidate(ctx, id, &subject, &body),
             C::AnonymizeCandidate { id } => self.anonymize_candidate(id),
             C::PurgeCandidates { months } => self.purge_candidates(ctx, months),
+            C::ShipTransfer { id } => self.ship_transfer(ctx, id),
+            C::CompleteTransfer { id } => self.complete_transfer(ctx, id),
+            C::ReverseTransfer { id } => self.reverse_transfer(ctx, id),
             C::StartWorkOrder { id } => self.start_wo(id),
             C::CompleteWorkOrder { id } => self.complete_wo(ctx, id),
-            C::DecideLeave { id, approve } => self.decide_leave(id, approve),
+            C::DecideLeave { id, approve } => self.decide_leave(ctx, id, approve),
             C::DecideExpense { id, approve } => self.decide_expense(ctx, id, approve),
+            C::PayExpenses { ids, date } => self.pay_expenses(ctx, &ids, &date),
             C::RunPayroll { period } => self.run_payroll(ctx, &period),
             C::ImportPayroll { period, csv, partial } => self.import_payroll(ctx, &period, &csv, partial),
             C::PayPayroll { period } => self.pay_payroll(&period),
@@ -1451,6 +1597,16 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::ImportRecords { kind, columns, rows, decimal_comma, date, dry_run } => {
                 self.import_records(ctx, ImportRequest { kind, columns, rows, decimal_comma, date, dry_run })
             }
+            C::SendDocument { doc, id, to, cc, subject, body, attachment } => {
+                self.send_document(ctx, doc, id, &to, &cc, &subject, &body, &attachment)
+            }
+            C::SetNotifyPrefs { prefs } => {
+                let me = self.user_by_name(&ctx.user).map(|u| u.id).ok_or("Please sign in again")?;
+                if let Some(u) = self.get_mut::<User>(me) {
+                    u.notify = prefs;
+                }
+                Ok(Outcome::new("Notifications saved", Some(EntityKind::User), Some(me)))
+            }
             C::Attach { kind, id, file } => {
                 let aid = self.attach(ctx, kind, id, file)?;
                 Ok(Outcome::new(format!("Document #{aid} attached"), Some(EntityKind::Attachment), Some(aid)))
@@ -1460,6 +1616,8 @@ Probation period: 6 months. Vacation: 30 days per year."
                 Ok(Outcome::new("Password updated", Some(EntityKind::User), Some(user_id)))
             }
             C::UpdateSettings { settings } => {
+                crate::automation::check_settings(&settings)?;
+                crate::hr::check_hr_settings(&settings.hr)?;
                 if settings.company_name.trim().is_empty() {
                     return Err("Company name is required".into());
                 }
@@ -1467,6 +1625,14 @@ Probation period: 6 months. Vacation: 30 days per year."
                 // everybody can look up.
                 if self.settings.setup_pending && self.has_published_password(&ctx.user) {
                     return Err("Choose a new password for your account first".into());
+                }
+                for (label, format) in [
+                    ("invoice", &settings.invoice_number_format),
+                    ("credit note", &settings.credit_note_number_format),
+                    ("bill", &settings.bill_number_format),
+                    ("vendor credit note", &settings.vendor_credit_number_format),
+                ] {
+                    crate::numbering::check_number_format(label, format)?;
                 }
                 let mut s = settings;
                 s.currency = s.currency.trim().to_uppercase();
@@ -1482,7 +1648,8 @@ Probation period: 6 months. Vacation: 30 days per year."
                 self.audit_log = log;
                 Ok(Outcome::new("Demo data restored", None, None))
             }
-            C::ClearAll => {
+            C::ClearAll { confirm } => {
+                self.confirm_replacing(&confirm, "start fresh")?;
                 // Only the administrator who starts fresh stays: the other
                 // users (in the demo, with the published password "demo") and
                 // the company's details and rules go with the business data.
@@ -1498,7 +1665,8 @@ Probation period: 6 months. Vacation: 30 days per year."
                 *self = fresh;
                 Ok(Outcome::new("All data cleared. Only your account was kept. Enter your company's details next.", None, None))
             }
-            C::Import { data } => {
+            C::Import { data, confirm } => {
+                self.confirm_replacing(&confirm, "restore this backup")?;
                 let mut data = *data;
                 data.settle_ids()?;
                 if data.users.is_empty() {
@@ -1589,15 +1757,29 @@ Probation period: 6 months. Vacation: 30 days per year."
             E::Invoice => {
                 let inv = self.get::<Invoice>(id).cloned().ok_or("Invoice not found")?;
                 self.check_no_returns(id)?;
+                // A posted invoice is cancelled by a credit note of its own
+                // number, for the whole invoice.
+                let mut credit_note = String::new();
                 match inv.status {
                     InvoiceStatus::Draft => {}
                     InvoiceStatus::Posted => {
-                        self.reverse_je(inv.journal_id, &ctx.today, &format!("Credit note for {}", inv.number))?
+                        self.check_open(&ctx.today)?;
+                        credit_note = self.next_doc_number(crate::numbering::DocSeq::CreditNote, &ctx.today);
+                        self.reverse_je(inv.journal_id, &ctx.today, &format!("Credit note {credit_note} for invoice {}", inv.number))?
                     }
-                    _ => return Err("Invoices with payments cannot be cancelled".into()),
+                    _ => {
+                        return Err(
+                            "Invoices with payments cannot be cancelled. Issue a credit note instead (Credit note on the invoice): what was paid stays with the customer as credit, to refund or keep."
+                                .into(),
+                        )
+                    }
                 }
                 if let Some(i) = self.get_mut::<Invoice>(id) {
                     i.status = InvoiceStatus::Cancelled;
+                    if !credit_note.is_empty() {
+                        i.credit_note = credit_note.clone();
+                        i.credit_note_date = ctx.today.clone();
+                    }
                 }
                 self.release_time(id);
                 // What was billed can be billed again.
@@ -1609,8 +1791,11 @@ Probation period: 6 months. Vacation: 30 days per year."
                         o.invoice_id = None;
                     }
                 }
-                let note = self.release_contract_period(&inv);
-                done(&inv.number).map(|o| Outcome { message: o.message + &note, ..o })
+                let mut note = self.release_contract_period(&inv);
+                if !credit_note.is_empty() {
+                    note = format!(": credit note {credit_note} issued. Print it from the invoice{note}");
+                }
+                done(&inv.title()).map(|o| Outcome { message: o.message + &note, ..o })
             }
             E::Bill => {
                 let bill = self.get::<Bill>(id).cloned().ok_or("Bill not found")?;
@@ -1619,7 +1804,8 @@ Probation period: 6 months. Vacation: 30 days per year."
                     InvoiceStatus::Posted => {
                         self.reverse_je(bill.journal_id, &ctx.today, &format!("Reversal of {}", bill.number))?
                     }
-                    _ => return Err("Bills with payments cannot be cancelled".into()),
+                    _ if bill.credit_note => return Err("A vendor credit note that was used cannot be cancelled".into()),
+                    _ => return Err("Bills with payments or vendor credits cannot be cancelled. Enter the vendor's credit note instead".into()),
                 }
                 if let Some(b) = self.get_mut::<Bill>(id) {
                     b.status = InvoiceStatus::Cancelled;
@@ -1632,7 +1818,7 @@ Probation period: 6 months. Vacation: 30 days per year."
                         o.bill_id = None;
                     }
                 }
-                done(&bill.number)
+                done(&bill.title())
             }
             E::JournalEntry => {
                 let je = self.get::<JournalEntry>(id).cloned().ok_or("Entry not found")?;
@@ -1663,6 +1849,48 @@ Probation period: 6 months. Vacation: 30 days per year."
             }
             _ => self.cancel_ops(kind, id),
         }
+    }
+}
+
+impl Database {
+    /// Is this the demo company as it was made, or reset? Only what the
+    /// demo's users did since the last reset counts: changing passwords or
+    /// settings leaves the books as they were.
+    pub fn is_untouched_demo(&self) -> bool {
+        const HARMLESS: [&str; 3] = ["Reset demo data", "Set password", "Update settings"];
+        if self.settings.company_name != crate::seed::DEMO_COMPANY {
+            return false;
+        }
+        let since_reset = match self.audit_log.iter().rposition(|a| a.action == "Reset demo data") {
+            Some(i) => &self.audit_log[i..],
+            None => &self.audit_log[..],
+        };
+        since_reset.iter().all(|a| HARMLESS.contains(&a.action.as_str()))
+    }
+
+    /// Must an administrator type the company name before Start fresh or a
+    /// backup replaces these books? When they hold posted entries, unless
+    /// they are the untouched demo or the company settings allow it.
+    pub fn replacing_needs_name(&self) -> bool {
+        !self.settings.allow_start_fresh_with_postings
+            && self.journal_entries.iter().any(|j| j.status != DocStatus::Draft)
+            && !self.is_untouched_demo()
+    }
+
+    /// Refuse to replace posted books unless `confirm` is the company name
+    /// ("DELETE" for a company without a name).
+    pub(crate) fn confirm_replacing(&self, confirm: &str, what: &str) -> Result<(), String> {
+        if !self.replacing_needs_name() {
+            return Ok(());
+        }
+        let name = self.settings.company_name.trim();
+        let expected = if name.is_empty() { "DELETE" } else { name };
+        if confirm.trim().to_lowercase() == expected.to_lowercase() {
+            return Ok(());
+        }
+        Err(format!(
+            "These books hold posted entries. To {what} anyway, type \"{expected}\" to confirm. A safety backup of the current data is made first where the edition supports it; an administrator can turn this check off in Company settings."
+        ))
     }
 }
 
@@ -1833,7 +2061,7 @@ mod tests {
 
         let mut other = Database::demo("2026-12-13");
         other.audit_log.clear();
-        let (_, undo) = db.execute_undoable(env(Command::Import { data: Box::new(other) })).unwrap();
+        let (_, undo) = db.execute_undoable(env(Command::Import { data: Box::new(other), confirm: crate::seed::DEMO_COMPANY.into() })).unwrap();
         db.undo(undo);
         assert_eq!(serde_json::to_string(&db).unwrap(), before, "a backup import, which replaces the audit log");
 

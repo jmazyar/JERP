@@ -21,7 +21,7 @@ pub fn ModalHost() -> impl IntoView {
             // Printing a document leaves out the page behind it (see the print styles).
             let class = match &m {
                 Modal::PrintDoc { .. } | Modal::Payslip { .. } => "modal wide print-doc",
-                Modal::Email { .. } | Modal::Import { .. } => "modal wide",
+                Modal::Email { .. } | Modal::Import { .. } | Modal::SendDocument { .. } => "modal wide",
                 _ => "modal",
             };
             let (name, body) = match m {
@@ -37,6 +37,9 @@ pub fn ModalHost() -> impl IntoView {
                     (title.clone(), ask_view(title, message, confirm, danger, run))
                 }
                 Modal::Ask { title, message, confirm, danger, action } => (title.clone(), ask_view(title, message, confirm, danger, action)),
+                Modal::TypeToConfirm { title, message, expected, confirm, cmd, base } => {
+                    (title.clone(), type_to_confirm_view(title, message, expected, confirm, cmd, base))
+                }
                 Modal::Password { user_id, name, base, refresh } => ("Set password".into(), password_view(user_id, name, base, refresh)),
                 Modal::Payment { direction, doc_id, number, open, base, refresh } => {
                     ("Record a payment".into(), payment_view(direction, doc_id, number, open, base, refresh))
@@ -49,6 +52,9 @@ pub fn ModalHost() -> impl IntoView {
                 }
                 Modal::Feedback { interview_id, base, refresh } => ("Interview feedback".into(), feedback_view(interview_id, base, refresh)),
                 Modal::Import { kind } => ("Import data".into(), crate::data_import::import_view(kind)),
+                Modal::SendDocument { doc, id } => (format!("E-mail {}", doc.label().to_lowercase()), send_document_view(doc, id)),
+                Modal::Notifications => ("Notifications".into(), crate::account::notifications_view()),
+                Modal::TwoFactor => ("Two-factor sign-in".into(), crate::account::two_factor_view()),
             };
             let dialog = NodeRef::<leptos::html::Div>::new();
             let trap = crate::focus::trap(dialog);
@@ -79,6 +85,35 @@ fn ask_view(title: String, message: String, confirm: String, danger: bool, actio
         <div class="modal-foot">
             <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Cancel"</button>
             <button class={if danger { "btn danger-solid" } else { "btn primary" }} on:click=go>{confirm}</button>
+        </div>
+    }
+    .into_any()
+}
+
+/// A question whose button works once `expected` is typed (case does not matter).
+fn type_to_confirm_view(title: String, message: String, expected: String, confirm: String, cmd: Arc<dyn Fn(String) -> Command + Send + Sync>, base: u64) -> AnyView {
+    let st = use_app();
+    let typed = RwSignal::new(String::new());
+    let wanted = expected.trim().to_lowercase();
+    let ready = move || typed.with(|t| t.trim().to_lowercase() == wanted);
+    let go = move |_| {
+        let text = typed.get_untracked();
+        st.modal.set(None);
+        st.run_from(Some(base), cmd(text), |_| {});
+    };
+    view! {
+        <div class="modal-body">
+            <div class="modal-icon danger"><Icon name="alert"/></div>
+            <h3>{title}</h3>
+            <p class="muted">{message}</p>
+            <label class="field">
+                <span class="label">{format!("Type {expected} to confirm")}</span>
+                <input type="text" autocomplete="off" prop:value=move || typed.get() on:input=move |ev| typed.set(event_target_value(&ev))/>
+            </label>
+        </div>
+        <div class="modal-foot">
+            <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Cancel"</button>
+            <button class="btn danger-solid" disabled=move || !ready() on:click=go>{confirm}</button>
         </div>
     }
     .into_any()
@@ -249,6 +284,116 @@ fn email_view(candidate_id: u64, base: u64, refresh: Option<RwSignal<Option<Valu
             <a class="btn ghost" href=mailto target="_blank" rel="noopener"><Icon name="send"/><span>"Open in mail app"</span></a>
             <button class="btn primary" on:click=log disabled=move || st.busy.get()><Icon name="check"/><span>"Log as sent"</span></button>
         </div>
+    }
+    .into_any()
+}
+
+/// Styles of a document sent as an e-mail attachment: the page has to look
+/// right on its own, without the app's style sheet.
+const MAIL_DOC_CSS: &str = "body{font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#1f2430;margin:0;background:#fff}\
+.doc{max-width:800px;margin:0 auto;padding:40px 44px 24px;display:flex;flex-direction:column;gap:22px}\
+.doc-head{display:flex;justify-content:space-between;gap:20px;align-items:flex-start}\
+.doc-brand{display:flex;gap:14px}.doc-brand>div,.doc-meta>div{display:flex;flex-direction:column}\
+.doc-brand span{color:#5b6170;font-size:13px}.doc-title{text-align:right}.doc-title h2{font-size:28px;color:#5b4ee0;margin:0}\
+.doc-number{font-weight:650;color:#5b6170}.doc-meta{display:flex;justify-content:space-between;gap:20px;padding:16px;background:#f4f5f8;border-radius:12px}\
+.doc-dates{display:flex;gap:26px}.eyebrow{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#8a90a0}\
+table{width:100%;border-collapse:collapse}th,td{padding:8px 10px;border-bottom:1px solid #e6e8ee;text-align:left;font-size:14px}\
+th{background:#f4f5f8;font-weight:600}.num{text-align:right;font-variant-numeric:tabular-nums}\
+.doc-totals{width:320px;margin-left:auto}.grand td{font-weight:700;font-size:16px}.muted{color:#5b6170}\
+.doc-notes{color:#5b6170}.doc-letter,.doc-letter-plain{white-space:pre-wrap;line-height:1.6}\
+.doc-foot{text-align:center;font-size:12px;color:#8a90a0;border-top:1px solid #e6e8ee;padding-top:14px}\
+svg{max-width:48px;max-height:48px}@media print{.doc{padding:0}}";
+
+/// E-mail a document (company server): the text from the company's
+/// template, the printable page attached. Elsewhere: how to send it by hand.
+fn send_document_view(doc: jerp_core::DocMail, id: u64) -> AnyView {
+    let st = use_app();
+    let kind = doc.kind();
+    let me = st.username();
+    let draft = st.db.with_untracked(|d| d.document_mail(doc, id, &me));
+    let draft = match draft {
+        Ok(d) => d,
+        Err(e) => return view! { <div class="modal-body"><p class="muted">{e}</p></div> }.into_any(),
+    };
+    let to = RwSignal::new(draft.to.clone());
+    let cc = RwSignal::new(String::new());
+    let subject = RwSignal::new(draft.subject.clone());
+    let body = RwSignal::new(draft.body.clone());
+    let file = draft.attachment_name.clone();
+    let mailto = move || {
+        let enc = |x: &str| String::from(js_sys::encode_uri_component(x));
+        format!("mailto:{}?subject={}&body={}", enc(&to.get()).replace("%40", "@"), enc(&subject.get()), enc(&body.get()))
+    };
+    if !api::is_server() {
+        return view! {
+            <div class="modal-body">
+                <div class="modal-icon"><Icon name="mail"/></div>
+                <h3>{format!("E-mail {}", doc.label().to_lowercase())}</h3>
+                <p class="muted">"Sending e-mail from JERP needs the company server. Print the document (or save it as PDF), then open your e-mail program with this message and attach it."</p>
+                <label class="field"><span class="label">"To"</span>
+                    <input type="email" prop:value=move || to.get() on:input=move |ev| to.set(event_target_value(&ev))/></label>
+                <label class="field"><span class="label">"Subject"</span>
+                    <input type="text" prop:value=move || subject.get() on:input=move |ev| subject.set(event_target_value(&ev))/></label>
+                <label class="field"><span class="label">"Message"</span>
+                    <textarea rows="8" prop:value=move || body.get() on:input=move |ev| body.set(event_target_value(&ev))></textarea></label>
+            </div>
+            <div class="modal-foot">
+                <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Close"</button>
+                <button class="btn ghost" on:click=move |_| st.modal.set(Some(Modal::PrintDoc { kind, id }))><Icon name="printer"/><span>"Print / PDF"</span></button>
+                <a class="btn primary" href=mailto target="_blank" rel="noopener"><Icon name="send"/><span>"Open in mail app"</span></a>
+            </div>
+        }
+        .into_any();
+    }
+    // The printable page, drawn out of sight: its HTML is the attachment.
+    let page = NodeRef::<leptos::html::Div>::new();
+    let send = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let html = page
+            .get_untracked()
+            .and_then(|el| el.query_selector(".print-area").ok().flatten())
+            .map(|el| el.outer_html())
+            .unwrap_or_default();
+        let title = subject.get_untracked().replace(['<', '>', '&'], " ");
+        let attachment = if html.is_empty() {
+            String::new()
+        } else {
+            format!("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{MAIL_DOC_CSS}</style></head><body>{html}</body></html>")
+        };
+        let cmd = Command::SendDocument {
+            doc,
+            id,
+            to: to.get_untracked(),
+            cc: cc.get_untracked(),
+            subject: subject.get_untracked(),
+            body: body.get_untracked(),
+            attachment,
+        };
+        st.run(cmd, move |_| st.modal.set(None));
+    };
+    view! {
+        <form on:submit=send>
+            <div class="modal-body">
+                <div class="modal-icon"><Icon name="mail"/></div>
+                <h3>{format!("E-mail {}", doc.label().to_lowercase())}</h3>
+                <div class="form-grid">
+                    <label class="field"><span class="label">"To" <em class="req">" *"</em></span>
+                        <input type="text" required placeholder="name@example.com" prop:value=move || to.get() on:input=move |ev| to.set(event_target_value(&ev))/></label>
+                    <label class="field"><span class="label">"Copy to (Cc)"</span>
+                        <input type="text" placeholder="Separate several with commas" prop:value=move || cc.get() on:input=move |ev| cc.set(event_target_value(&ev))/></label>
+                </div>
+                <label class="field"><span class="label">"Subject"</span>
+                    <input type="text" required prop:value=move || subject.get() on:input=move |ev| subject.set(event_target_value(&ev))/></label>
+                <label class="field"><span class="label">"Message"</span>
+                    <textarea rows="10" prop:value=move || body.get() on:input=move |ev| body.set(event_target_value(&ev))></textarea></label>
+                <p class="muted small"><Icon name="file"/>" Attached: " <strong>{file}</strong>" (the printable page; the recipient opens it in a browser and can print it or save it as PDF). The e-mail is noted on the record."</p>
+                <div class="mail-doc" node_ref=page aria-hidden="true">{print_doc(kind, id)}</div>
+            </div>
+            <div class="modal-foot">
+                <button type="button" class="btn ghost" on:click=move |_| st.modal.set(None)>"Cancel"</button>
+                <button type="submit" class="btn primary" disabled=move || st.busy.get()><Icon name="send"/><span>"Send"</span></button>
+            </div>
+        </form>
     }
     .into_any()
 }
@@ -476,6 +621,9 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
     if kind == EntityKind::Offer {
         return print_offer(id);
     }
+    if kind == EntityKind::Transfer {
+        return print_transfer(id);
+    }
     let Some(v) = st.db.with_untracked(|d| d.get_value(kind, id)) else {
         return view! { <div class="modal-body">"Not found"</div> }.into_any();
     };
@@ -496,13 +644,19 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
             _ => "due_date",
         },
     );
-    let paid = v.get("paid").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    // What a vendor's credit note "paid" is what of it was used: not shown.
+    let paid = if v.get("credit_note").and_then(Value::as_bool).unwrap_or(false) { 0.0 } else { v.get("paid").and_then(|x| x.as_f64()).unwrap_or(0.0) };
     let reminder = if kind == EntityKind::Invoice && matches!(vstr(&v, "status").as_str(), "Posted" | "Partial") {
         v.get("reminder_level").and_then(|x| x.as_u64()).unwrap_or(0)
     } else {
         0
     };
+    // A posted invoice that was cancelled prints as the credit note that cancelled it.
+    let cancelled_by = (kind == EntityKind::Invoice && vstr(&v, "status") == "Cancelled").then(|| vstr(&v, "credit_note")).filter(|n| !n.is_empty());
+    let vendor_credit = kind == EntityKind::Bill && v.get("credit_note").and_then(Value::as_bool).unwrap_or(false);
     let title = match (kind, vstr(&v, "status").as_str()) {
+        (EntityKind::Invoice, _) if cancelled_by.is_some() => "Credit note",
+        (EntityKind::Bill, _) if vendor_credit => "Vendor credit note",
         (EntityKind::Invoice, _) if reminder >= 3 => "Final notice",
         (EntityKind::Invoice, _) if reminder == 2 => "Second reminder",
         (EntityKind::Invoice, _) if reminder == 1 => "Payment reminder",
@@ -548,9 +702,34 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
         })
         .collect_view();
     let notes = vstr(&v, "notes");
+    // The number on the page: a credit note's own, "Draft" before posting.
+    let credit_number = (kind == EntityKind::ReturnOrder).then(|| vstr(&v, "credit_number")).filter(|n| !n.is_empty());
+    let shown_number = match (&cancelled_by, &credit_number, vstr(&v, "number")) {
+        (Some(n), _, _) | (None, Some(n), _) => n.clone(),
+        (None, None, n) if n.is_empty() => "Draft".to_string(),
+        (None, None, n) => n,
+    };
+    // What a credit note refers to.
+    let credits = if cancelled_by.is_some() {
+        Some(format!("Cancels invoice {} of {} in full.", vstr(&v, "number"), fmt::date(&vstr(&v, "date"))))
+    } else if credit_number.is_some() {
+        let invoice = vid(&v, "invoice_id").map(|i| st.db.with_untracked(|d| d.title_of(EntityKind::Invoice, i)));
+        Some(match invoice {
+            Some(i) => format!("Credit for invoice {i} (return {}).", vstr(&v, "number")),
+            None => format!("Credit for return {}.", vstr(&v, "number")),
+        })
+    } else if vendor_credit {
+        vid(&v, "credits_bill_id").map(|b| format!("Credits bill {}.", st.db.with_untracked(|d| d.title_of(EntityKind::Bill, b))))
+    } else {
+        None
+    };
     // What a customer needs to pay: the terms, and where to.
-    let is_invoice = kind == EntityKind::Invoice;
-    let (date, due) = (vstr(&v, "date"), vstr(&v, "due_date"));
+    let is_invoice = kind == EntityKind::Invoice && cancelled_by.is_none();
+    let date = match &cancelled_by {
+        Some(_) => vstr(&v, "credit_note_date"),
+        None => vstr(&v, "date"),
+    };
+    let due = vstr(&v, "due_date");
     let terms = (is_invoice && !due.is_empty()).then(|| match jerp_core::util::days_between(&date, &due) {
         days if days <= 0 => "Payable immediately without deduction.".to_string(),
         days => format!("Payable within {days} days without deduction, by {}.", fmt::date(&due)),
@@ -587,7 +766,7 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
                 </div>
                 <div class="doc-title">
                     <h2>{title}</h2>
-                    <span class="doc-number">{vstr(&v, "number")}</span>
+                    <span class="doc-number">{shown_number}</span>
                 </div>
             </div>
             <div class="doc-meta">
@@ -629,6 +808,7 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
                     <div class="grand"><span>"Amount due"</span><span>{fmt::money(total - paid, &cur)}</span></div>
                 })}
             </div>
+            {credits.map(|c| view! { <p class="doc-notes">{c}</p> })}
             {(!notes.is_empty()).then(|| view! { <p class="doc-notes">{notes}</p> })}
             {terms.map(|t| view! { <p class="doc-notes">{t}</p> })}
             {bank.map(|b| view! { <p class="doc-notes">{b}</p> })}
@@ -719,6 +899,84 @@ fn print_payslip(id: u64) -> AnyView {
             } else {
                 "This payslip was generated by JERP. Please keep it for your records."
             }}</footer>
+        </div>
+        <div class="modal-foot no-print">
+            <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Close"</button>
+            <button class="btn primary" on:click=move |_| api::print()><Icon name="printer"/><span>"Print / PDF"</span></button>
+        </div>
+    }
+    .into_any()
+}
+
+/// A transfer note: what goes from which warehouse to which, to sign on
+/// sending and on arrival.
+fn print_transfer(id: u64) -> AnyView {
+    let st = use_app();
+    let data = st.db.with_untracked(|d| {
+        d.get::<jerp_core::Transfer>(id).cloned().map(|t| {
+            let place = |w: Option<Id>| {
+                w.and_then(|w| d.get::<jerp_core::Warehouse>(w)).map(|w| (w.name.clone(), w.address.clone())).unwrap_or_default()
+            };
+            let lines: Vec<(String, String, f64, String)> = t
+                .lines
+                .iter()
+                .map(|l| {
+                    let p = l.product_id.and_then(|p| d.get::<jerp_core::Product>(p));
+                    (p.map(|p| p.sku.clone()).unwrap_or_default(), p.map(|p| p.name.clone()).unwrap_or_default(), l.quantity, p.map(|p| p.unit.clone()).unwrap_or_default())
+                })
+                .collect();
+            (place(t.from_warehouse_id), place(t.to_warehouse_id), lines, t, d.settings.company_name.clone())
+        })
+    });
+    let Some(((from, from_address), (to, to_address), lines, t, company)) = data else {
+        return view! { <div class="modal-body">"Not found"</div> }.into_any();
+    };
+    let rows = lines
+        .into_iter()
+        .map(|(sku, name, qty, unit)| {
+            view! {
+                <tr>
+                    <td class="mono">{sku}</td>
+                    <td>{name}</td>
+                    <td class="num">{format!("{} {unit}", fmt::num(qty))}</td>
+                </tr>
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="print-area doc">
+            <div class="doc-head">
+                <div class="doc-brand">
+                    <Logo size=40/>
+                    <div><strong>{company}</strong></div>
+                </div>
+                <div class="doc-title"><h2>"Transfer note"</h2><span class="doc-number">{t.number.clone()}</span></div>
+            </div>
+            <div class="doc-meta">
+                <div>
+                    <span class="eyebrow">"From"</span>
+                    <strong>{from}</strong>
+                    <span>{from_address}</span>
+                    <span class="eyebrow">"To"</span>
+                    <strong>{to}</strong>
+                    <span>{to_address}</span>
+                </div>
+                <div class="doc-dates">
+                    <div><span class="eyebrow">"Date"</span><strong>{fmt::date(&t.date)}</strong></div>
+                    <div><span class="eyebrow">"Status"</span><strong>{fmt::humanize(t.status.as_str())}</strong></div>
+                    {(!t.shipped_on.is_empty()).then(|| view! { <div><span class="eyebrow">"Shipped"</span><strong>{fmt::date(&t.shipped_on)}</strong></div> })}
+                    {(!t.received_on.is_empty()).then(|| view! { <div><span class="eyebrow">"Received"</span><strong>{fmt::date(&t.received_on)}</strong></div> })}
+                </div>
+            </div>
+            <table class="table doc-lines">
+                <thead><tr><th>"SKU"</th><th>"Product"</th><th class="num">"Quantity"</th></tr></thead>
+                <tbody>{rows}</tbody>
+            </table>
+            {(!t.notes.is_empty()).then(|| view! { <p class="doc-notes">{t.notes.clone()}</p> })}
+            <div class="signatures">
+                <div><span class="sig-line"></span><span>"Sent by"</span></div>
+                <div><span class="sig-line"></span><span>"Received by"</span></div>
+            </div>
         </div>
         <div class="modal-foot no-print">
             <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Close"</button>

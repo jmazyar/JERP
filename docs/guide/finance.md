@@ -10,7 +10,7 @@
 
 | Page | Purpose |
 |---|---|
-| **Customer invoices** / **Vendor bills** | Create, post, cancel (credit note) and pay documents. The **Open** column shows what is still unpaid. Overdue items are flagged. |
+| **Customer invoices** / **Vendor bills** | Create, post, cancel (credit note) and pay documents. A draft shows *Draft* instead of a number: the number is given when it is posted (see [Document numbers](#document-numbers)). The **Open** column shows what is still unpaid; for a vendor credit note it shows, as a negative amount, what is left of the credit. Overdue items are flagged. |
 | **Payments** | Every incoming and outgoing payment with its reference. Refunds to customers, salary payments and maintenance costs are listed too, so their bank lines can be matched. |
 | **Journal entries** | Manual bookings such as accruals or corrections. Debits must equal credits before you can **Post**. Use **Reverse** to undo a posted manual entry. The control accounts *1100 Accounts receivable*, *1200 Inventory*, *2000 Accounts payable* and *2050 GR/IR clearing* cannot be posted to by hand: only their documents (invoices, credit notes and payments; stock moves; bills and vendor payments; goods receipts and purchase-order bills) post there, so they always agree with the open items. Balances taken over from a previous system are entered as the open invoices and bills, and stock as a stock adjustment. |
 | **Chart of accounts** | Accounts with live balances. Add your own. Accounts that are in use cannot be deleted. The accounts JERP posts to itself keep their code and type; you can rename them. |
@@ -32,6 +32,30 @@
 5. **Undo** on a matched or booked line releases it again (a booked line's journal entry is reversed).
 
 The key figures show the bank balance in the books, open statement lines and payments that no statement has confirmed yet.
+
+## Document numbers
+
+Invoices, bills and credit notes get their number when they are **posted** (a credit note: when it is issued), not when the draft is saved, so the numbers of posted documents run without gaps: a draft that is deleted or cancelled never used one. Each type has its own sequence, by default per year:
+
+| Document | Default format | Example |
+|---|---|---|
+| Customer invoice | `INV-{YYYY}-{seq:5}` | INV-2026-00042 |
+| Customer credit note (a cancelled invoice, or a return or credit note issued) | `CN-{YYYY}-{seq:5}` | CN-2026-00003 |
+| Vendor bill (our own number; the vendor's is in *Vendor invoice #*) | `BILL-{YYYY}-{seq:5}` | BILL-2026-00117 |
+| Vendor credit note | `VC-{YYYY}-{seq:5}` | VC-2026-00001 |
+
+An administrator changes the formats under **Company settings → Document numbers**: `{YYYY}`, `{YY}` and `{MM}` are the year and month of the document's date, `{seq}` the running number and `{seq:5}` the same with zeros up to 5 digits. Every format needs `{seq}`. **Numbers start again every year** (on by default) starts the running number at 1 for the first document of each year; off, it keeps counting. The settings page shows the numbers the next documents will get. Documents that already have a number (from an earlier version of JERP, or open invoices imported from a previous system) keep it; a number that is already in use is passed over.
+
+## Credit notes
+
+**To customers.** Cancelling a posted invoice that has no payments yet (**Cancel** on the invoice) issues a **credit note for the whole invoice**, with its own number from the credit note sequence: the invoice's journal entry is reversed on the credit note's date. **Print credit note** on the cancelled invoice prints it for the customer. For part of an invoice, or once it has payments, use **Credit note** on the invoice: it opens a new credit note (a return marked *Credit note only*, no goods come back) with the invoice's lines, to lower to what you credit: fewer hours, a lower price, one service line. **Issue credit note** books it, sets it against what the invoice still has open and keeps the rest as the customer's credit (account 2150), which a manager can refund. Goods that come back go through a normal return: see [Returns and credit notes](sales-and-crm.md#returns-and-credit-notes). Credit notes reduce the open amount and the aging, show in the VAT return (less output VAT) and in sales by customer.
+
+**From vendors.** When a vendor credits you (a price reduction, goods sent back, a bill charged twice), enter the vendor's credit note as a **new vendor bill** with **Vendor credit note** ticked, the vendor's reference and the credited amounts as positive lines. Choose **Credits bill** to set it against that bill. **Post** gives it its number and books it: the expense (the bill's expense account, or the one you choose) and the input VAT go down. The credit first settles what the chosen bill still has open (its status follows: *Partial* or *Paid*); the rest stays as a credit with the vendor (account 1450 *Vendor credits*). Then:
+
+- **Use against open bills** sets what is left against the vendor's other open bills, the oldest due first, or
+- **Refund received** records that the vendor paid it back into the bank account (an incoming payment, which bank reconciliation can match).
+
+A vendor credit note that has not been used yet can be cancelled. Vendor credit notes do not show as payables; the payables aging counts only what you still owe. The VAT return counts them as negative purchases.
 
 ## Payment reminders (dunning)
 

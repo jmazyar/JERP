@@ -14,9 +14,14 @@
 //! * [`finance`], [`sales`], [`supply`], [`people`], [`hiring`] – the
 //!   workflows of each business area (posting, order to cash, purchasing and
 //!   manufacturing, payroll, recruiting)
+//! * [`hr`] – dated terms of employment, working days and public holidays
+//!   ([`holidays`]), leave balances, overtime, leavers, certificates and
+//!   travel expenses
 //! * [`payroll`] – payroll by the rules of a country, templates and payment
 //!   files; [`payroll_import`] reads the results of a payroll provider
 //! * [`money`]   – exact decimal arithmetic and rounding for amounts
+//! * [`numbering`] – document numbers given when invoices, credit notes and
+//!   bills are posted, from sequences without gaps
 //! * [`store`]   – saving the data as individual records (SQLite on desktop);
 //!   [`sync`] – sending a screen only what changed
 //! * [`util`]    – ISO dates and accounting periods
@@ -31,6 +36,8 @@
 //!   who may see them, and which stored contents a command released
 //! * [`schema`]  – field metadata used to render generic forms and tables
 //! * [`seed`]    – realistic demo data
+//! * [`automation`] – e-mail of documents, notifications, the daily jobs
+//!   of a company server, sign-in security and the history of changes
 //! * [`auth`]    – password hashing, role based access control and the
 //!   data each role may see
 //!
@@ -39,15 +46,19 @@
 //! same rules.
 
 pub mod auth;
+pub mod automation;
 pub mod crm;
 pub mod db;
 pub mod files;
 pub mod finance;
 pub mod hiring;
+pub mod holidays;
+pub mod hr;
 pub mod import;
 pub mod integrity;
 pub mod model;
 pub mod money;
+pub mod numbering;
 pub mod ops;
 pub mod payroll;
 pub mod payroll_import;
@@ -65,12 +76,16 @@ pub mod util;
 pub mod validation;
 
 pub use auth::*;
+pub use automation::*;
 pub use crm::*;
 pub use db::*;
 pub use files::{FileLimits, NewFile};
 pub use hiring::*;
+pub use holidays::{easter, public_holidays, region_name, HOLIDAY_REGIONS};
+pub use hr::{CertificateAlert, HrSettings, LeaveBalance, LeavePolicy, Overtime};
 pub use import::{read_csv, CellType, ColumnMatch, CsvTable, ImportColumn, ImportKind, ImportReport, RowAction, RowResult, MAX_IMPORT_ROWS, OPENING_ACCOUNT};
 pub use model::*;
+pub use numbering::{format_number, DocSeq};
 pub use ops::*;
 pub use payroll::{iban, payroll_templates, PayrollRun, SalaryTransfer};
 pub use payroll_import::{PayrollFile, PayrollInput, PayrollLine};

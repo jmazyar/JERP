@@ -40,11 +40,25 @@ Bills for things that are not stock, such as rent or utilities, can be entered d
 | **Products** | Create items (*Stockable*, *Consumable* or *Service*) with SKU, prices, tax rate, reorder level, **preferred vendor** and **lead time** (used by material planning). |
 | **Stock levels** | See quantity and value per product and warehouse. Tick **Only items to reorder** to see what is low. Click **Adjust** to correct a count. |
 | **Stock moves** | The full stock ledger: receipts, deliveries, transfers, production and adjustments. |
-| **Warehouses** | Add locations. To move stock between them, record a negative quantity in the source warehouse and the same positive quantity in the target. |
+| **Stock transfers** | Move goods from one warehouse to another (see [Stock transfers](#stock-transfers)). |
+| **Warehouses** | Add locations. |
 
 **Stock count:** on **Stock levels**, click **Adjust** next to a product. Choose the warehouse, enter the difference between the counted and the shown quantity (for example `-3` if three are missing), and save. The value of the difference is booked to *Inventory adjustments*. Goods you add at another unit cost change the average cost, as a goods receipt does; goods you take out always leave at the average cost.
 
 **Cost price:** while a product is in stock, its cost price is the average cost of that stock and cannot be edited. To revalue the stock, take it out with an adjustment and book it in again at the new unit cost.
+
+### Stock transfers
+
+To move goods between warehouses, open **Stock transfers → New** (or **Transfers** on **Stock levels**). Choose the date, the warehouse the goods leave (**From**) and the one they go to (**To**), and the products with their quantities. Click **Save**: the transfer is a *Draft* and can still be changed or deleted.
+
+- **One step** (the default): click **Complete transfer**. The goods leave one warehouse and arrive in the other at once.
+- **Ship and receive** (turn on *Transfers are shipped and received* under [Company settings → Inventory](administration.md#inventory)): click **Ship** when the goods leave. Until the other warehouse clicks **Receive**, they show in the column **In transit** on **Stock levels** and on the product. **Take back** returns goods in transit to the source warehouse and cancels the transfer.
+
+A transfer is refused when the source warehouse (or, for **Receive**, the goods in transit) holds less than it moves; nothing is moved then. The goods move at their average cost: the stock moves of type *Transfer* carry the transfer's number, nothing is posted and the inventory account keeps its value, as the goods stay in the company. The average cost does not change.
+
+Once shipped or completed, a transfer can no longer be changed. To undo a completed one, click **Reverse**: a counter-transfer with its own number moves the same goods back at once (refused if they have left the destination since). Both transfers link to each other. **Print transfer note** prints the list of goods with room for the signatures of sender and receiver.
+
+The [data integrity check](administration.md#data-integrity) watches that the stock of every warehouse, and the goods in transit, never go below zero.
 
 ---
 

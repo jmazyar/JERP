@@ -24,6 +24,8 @@ pub enum ActKind {
     Reject { candidate: Id, name: String },
     /// The interviewer's scorecard and recommendation.
     Feedback { interview: Id },
+    /// E-mail a document with its printable page.
+    SendDocument { doc: jerp_core::DocMail, id: Id },
 }
 
 #[derive(Clone)]
@@ -72,6 +74,7 @@ fn allowed(act: &ActKind, user: &User) -> bool {
         ActKind::Email { .. } | ActKind::Reject { .. } => role.can(EntityKind::Candidate.module()),
         // Offered only to who may (see `for_record`).
         ActKind::Feedback { .. } => true,
+        ActKind::SendDocument { doc, .. } => role.can(doc.module()),
     }
 }
 
@@ -148,6 +151,39 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
             }
             _ => {}
         },
+        // A vendor's credit note: posted, then set against bills or paid back.
+        E::Bill if v.get("credit_note").and_then(Value::as_bool).unwrap_or(false) => {
+            let left = d.get::<jerp_core::Bill>(id).map(|b| b.credit_left()).unwrap_or(0.0);
+            match status.as_str() {
+                "Draft" => {
+                    a.push(run("Post", "check", true, Command::PostBill { id }));
+                    a.push(cancel("vendor credit note"));
+                }
+                "Posted" | "Partial" if left > 0.0 => {
+                    let cur = d.settings.currency.clone();
+                    a.push(Act {
+                        primary: true,
+                        ..confirm(
+                            "Use against open bills",
+                            "check",
+                            Command::SettleVendorCredit { id, refund: false },
+                            &format!("Sets the {} left of this credit against the vendor's open bills, the oldest due first.", fmt::money(left, &cur)),
+                        )
+                    });
+                    a.push(confirm(
+                        "Refund received",
+                        "wallet",
+                        Command::SettleVendorCredit { id, refund: true },
+                        &format!("Records that the vendor paid the {} left of this credit back into the bank account today.", fmt::money(left, &cur)),
+                    ));
+                    if status == "Posted" && vnum(v, "paid") == 0.0 {
+                        a.push(cancel("vendor credit note"));
+                    }
+                }
+                _ => {}
+            }
+            a.push(print());
+        }
         E::Invoice | E::Bill => {
             let incoming = kind == E::Invoice;
             let open = if incoming {
@@ -198,7 +234,26 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
                 }
                 _ => {}
             }
-            a.push(print());
+            if incoming && status == "Cancelled" && !vstr(v, "credit_note").is_empty() {
+                a.push(act("Print credit note", "printer", false, ActKind::Print { kind, id }));
+            } else {
+                a.push(print());
+            }
+            // A credit note for amounts (a price reduction, a service not
+            // delivered): the invoice's lines to adjust, no goods come back.
+            if incoming && matches!(status.as_str(), "Posted" | "Partial" | "Paid") {
+                let lines: Vec<jerp_core::DocLine> = serde_json::from_value(v["lines"].clone()).unwrap_or_default();
+                let lines: Vec<jerp_core::DocLine> = lines.into_iter().map(|l| jerp_core::DocLine { source_line: None, ..l }).collect();
+                a.push(act(
+                    "Credit note",
+                    "receipt",
+                    false,
+                    ActKind::New {
+                        kind: E::ReturnOrder,
+                        prefill: json!({"customer_id": vid(v, "customer_id"), "invoice_id": id, "credit_only": true, "restock": false, "reason": "Price reduction", "lines": lines}),
+                    },
+                ));
+            }
             let returnable = if incoming && matches!(status.as_str(), "Posted" | "Partial" | "Paid") { d.returnable_lines(id) } else { Vec::new() };
             if !returnable.is_empty() {
                 a.push(act(
@@ -224,6 +279,33 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
                 prefill: json!({"work_order_id": id, "kind": "Final"}),
             }));
         }
+        E::Transfer => {
+            match status.as_str() {
+                "Draft" if d.settings.transfers_in_transit => a.push(Act {
+                    primary: true,
+                    ..confirm("Ship", "truck", Command::ShipTransfer { id }, "The goods leave the source warehouse and are in transit until they are received. The transfer cannot be changed afterwards.")
+                }),
+                "Draft" => a.push(Act {
+                    primary: true,
+                    ..confirm("Complete transfer", "check", Command::CompleteTransfer { id }, "The goods move to the other warehouse now, at their average cost. The transfer cannot be changed afterwards; to undo it, reverse it.")
+                }),
+                "InTransit" => {
+                    a.push(run("Receive", "box", true, Command::CompleteTransfer { id }));
+                    a.push(confirm("Take back", "undo", Command::ReverseTransfer { id }, "The goods go back into the source warehouse and the transfer is cancelled."));
+                }
+                "Done" if vid(v, "reversed_by_id").is_none() => {
+                    a.push(confirm("Reverse", "undo", Command::ReverseTransfer { id }, "A counter-transfer moves the goods back to the source warehouse now."));
+                }
+                _ => {}
+            }
+            a.push(act("Print transfer note", "printer", false, ActKind::Print { kind, id }));
+            for key in ["reverses_id", "reversed_by_id"] {
+                if let Some(other) = vid(v, key) {
+                    let label = if key == "reverses_id" { "Open reversed transfer" } else { "Open counter-transfer" };
+                    a.push(act(label, "arrow-right", false, ActKind::Open { kind, id: other }));
+                }
+            }
+        }
         E::WorkOrder => match status.as_str() {
             "Planned" => {
                 a.push(run("Start", "play", false, Command::StartWorkOrder { id }));
@@ -236,13 +318,24 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
             }
             _ => {}
         },
-        E::LeaveRequest if status == "Pending" && approver => {
+        // Only to who may decide (a manager: their team, unless the settings say anyone).
+        E::LeaveRequest if status == "Pending" && d.may_reject(user, kind, id) => {
             if d.may_approve(user, kind, id) {
                 a.push(run("Approve", "check", true, Command::DecideLeave { id, approve: true }));
             }
             a.push(run("Reject", "x", false, Command::DecideLeave { id, approve: false }));
         }
-        E::ExpenseClaim if status == "Pending" && approver => {
+        // Approved and booked, not paid yet: finance pays it out.
+        E::ExpenseClaim if status == "Approved" && vstr(v, "paid_on").is_empty() && vid(v, "journal_id").is_some() => {
+            let with_salaries = d.settings.expense_payout == jerp_core::ExpensePayout::WithSalaries;
+            let message = if with_salaries {
+                "The company pays claims with the next salary payment. Pay this one now instead, from the bank account, today?"
+            } else {
+                "Pays the claim to the employee from the bank account today (employee reimbursements against the bank)."
+            };
+            a.push(Act { primary: !with_salaries, ..confirm("Pay out", "wallet", Command::PayExpenses { ids: vec![id], date: String::new() }, message) });
+        }
+        E::ExpenseClaim if status == "Pending" && d.may_reject(user, kind, id) => {
             if d.may_approve(user, kind, id) {
                 a.push(run("Approve", "check", true, Command::DecideExpense { id, approve: true }));
             }
@@ -634,6 +727,21 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
             a.push(act("Set password", "key", false, ActKind::Password { user_id: id, name }));
         }
         _ => {}
+    }
+    // E-mail the document (the dialog explains what to do without a company server).
+    let mail = |doc: jerp_core::DocMail| d.check_mailable(doc, id, &crate::api::today()).is_ok();
+    let mailable: &[(jerp_core::DocMail, &'static str)] = match kind {
+        E::SalesOrder => &[(jerp_core::DocMail::Quote, "E-mail quote"), (jerp_core::DocMail::Order, "E-mail order confirmation")],
+        E::Invoice => &[
+            (jerp_core::DocMail::Invoice, "E-mail invoice"),
+            (jerp_core::DocMail::CreditNote, "E-mail credit note"),
+            (jerp_core::DocMail::Reminder, "E-mail payment reminder"),
+        ],
+        E::PurchaseOrder => &[(jerp_core::DocMail::PurchaseOrder, "E-mail to vendor")],
+        _ => &[],
+    };
+    for (doc, label) in mailable.iter().copied().filter(|(doc, _)| mail(*doc)) {
+        a.push(act(label, "mail", false, ActKind::SendDocument { doc, id }));
     }
     if kind == E::SalesOrder {
         if let Some(o) = vid(v, "opportunity_id") {

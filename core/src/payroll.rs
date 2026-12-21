@@ -218,11 +218,21 @@ impl Database {
         add_line(&mut lines, Earning, "Salary", base);
         if input.unpaid_days > 0.0 {
             let (from, to) = (fmt_iso(month.first_day()), fmt_iso(month.last_day()));
-            let off = dec(money::prorate(e.salary / 12.0, input.unpaid_days, working_days(&from, &to))).min(base);
+            // The employee's working days of the month, without public holidays.
+            let days = match self.employee_days(e, &from, &to) {
+                d if d > 0.0 => d,
+                _ => working_days(&from, &to),
+            };
+            let off = dec(money::prorate(e.salary / 12.0, input.unpaid_days, days)).min(base);
             add_line(&mut lines, Earning, &format!("Unpaid leave ({} days)", input.unpaid_days), -off);
             base -= off;
         }
         let salary = base;
+        // A leaver's vacation left, when the termination pays it out.
+        if let Some((days, amount)) = self.leave_payout(e, month) {
+            add_line(&mut lines, Earning, &format!("Vacation not taken ({days} days)"), dec(amount));
+            base += dec(amount);
+        }
         let (mut tax_free, mut before_tax, mut deducted, mut employer) = (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
         for item in self.pay_items_of(e.id, month) {
             let amount = dec(item.amount_on(num(salary)));
@@ -360,7 +370,24 @@ impl Database {
         let first_open = self.closed_until().map(|d| add_days(&fmt_iso(d), 1)).unwrap_or_default();
         let date = period_end(period).max(first_open);
         self.pay_out(&date, net, self.acct("2300")?, &format!("Salary payment {period}"), "Payroll", &reference)?;
-        Ok(Outcome::new(format!("Net salaries of {net:.2} paid for {period}"), Some(EntityKind::Payslip), None))
+        let mut msg = format!("Net salaries of {net:.2} paid for {period}");
+        // Expense claims go out with the salaries, when the company pays them so.
+        let claims = self.claims_with_salaries(month);
+        if !claims.is_empty() {
+            let total = self.pay_claims(&claims, &date, "Payroll")?;
+            msg.push_str(&format!(", with {} expense claim(s) of {total:.2}", claims.len()));
+        }
+        Ok(Outcome::new(msg, Some(EntityKind::Payslip), None))
+    }
+
+    /// The approved expense claims paid with the salaries of `month`: those
+    /// dated up to its end, when the company settings pay claims so.
+    pub fn claims_with_salaries(&self, month: AccountingPeriod) -> Vec<ExpenseClaim> {
+        if self.settings.expense_payout != ExpensePayout::WithSalaries {
+            return Vec::new();
+        }
+        let end = fmt_iso(month.last_day());
+        self.expense_claims.iter().filter(|c| c.to_pay() && c.date.as_str() <= end.as_str()).cloned().collect()
     }
 
     /// The net salaries of a month as a list of transfers.
@@ -384,6 +411,11 @@ impl Database {
             .collect();
         if list.is_empty() {
             return Err(format!("Run payroll for {month} first"));
+        }
+        // Expense claims paid with the salaries go to the employee's account.
+        for c in self.claims_with_salaries(month) {
+            let e = c.employee_id.and_then(|e| self.get::<Employee>(e)).cloned().unwrap_or_default();
+            list.push(SalaryTransfer { payslip: c.number.clone(), name: e.full_name(), account: e.iban.clone(), bank_code: e.bank_code.clone(), amount: c.amount });
         }
         let missing: Vec<&str> = list.iter().filter(|t| t.account.is_empty()).map(|t| t.name.as_str()).collect();
         if !missing.is_empty() {

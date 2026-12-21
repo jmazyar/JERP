@@ -185,17 +185,22 @@ impl Database {
         let days_in_month = (days_between(&start, &end) + 1) as f64;
         self.employees
             .iter()
-            .filter(|e| (e.salary > 0.0 || self.pay_items_of(e.id, month).next().is_some()) && (e.hire_date.is_empty() || e.hire_date <= end))
+            .filter(|e| e.hire_date.is_empty() || e.hire_date <= end)
             .filter(|e| match e.status {
                 EmployeeStatus::Terminated => !e.exit_date.is_empty() && e.exit_date >= start,
                 _ => e.exit_date.is_empty() || e.exit_date >= start,
             })
-            .map(|e| {
+            .filter_map(|e| {
                 let from = if e.hire_date > start { &e.hire_date } else { &start };
                 let to = if !e.exit_date.is_empty() && e.exit_date < end { &e.exit_date } else { &end };
-                let worked = ((days_between(from, to) + 1).max(0) as f64).min(days_in_month);
-                // Exact decimal arithmetic: salary × worked days / (12 × days in month).
-                (e.clone(), money::prorate(e.salary, worked, 12.0 * days_in_month))
+                // Exact decimal arithmetic: salary × worked days / (12 × days
+                // in month), by the salary valid on each day (see `hr`).
+                let (gross, salary) = self.month_pay(e, from, to, days_in_month);
+                if salary <= 0.0 && gross <= 0.0 && self.pay_items_of(e.id, month).next().is_none() {
+                    return None;
+                }
+                // The month's salary counts for unpaid leave and percentages.
+                Some((Employee { salary, ..e.clone() }, gross))
             })
             .collect()
     }
@@ -224,7 +229,7 @@ impl Database {
                 LeaveKind::Sick => &mut p.sick_days,
                 LeaveKind::Unpaid => &mut p.unpaid_days,
                 // Absent is only what colleagues see, never stored.
-                LeaveKind::Parental | LeaveKind::Other | LeaveKind::Absent => &mut p.other_days,
+                LeaveKind::Parental | LeaveKind::Other | LeaveKind::TimeInLieu | LeaveKind::Absent => &mut p.other_days,
             };
             *sum = money::add(*sum, days);
         }

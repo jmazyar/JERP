@@ -31,6 +31,7 @@ fn posted(kind: EntityKind, v: &Value) -> bool {
         K::JournalEntry => status == "Posted",
         K::Payment | K::Payslip | K::StockMove => true,
         K::ReturnOrder => matches!(status, "Received" | "Credited"),
+        K::Transfer => status != "Draft",
         K::ExpenseClaim => status == "Approved",
         K::BankTransaction => status != "Unmatched",
         _ => false,

@@ -1,5 +1,6 @@
 //! JERP — one Rust codebase for desktop, mobile and web.
 
+mod account;
 mod actions;
 mod admin_api;
 mod api;

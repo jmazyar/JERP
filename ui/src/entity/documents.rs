@@ -62,7 +62,8 @@ pub(super) fn documents_view(d: &Database, panel: Panel) -> AnyView {
             let meta = format!("{} · {} · {} · {by}", fmt::humanize(a.category.as_str()), files::size_text(a.size), fmt::date(&a.uploaded_on));
             let name = a.name.clone();
             let aid = a.id;
-            let removable = files::may_remove_attachment(&user, a);
+            // Documents of posted records stay with the books.
+            let removable = d.may_delete_document(&user, a);
             let doc = a.clone();
             let download = move |_: leptos::ev::MouseEvent| {
                 let doc = doc.clone();

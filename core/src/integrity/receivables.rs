@@ -88,9 +88,11 @@ pub(super) fn payables(db: &Database, ledger: &Ledger) -> AreaReport {
         partner: "vendor",
         direction: PaymentDirection::Outgoing,
     };
+    // Vendor credit notes are checked on their own account (below).
     let docs: Vec<Doc<Bill>> = db
         .bills
         .iter()
+        .filter(|b| !b.credit_note)
         .map(|b| Doc { rec: b, number: &b.number, status: b.status, total: b.total(), paid: b.paid, journal_id: b.journal_id })
         .collect();
     let jes: HashMap<Id, &JournalEntry> = db.journal_entries.iter().map(|j| (j.id, j)).collect();
@@ -101,24 +103,79 @@ pub(super) fn payables(db: &Database, ledger: &Ledger) -> AreaReport {
             *settled.entry(b).or_default() += money::dec(p.amount);
         }
     }
+    // What vendor credit notes settled of each bill.
+    for b in db.bills.iter().filter(|b| !b.credit_note && b.credited != 0.0) {
+        *settled.entry(b.id).or_default() += money::dec(b.credited);
+    }
     let mut r = AreaReport::new(AP);
     shared(ledger, &side, &docs, &payments, &settled, &jes, &mut r);
-    // Refunds, salaries and repairs are paid without a bill.
+    // Refunds, salaries and repairs are paid without a bill; a vendor pays a
+    // credit back without one.
     let bank = db.acct("1000").ok();
     for p in db.payments.iter().filter(|p| p.bill_id.is_none() && p.invoice_id.is_none()) {
         r.checked += 1;
         let je = p.journal_id.and_then(|j| jes.get(&j)).filter(|je| je.counts());
-        let booked = je.map_or(0.0, |je| -je_net_debit(je, bank));
+        let incoming = p.direction == PaymentDirection::Incoming;
+        let booked = je.map_or(0.0, |je| if incoming { je_net_debit(je, bank) } else { -je_net_debit(je, bank) });
         if !money::same(booked, p.amount) {
+            let way = if incoming { "added to" } else { "took off" };
             r.add(
-                Finding::new(Severity::Critical, AP, format!("Payment {} of {} took {} off the bank account in the books.", p.number, amount(p.amount), amount(booked)))
+                Finding::new(Severity::Critical, AP, format!("Payment {} of {} {way} the bank account {} in the books.", p.number, amount(p.amount), amount(booked)))
                     .on(p)
                     .amounts(p.amount, booked)
                     .fix("Post a correcting journal entry for the difference (account 1000 against what was paid)."),
             );
         }
     }
+    vendor_credits(db, ledger, &mut r);
     r
+}
+
+/// Vendor credits (account 1450) must equal what is left of the posted
+/// vendor credit notes, and what the notes say they settled of bills must be
+/// what the bills say was settled by credits.
+fn vendor_credits(db: &Database, ledger: &Ledger, r: &mut AreaReport) {
+    let notes: Vec<&Bill> = db.bills.iter().filter(|b| b.credit_note && !matches!(b.status, InvoiceStatus::Draft | InvoiceStatus::Cancelled)).collect();
+    let code = crate::seed::VENDOR_CREDITS;
+    r.checked += 1;
+    let left = money::num(notes.iter().map(|b| money::dec(b.total()) - money::dec(b.paid)).sum::<Decimal>());
+    let balance = ledger.net_debit(code).unwrap_or(0.0);
+    if !money::same(left, balance) {
+        r.add(
+            Finding::new(
+                Severity::Critical,
+                AP,
+                format!("Unused vendor credits add up to {}, but account {code} shows {}.", amount(left), amount(balance)),
+            )
+            .labelled(format!("Account {code}"))
+            .amounts(left, balance)
+            .fix(format!("Find journal entries posted by hand to account {code} and post a correcting journal entry.")),
+        );
+    }
+    let used = money::num(notes.iter().map(|b| money::dec(b.paid) - money::dec(b.refunded)).sum::<Decimal>());
+    let credited = money::num(db.bills.iter().filter(|b| !b.credit_note).map(|b| money::dec(b.credited)).sum::<Decimal>());
+    if !money::same(used, credited) {
+        r.add(
+            Finding::new(
+                Severity::Critical,
+                AP,
+                format!("Vendor credit notes were set against bills for {}, but the bills show {} settled by credits.", amount(used), amount(credited)),
+            )
+            .labelled("Vendor credits")
+            .amounts(used, credited)
+            .fix("Report it; check the vendor credit notes and the bills they were set against."),
+        );
+    }
+    for b in notes {
+        if b.paid < -0.005 || money::cents(b.paid) > money::cents(b.total()) || b.refunded > b.paid + 0.005 {
+            r.add(
+                Finding::new(Severity::Critical, AP, format!("Vendor credit note {} used {} of {}.", b.number, amount(b.paid), amount(b.total())))
+                    .on(b)
+                    .values(format!("between 0 and {}", amount(b.total())), amount(b.paid))
+                    .fix("Report it; the vendor credit was used more than once."),
+            );
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

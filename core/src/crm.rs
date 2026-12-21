@@ -282,6 +282,7 @@ impl Database {
                 unit_price: o.amount,
                 discount_pct: 0.0,
                 tax_rate: self.settings.default_tax_rate,
+                ..Default::default()
             }]
         } else {
             return Err("Add products or an amount to the opportunity first".into());

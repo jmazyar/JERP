@@ -16,7 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use jerp_core::files::{base64_encode, receive_files, released_files};
-use jerp_core::{Attachment, Command, Database, Delta, Envelope, FileLimits, Id, IntegrityReport, LoginResult, Outcome, SyncResult, User};
+use jerp_core::{Attachment, AuditEntry, Command, Database, Delta, EntityKind, Envelope, FileLimits, Id, IntegrityReport, LoginResult, Outcome, SyncResult, User};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -441,9 +441,16 @@ const SESSION_KEY: &str = "jerp.session";
 
 /// Sign in. Desktop: the backend checks the password and returns only the data
 /// this user may see. Browser: checked against the local data.
-pub async fn login(username: &str, password: &str) -> Result<(User, Database), String> {
+///
+/// `code`: the code of an authenticator app, when the company server asked
+/// for one (two-factor sign-in); ignored elsewhere.
+pub async fn login(username: &str, password: &str, code: &str) -> Result<(User, Database), String> {
     if remote() {
-        let (json, rev) = call_rev("login", &[("username", username.to_string()), ("password", password.to_string())]).await?;
+        let mut args = vec![("username", username.to_string()), ("password", password.to_string())];
+        if is_server() && !code.trim().is_empty() {
+            args.push(("code", code.trim().to_string()));
+        }
+        let (json, rev) = call_rev("login", &args).await?;
         let r: LoginResult = serde_json::from_str(&json).map_err(|e| format!("Bad response: {e}"))?;
         new_session();
         show(rev);
@@ -536,6 +543,10 @@ pub async fn startup_notice() -> Option<String> {
 /// `files`: the contents of the documents the command names (a CV, a
 /// contract), in the same order.
 pub async fn exec(user: String, cmd: Command, base: Option<u64>, audit_after: Id, files: Vec<Vec<u8>>) -> Result<(Outcome, Delta, bool), String> {
+    // E-mail goes out from a company server only.
+    if matches!(cmd, Command::SendDocument { .. }) && !is_server() {
+        return Err("Sending e-mail needs the company server. Print the document (or save it as PDF) and attach it in your e-mail program.".into());
+    }
     let env = Envelope { user, now: now(), cmd };
     let gen = session_gen();
     if remote() {
@@ -681,6 +692,16 @@ pub async fn admin(cmd: &str, args: &[(&str, String)]) -> Result<String, String>
         return Err("Only available on a company server".into());
     }
     call(cmd, args).await
+}
+
+/// The history of one record (newest first). Company server: the complete
+/// history, from the server. Elsewhere: `here` reads the audit log on screen.
+pub async fn history(kind: EntityKind, id: Id, here: impl FnOnce() -> Vec<AuditEntry>) -> Result<Vec<AuditEntry>, String> {
+    if !is_server() {
+        return Ok(here());
+    }
+    let json = call("history", &[("kind", kind.as_str().to_string()), ("id", id.to_string())]).await?;
+    serde_json::from_str(&json).map_err(|e| format!("Bad response: {e}"))
 }
 
 /// Save a text file for the user. Desktop: written to the Downloads folder.

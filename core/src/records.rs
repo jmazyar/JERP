@@ -10,7 +10,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use crate::db::{Database, Table};
 use crate::model::*;
 use crate::seed::ENGINE_ACCOUNTS;
-use crate::util::{AccountingPeriod, add_days, is_email, working_days};
+use crate::util::{AccountingPeriod, add_days, is_email};
 
 pub trait Hooks {
     /// Human readable label (used in dropdowns, search and audit log).
@@ -82,6 +82,7 @@ record!(PurchaseOrder, purchase_orders, PurchaseOrder);
 record!(Product, products, Product);
 record!(Warehouse, warehouses, Warehouse);
 record!(StockMove, stock_moves, StockMove);
+record!(Transfer, transfers, Transfer);
 record!(Bom, boms, Bom);
 record!(WorkOrder, work_orders, WorkOrder);
 record!(Account, accounts, Account);
@@ -119,6 +120,11 @@ record!(MaintenanceOrder, maintenance_orders, MaintenanceOrder);
 record!(BankTransaction, bank_transactions, BankTransaction);
 record!(Budget, budgets, Budget);
 record!(Review, reviews, Review);
+record!(Employment, employments, Employment);
+record!(Holiday, holidays, Holiday);
+record!(Attendance, attendance, Attendance);
+record!(Training, trainings, Training);
+record!(Termination, terminations, Termination);
 record!(Comment, comments, Comment);
 record!(Attachment, attachments, Attachment);
 
@@ -139,6 +145,7 @@ macro_rules! with_type {
             EntityKind::Product => { type $t = Product; $e }
             EntityKind::Warehouse => { type $t = Warehouse; $e }
             EntityKind::StockMove => { type $t = StockMove; $e }
+            EntityKind::Transfer => { type $t = Transfer; $e }
             EntityKind::Bom => { type $t = Bom; $e }
             EntityKind::WorkOrder => { type $t = WorkOrder; $e }
             EntityKind::Account => { type $t = Account; $e }
@@ -176,6 +183,11 @@ macro_rules! with_type {
             EntityKind::BankTransaction => { type $t = BankTransaction; $e }
             EntityKind::Budget => { type $t = Budget; $e }
             EntityKind::Review => { type $t = Review; $e }
+            EntityKind::Employment => { type $t = Employment; $e }
+            EntityKind::Holiday => { type $t = Holiday; $e }
+            EntityKind::Attendance => { type $t = Attendance; $e }
+            EntityKind::Training => { type $t = Training; $e }
+            EntityKind::Termination => { type $t = Termination; $e }
             EntityKind::Comment => { type $t = Comment; $e }
             EntityKind::Attachment => { type $t = Attachment; $e }
         }
@@ -212,6 +224,16 @@ fn need<T>(value: &Option<T>, label: &str) -> Result<(), String> {
 fn number(prefix: &str, id: Id, current: &mut String) {
     if current.trim().is_empty() {
         *current = format!("{prefix}-{id:05}");
+    }
+}
+
+/// What a document is called: its number, or for a draft (numbered when it
+/// is posted) "Draft" and its record number.
+fn draft_or_number(number: &str, id: Id) -> String {
+    if number.trim().is_empty() {
+        format!("Draft #{id}")
+    } else {
+        number.to_string()
     }
 }
 
@@ -798,7 +820,7 @@ impl Hooks for JournalEntry {
 
 impl Hooks for Invoice {
     fn title(&self) -> String {
-        self.number.clone()
+        draft_or_number(&self.number, self.id)
     }
     fn check(&mut self, db: &Database) -> Result<(), String> {
         need(&self.customer_id, "Customer")?;
@@ -817,9 +839,6 @@ impl Hooks for Invoice {
         }
         Ok(())
     }
-    fn assign_number(&mut self, id: Id) {
-        number("INV", id, &mut self.number)
-    }
     fn locked(&self) -> bool {
         self.status != InvoiceStatus::Draft
     }
@@ -834,6 +853,8 @@ impl Hooks for Invoice {
                 self.last_reminder = o.last_reminder.clone();
                 self.contract_id = o.contract_id;
                 self.project_id = o.project_id;
+                self.credit_note = o.credit_note.clone();
+                self.credit_note_date = o.credit_note_date.clone();
             }
             None => {
                 self.status = InvoiceStatus::Draft;
@@ -841,6 +862,10 @@ impl Hooks for Invoice {
                 self.journal_id = None;
                 self.reminder_level = 0;
                 self.last_reminder.clear();
+                // Numbers are given when posting.
+                self.number.clear();
+                self.credit_note.clear();
+                self.credit_note_date.clear();
             }
         }
     }
@@ -848,23 +873,40 @@ impl Hooks for Invoice {
 
 impl Hooks for Bill {
     fn title(&self) -> String {
-        self.number.clone()
+        draft_or_number(&self.number, self.id)
     }
     fn check(&mut self, db: &Database) -> Result<(), String> {
         need(&self.vendor_id, "Vendor")?;
         required(&self.date, "Date")?;
         check_lines(&mut self.lines, db)?;
         if self.total() < 0.0 {
-            return Err("A bill cannot total below zero: record what the vendor gives back as a refund".into());
+            return Err(if self.credit_note {
+                "A vendor credit note cannot total below zero: enter what the vendor credits as positive amounts".into()
+            } else {
+                "A bill cannot total below zero: enter what the vendor gives back as a vendor credit note (tick Vendor credit note)".into()
+            });
+        }
+        if self.credit_note {
+            if self.purchase_order_id.is_some() {
+                return Err("A vendor credit note is entered on its own, not from a purchase order".into());
+            }
+            if let Some(b) = self.credits_bill_id {
+                let bill = db.get::<Bill>(b).ok_or("The bill this credit note is for no longer exists")?;
+                if bill.credit_note {
+                    return Err(format!("{} is a credit note itself: choose the vendor's bill", bill.title()));
+                }
+                if bill.vendor_id != self.vendor_id {
+                    return Err(format!("Bill {} is from another vendor", bill.title()));
+                }
+            }
+        } else {
+            self.credits_bill_id = None;
         }
         if self.due_date.is_empty() {
             let terms = self.vendor_id.and_then(|id| db.get::<Vendor>(id)).map(|v| v.payment_terms_days);
             self.due_date = due_after_terms(&self.date, terms, db);
         }
         Ok(())
-    }
-    fn assign_number(&mut self, id: Id) {
-        number("BILL", id, &mut self.number)
     }
     fn locked(&self) -> bool {
         self.status != InvoiceStatus::Draft
@@ -876,11 +918,14 @@ impl Hooks for Bill {
                 self.paid = o.paid;
                 self.journal_id = o.journal_id;
                 self.number = o.number.clone();
+                (self.credited, self.refunded) = (o.credited, o.refunded);
             }
             None => {
                 self.status = InvoiceStatus::Draft;
                 self.paid = 0.0;
                 self.journal_id = None;
+                self.number.clear();
+                (self.credited, self.refunded) = (0.0, 0.0);
             }
         }
     }
@@ -980,6 +1025,11 @@ impl Hooks for Employee {
         if self.annual_leave_days == 0.0 {
             self.annual_leave_days = 25.0;
         }
+        check_terms(self.weekly_hours, &self.work_days, self.annual_leave_days)?;
+        self.region = self.region.trim().to_string();
+        if !crate::holidays::HOLIDAY_REGIONS.contains(&self.region.as_str()) {
+            return Err(format!("Unknown holiday region '{}'", self.region));
+        }
         if !self.employee_no.is_empty()
             && db.employees.iter().any(|e| e.id != self.id && e.employee_no == self.employee_no)
         {
@@ -998,11 +1048,11 @@ impl Hooks for LeaveRequest {
     fn title(&self) -> String {
         format!("{} {} → {}", self.kind, self.start_date, self.end_date)
     }
-    fn check(&mut self, _db: &Database) -> Result<(), String> {
+    fn check(&mut self, db: &Database) -> Result<(), String> {
         need(&self.employee_id, "Employee")?;
         required(&self.start_date, "Start date")?;
         if self.kind == LeaveKind::Absent {
-            return Err("Choose the type of time off: vacation, sick, unpaid, parental or other".into());
+            return Err("Choose the type of time off: vacation, sick, unpaid, parental, time in lieu or other".into());
         }
         if self.end_date.is_empty() {
             self.end_date = self.start_date.clone();
@@ -1010,8 +1060,17 @@ impl Hooks for LeaveRequest {
         if self.end_date < self.start_date {
             return Err("End date must be on or after the start date".into());
         }
-        if self.days <= 0.0 {
-            self.days = working_days(&self.start_date, &self.end_date);
+        if crate::util::days_between(&self.start_date, &self.end_date) > 3660 {
+            return Err("Time off can last at most ten years; enter longer absences in parts".into());
+        }
+        // Counted from the dates (working days of the employee, without
+        // public holidays), unless HR entered them by hand.
+        if !self.manual_days || self.days <= 0.0 {
+            self.manual_days = false;
+            self.days = db.leave_days_for(self);
+            if self.days <= 0.0 {
+                return Err("These days are all days off (weekends, public holidays or days the employee does not work)".into());
+            }
         }
         Ok(())
     }
@@ -1027,14 +1086,57 @@ impl Hooks for ExpenseClaim {
     fn title(&self) -> String {
         format!("{} {}", self.number, self.category)
     }
-    fn check(&mut self, _db: &Database) -> Result<(), String> {
+    fn check(&mut self, db: &Database) -> Result<(), String> {
         need(&self.employee_id, "Employee")?;
         required(&self.date, "Date")?;
+        let s = &db.settings.hr;
+        match self.kind {
+            ExpenseKind::Receipt => {}
+            ExpenseKind::Mileage => {
+                let distance_ok = self.distance_km > 0.0 && self.distance_km <= 100_000.0;
+                if !distance_ok {
+                    return Err("Enter the kilometres driven".into());
+                }
+                if self.km_rate <= 0.0 {
+                    self.km_rate = s.mileage_rate;
+                }
+                let rate_ok = self.km_rate > 0.0 && self.km_rate <= 100.0;
+                if !rate_ok {
+                    return Err("Enter the rate per kilometre (Company settings → People)".into());
+                }
+                self.amount = crate::money::round2(self.distance_km * self.km_rate);
+                self.vat_amount = 0.0;
+            }
+            ExpenseKind::PerDiem => {
+                let Some((full, partial)) = s.per_diem(&self.per_diem_country) else {
+                    let known: Vec<String> = s.per_diem_table().into_iter().map(|(c, ..)| c).collect();
+                    return Err(if known.is_empty() {
+                        "Enter the per diem rates under Company settings → People first".to_string()
+                    } else {
+                        format!("Choose a country of the per diem rates: {}", known.join(", "))
+                    });
+                };
+                if self.full_days == 0 && self.partial_days == 0 {
+                    return Err("Enter the full days and the days of arrival or departure".into());
+                }
+                if self.full_days > 366 || self.partial_days > 366 {
+                    return Err("A trip can last at most a year".into());
+                }
+                if self.per_diem_country.trim().is_empty() {
+                    self.per_diem_country = s.per_diem_table().first().map(|(c, ..)| c.clone()).unwrap_or_default();
+                }
+                self.amount = crate::money::round2(f64::from(self.full_days) * full + f64::from(self.partial_days) * partial);
+                self.vat_amount = 0.0;
+            }
+        }
         if self.amount <= 0.0 {
             return Err("Amount must be greater than zero".into());
         }
-        if self.category.trim().is_empty() {
-            self.category = "General".into();
+        if self.vat_amount < 0.0 || self.vat_amount > self.amount {
+            return Err("The VAT must be between 0 and the amount".into());
+        }
+        if self.category.trim().is_empty() || (self.kind != ExpenseKind::Receipt && self.category == "General") {
+            self.category = if self.kind == ExpenseKind::Receipt { "General".into() } else { "Travel".into() };
         }
         Ok(())
     }
@@ -1050,10 +1152,14 @@ impl Hooks for ExpenseClaim {
                 self.status = o.status;
                 self.journal_id = o.journal_id;
                 self.number = o.number.clone();
+                self.paid_on = o.paid_on.clone();
+                self.vat_reclaimed = o.vat_reclaimed;
             }
             None => {
                 self.status = Approval::Pending;
                 self.journal_id = None;
+                self.paid_on.clear();
+                self.vat_reclaimed = 0.0;
             }
         }
         // A first approval was for the claim as it was.
@@ -1516,8 +1622,17 @@ impl Hooks for ReturnOrder {
                 return Err(format!("Invoice {} belongs to another customer", inv.number));
             }
             if matches!(inv.status, InvoiceStatus::Draft | InvoiceStatus::Cancelled) {
-                return Err(format!("Invoice {} is not posted: nothing was sold yet", inv.number));
+                return Err(format!("Invoice {} is not posted: nothing was sold yet", inv.title()));
             }
+        }
+        if self.credit_only {
+            // Amounts to credit, at the prices entered: nothing is taken
+            // back from the invoice's lines, and no goods come back.
+            for l in &mut self.lines {
+                l.source_line = None;
+            }
+            self.restock = false;
+        } else if let Some(inv) = self.invoice_id.and_then(|i| db.get::<Invoice>(i)) {
             // Each line takes back a line of the invoice (split over several
             // when the product is on the invoice more than once), and is
             // credited at that line's price, discount and tax. Quantities are
@@ -1566,11 +1681,13 @@ impl Hooks for ReturnOrder {
                 self.journal_id = o.journal_id;
                 self.credited_by = o.credited_by.clone();
                 (self.credit_applied, self.customer_credit, self.refunded) = (o.credit_applied, o.customer_credit, o.refunded);
+                self.credit_number = o.credit_number.clone();
             }
             None => {
                 self.status = ReturnStatus::Draft;
                 self.journal_id = None;
                 self.credited_by.clear();
+                self.credit_number.clear();
                 (self.credit_applied, self.customer_credit, self.refunded) = (0.0, 0.0, 0.0);
             }
         }
@@ -1826,6 +1943,167 @@ impl Hooks for Review {
             return Err("Give a rating (1–5) before completing the review".into());
         }
         Ok(())
+    }
+}
+
+/// Hours, working days and leave of a contract.
+fn check_terms(weekly_hours: f64, work_days: &str, leave_days: f64) -> Result<(), String> {
+    if !(0.0..=168.0).contains(&weekly_hours) {
+        return Err("Hours per week must be between 0 and 168".into());
+    }
+    if !work_days.chars().all(|c| c.is_whitespace() || matches!(c, '1'..='7' | ',' | '-')) {
+        return Err("Working days are weekday numbers, 1 = Monday … 7 = Sunday, such as 12345".into());
+    }
+    if !(0.0..=366.0).contains(&leave_days) {
+        return Err("Leave days per year must be between 0 and 366".into());
+    }
+    Ok(())
+}
+
+impl Hooks for Employment {
+    fn title(&self) -> String {
+        let what = if self.job_title.is_empty() { "Terms".to_string() } else { self.job_title.clone() };
+        format!("{what} from {}", self.valid_from)
+    }
+    fn check(&mut self, db: &Database) -> Result<(), String> {
+        need(&self.employee_id, "Employee")?;
+        required(&self.valid_from, "Valid from")?;
+        let e = self.employee_id.and_then(|id| db.get::<Employee>(id)).ok_or("Employee not found")?;
+        if self.manager_id.is_some() && self.manager_id == self.employee_id {
+            return Err("An employee cannot be their own manager".into());
+        }
+        if db.employments.iter().any(|x| x.id != self.id && x.employee_id == self.employee_id && x.valid_from == self.valid_from) {
+            return Err(format!("{} already has terms from {}; change those instead", e.full_name(), self.valid_from));
+        }
+        // A new entry changes what it names; the rest stays as it was.
+        if self.id == 0 {
+            let was = db.terms_at(e, &self.valid_from);
+            if self.job_title.trim().is_empty() {
+                self.job_title = was.job_title.clone();
+            }
+            if self.department_id.is_none() {
+                self.department_id = was.department_id;
+            }
+            if self.manager_id.is_none() && was.manager_id != self.employee_id {
+                self.manager_id = was.manager_id;
+            }
+            if self.salary == 0.0 {
+                self.salary = was.salary;
+            }
+            if self.weekly_hours == 0.0 {
+                self.weekly_hours = was.weekly_hours;
+            }
+            if self.work_days.trim().is_empty() {
+                self.work_days = was.work_days.clone();
+            }
+            if self.contract_until.is_empty() && self.contract_type == was.contract_type {
+                self.contract_until = was.contract_until.clone();
+            }
+            if self.probation_until.is_empty() {
+                self.probation_until = was.probation_until.clone();
+            }
+        }
+        if self.annual_leave_days == 0.0 {
+            self.annual_leave_days = if e.annual_leave_days > 0.0 { e.annual_leave_days } else { 25.0 };
+        }
+        if self.salary < 0.0 {
+            return Err("Salary cannot be negative".into());
+        }
+        check_terms(self.weekly_hours, &self.work_days, self.annual_leave_days)
+    }
+}
+
+impl Hooks for Holiday {
+    fn title(&self) -> String {
+        format!("{} {}", self.date, self.name)
+    }
+    fn check(&mut self, _db: &Database) -> Result<(), String> {
+        required(&self.date, "Date")?;
+        self.name = self.name.trim().to_string();
+        if self.name.is_empty() {
+            self.name = if self.working_day { "Working day".into() } else { "Holiday".into() };
+        }
+        self.region = self.region.trim().to_string();
+        if !crate::holidays::HOLIDAY_REGIONS.contains(&self.region.as_str()) {
+            return Err(format!("Unknown holiday region '{}'", self.region));
+        }
+        if self.working_day && self.half_day {
+            return Err("A working day is not half a holiday: choose one".into());
+        }
+        Ok(())
+    }
+}
+
+impl Hooks for Attendance {
+    fn title(&self) -> String {
+        format!("{} · {} h", self.date, self.hours)
+    }
+    fn check(&mut self, _db: &Database) -> Result<(), String> {
+        need(&self.employee_id, "Employee")?;
+        required(&self.date, "Date")?;
+        if !self.clock_in.trim().is_empty() || !self.clock_out.trim().is_empty() {
+            let (Some(a), Some(b)) = (crate::hr::clock_minutes(&self.clock_in), crate::hr::clock_minutes(&self.clock_out)) else {
+                return Err("Clock times look like 08:30; enter both or none".into());
+            };
+            // Past midnight: a night shift.
+            let mut minutes = b - a;
+            if minutes <= 0 {
+                minutes += 24 * 60;
+            }
+            minutes -= i64::from(self.break_minutes.min(24 * 60));
+            if minutes <= 0 {
+                return Err("The break is longer than the time between the clock times".into());
+            }
+            self.hours = crate::money::round2(minutes as f64 / 60.0);
+        }
+        let hours_ok = self.hours > 0.0 && self.hours <= 24.0;
+        if !hours_ok {
+            return Err("Enter the hours worked (up to 24), or the clock times".into());
+        }
+        Ok(())
+    }
+}
+
+impl Hooks for Training {
+    fn title(&self) -> String {
+        self.title.clone()
+    }
+    fn check(&mut self, _db: &Database) -> Result<(), String> {
+        need(&self.employee_id, "Employee")?;
+        self.title = self.title.trim().to_string();
+        required(&self.title, "Title")?;
+        if !self.valid_until.is_empty() && !self.issued_on.is_empty() && self.valid_until < self.issued_on {
+            return Err("Valid until is before the date it was issued".into());
+        }
+        if self.cost < 0.0 {
+            return Err("The cost cannot be negative".into());
+        }
+        Ok(())
+    }
+}
+
+impl Hooks for Termination {
+    fn title(&self) -> String {
+        format!("Leaving on {}", self.exit_date)
+    }
+    fn check(&mut self, db: &Database) -> Result<(), String> {
+        need(&self.employee_id, "Employee")?;
+        required(&self.exit_date, "Last working day")?;
+        let e = self.employee_id.and_then(|id| db.get::<Employee>(id)).ok_or("Employee not found")?;
+        if !e.hire_date.is_empty() && self.exit_date < e.hire_date {
+            return Err("The last working day cannot be before the hire date".into());
+        }
+        if !self.notice_date.is_empty() && self.notice_date > self.exit_date {
+            return Err("Notice is given on or before the last working day".into());
+        }
+        if db.terminations.iter().any(|t| t.id != self.id && t.employee_id == self.employee_id) {
+            return Err(format!("{} already has a termination; change that one", e.full_name()));
+        }
+        Ok(())
+    }
+    fn guard(&mut self, old: Option<&Self>) {
+        self.checklist_on = old.map(|o| o.checklist_on.clone()).unwrap_or_default();
+        self.leave_days_left = old.map_or(0.0, |o| o.leave_days_left);
     }
 }
 

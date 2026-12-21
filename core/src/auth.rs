@@ -166,8 +166,23 @@ impl Database {
             EntityKind::TimeEntry => self.get::<TimeEntry>(id).and_then(|t| t.project_id).is_some_and(|p| self.leads_project(user, p)),
             // Only the expenses they may see: a manager those of their team.
             EntityKind::ExpenseClaim => user.role.can_approve(kind) && self.get::<ExpenseClaim>(id).is_some_and(|c| self.may_see_expense(user, c)),
+            // A manager the time off of their team, unless the company settings
+            // let managers decide anyone's.
+            EntityKind::LeaveRequest => {
+                user.role.can_approve(kind)
+                    && (user.role != Role::Manager
+                        || self.settings.managers_approve_any_leave
+                        || self.get::<LeaveRequest>(id).is_some_and(|l| self.leads_employee(user, l.employee_id)))
+            }
             _ => user.role.can_approve(kind),
         }
+    }
+
+    /// Is `employee` the user themselves, or someone who reports to them
+    /// (directly or through others)?
+    fn leads_employee(&self, user: &User, employee: Option<Id>) -> bool {
+        let Some(e) = employee else { return false };
+        user.employee_id == Some(e) || self.team_of(user.employee_id).contains(&e)
     }
 
     /// May `user` approve this request? Not their own, unless the company
@@ -271,6 +286,9 @@ impl Database {
                 EntityKind::Offer => "Only managers and HR can approve offers",
                 EntityKind::Requisition => "Only managers, purchasing and accounting can approve purchase requests",
                 EntityKind::ExpenseClaim if user.role == Role::Manager => "Managers approve the expenses of their team only",
+                EntityKind::LeaveRequest if user.role == Role::Manager => {
+                    "Managers approve the time off of their team only. An administrator can change this in Company settings"
+                }
                 _ => "Only managers and HR can approve requests",
             }
             .into());
@@ -350,7 +368,7 @@ impl EntityKind {
             // `files::may_see_attachment`).
             E::Activity | E::Requisition | E::Comment | E::Attachment => Module::Dashboard,
             E::Vendor | E::PurchaseOrder => Module::Purchasing,
-            E::Product | E::Warehouse | E::StockMove => Module::Inventory,
+            E::Product | E::Warehouse | E::StockMove | E::Transfer => Module::Inventory,
             E::Bom | E::WorkOrder | E::Inspection | E::Equipment | E::MaintenanceOrder => Module::Manufacturing,
             E::Account
             | E::CostCenter
@@ -361,7 +379,16 @@ impl EntityKind {
             | E::BankTransaction
             | E::Budget => Module::Finance,
             E::Asset => Module::Assets,
-            E::Department | E::Employee | E::LeaveRequest | E::ExpenseClaim | E::Review => Module::Hr,
+            E::Department
+            | E::Employee
+            | E::LeaveRequest
+            | E::ExpenseClaim
+            | E::Review
+            | E::Employment
+            | E::Holiday
+            | E::Attendance
+            | E::Training
+            | E::Termination => Module::Hr,
             E::Payslip | E::PayrollRules | E::PayItem => Module::Payroll,
             E::Job | E::Candidate | E::Interview | E::Offer | E::EmailTemplate => Module::Recruiting,
             E::Project | E::Task | E::TimeEntry => Module::Projects,
@@ -379,6 +406,8 @@ impl Database {
         if password.chars().count() < PASSWORD_MIN {
             return Err(format!("Passwords need at least {PASSWORD_MIN} characters"));
         }
+        // The company's rules (Company settings → Security).
+        self.settings.security.check_password(password)?;
         self.store_password(ctx, user_id, password, WORK)
     }
 
@@ -400,6 +429,7 @@ impl Database {
         let u = self.get_mut::<User>(user_id).ok_or("User not found")?;
         u.salt = format!("{}:{}:{}", u.username, user_id, ctx.now);
         u.password_hash = hash_password(password, &u.salt, work)?;
+        u.password_set_on = ctx.today.clone();
         Ok(())
     }
 
@@ -488,6 +518,8 @@ impl Database {
         if !sight.all_expenses {
             keep_only(&mut d.expense_claims, |c| sight.expense(c.employee_id));
         }
+        // Employment history, leavers, working time and certificates.
+        self.people_view(&mut d, &sight);
         keep_only(&mut d.comments, |c| role.sees(c.record_kind));
         keep_only(&mut d.attachments, |a| self.sees_document(u, &sight, a));
         d
@@ -594,6 +626,7 @@ impl Database {
             }
             _ => {}
         }
+        hidden.extend(self.hidden_people_fields(&sight, kind));
         hidden
     }
 
@@ -707,6 +740,16 @@ pub(crate) struct Sight {
 }
 
 impl Sight {
+    /// Everybody's pay: payroll.
+    pub(crate) fn sees_pay(&self) -> bool {
+        self.pay
+    }
+
+    /// Everybody's private matters: administrators and HR.
+    pub(crate) fn sees_everyone(&self) -> bool {
+        self.everyone
+    }
+
     fn mine(&self, employee: Option<Id>) -> bool {
         employee.is_some() && employee == self.me
     }

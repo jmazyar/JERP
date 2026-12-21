@@ -1,6 +1,8 @@
 //! Company settings, data & backup, audit log, fixed assets helper.
 
-use jerp_core::{ApprovalLimit, Command, CreditRule, Database, EntityKind, ImportKind, Role, Settings};
+use std::sync::Arc;
+
+use jerp_core::{ApprovalLimit, Command, CreditRule, Database, DocSeq, EntityKind, ExpensePayout, ImportKind, Role, Settings};
 use leptos::prelude::*;
 
 use crate::api;
@@ -107,6 +109,49 @@ pub fn SettingsPage() -> impl IntoView {
                     |x| x.payroll_by_provider, |x, v| x.payroll_by_provider = v)}
             </div>
             <div class="card">
+                <div class="card-head"><h3>"Document numbers"</h3></div>
+                <p class="muted pad">"Invoices, credit notes and bills get their number when they are posted (drafts show Draft), one after the other without gaps. Use {YYYY}, {YY} and {MM} for the document's year and month, and {seq} or {seq:5} (00001) for the running number. Documents that already have a number keep it."</p>
+                <div class="form-grid">
+                    {text("Invoices", |x| x.invoice_number_format.clone(), |x, v| x.invoice_number_format = v)}
+                    {text("Credit notes", |x| x.credit_note_number_format.clone(), |x, v| x.credit_note_number_format = v)}
+                    {text("Vendor bills", |x| x.bill_number_format.clone(), |x, v| x.bill_number_format = v)}
+                    {text("Vendor credit notes", |x| x.vendor_credit_number_format.clone(), |x, v| x.vendor_credit_number_format = v)}
+                </div>
+                <p class="muted small pad">{move || {
+                    // The numbers the next documents would get, with the formats as typed.
+                    let settings = s.get();
+                    let today = api::today();
+                    let preview = st.db.with_untracked(|d| Database { settings, next_ids: d.next_ids.clone(), ..Default::default() });
+                    let next = |seq| preview.preview_doc_number(seq, &today);
+                    format!(
+                        "Next: invoice {}, credit note {}, bill {}, vendor credit note {}",
+                        next(DocSeq::Invoice),
+                        next(DocSeq::CreditNote),
+                        next(DocSeq::Bill),
+                        next(DocSeq::VendorCredit)
+                    )
+                }}</p>
+                {toggle("Numbers start again every year", "The running number starts at 1 on the first document of each year. Off: it keeps counting.",
+                    |x| x.numbers_restart_yearly, |x, v| x.numbers_restart_yearly = v)}
+            </div>
+            <div class="card">
+                <div class="card-head"><h3>"Expenses & protection of the books"</h3></div>
+                <div class="form-grid">
+                    <label class="field">
+                        <span class="label">"Approved expense claims are paid"</span>
+                        <select on:change=move |ev| { if let Some(p) = ExpensePayout::parse(&event_target_value(&ev)) { s.update(|x| x.expense_payout = p); } }>
+                            {[(ExpensePayout::Separately, "Separately (Pay out on the claim)"), (ExpensePayout::WithSalaries, "With the next salary payment")]
+                                .map(|(p, name)| view! { <option value=p.as_str() prop:selected={s.with_untracked(|x| x.expense_payout == p)}>{name}</option> })
+                                .collect_view()}
+                        </select>
+                    </label>
+                </div>
+                {toggle("Start fresh and restore without typing the company name", "Off: once the books hold postings (other than the untouched demo company), Start fresh and restoring a backup ask the administrator to type the company name first.",
+                    |x| x.allow_start_fresh_with_postings, |x, v| x.allow_start_fresh_with_postings = v)}
+                {toggle("Administrators may delete documents of posted records", "Off: files attached to posted invoices, bills, journal entries, payments and paid expense claims are kept with the books.",
+                    |x| x.admins_delete_posted_documents, |x, v| x.admins_delete_posted_documents = v)}
+            </div>
+            <div class="card">
                 <div class="card-head"><h3>"Recruiting & careers page"</h3></div>
                 <div class="form-grid">
                     <label class="field wide">
@@ -132,6 +177,8 @@ pub fn SettingsPage() -> impl IntoView {
                     |x| x.require_reapproval_on_change, |x, v| x.require_reapproval_on_change = v)}
                 {toggle("People may approve their own requests", "Time off, expenses, purchase requests, hours and offers. Needed when only one person can approve; the audit log points it out.",
                     |x| x.allow_self_approval, |x, v| x.allow_self_approval = v)}
+                {toggle("Managers approve anyone's time off", "Off: a manager approves or rejects only the time off of the people who report to them, directly or through others. HR and administrators decide all.",
+                    |x| x.managers_approve_any_leave, |x, v| x.managers_approve_any_leave = v)}
                 {toggle("Hours need approval", "Only hours approved by the project manager are invoiced.",
                     |x| x.require_time_approval, |x, v| x.require_time_approval = v)}
                 {toggle("Salaries are paid by a second person", "Whoever runs the payroll of a month cannot pay it too.",
@@ -144,6 +191,14 @@ pub fn SettingsPage() -> impl IntoView {
                     |x| x.employees_can_invoice_projects, |x, v| x.employees_can_invoice_projects = v)}
             </div>
             <ApprovalLimits settings=s/>
+            <div class="card">
+                <div class="card-head"><h3>"Inventory"</h3></div>
+                {toggle("Transfers are shipped and received", "Two steps: the goods leave one warehouse when shipped and show as in transit until the other warehouse receives them. Off: a transfer moves the goods at once.",
+                    |x| x.transfers_in_transit, |x, v| x.transfers_in_transit = v)}
+            </div>
+            <super::automation::MailSettingsCard settings=s/>
+            <super::automation::SecuritySettingsCard settings=s/>
+            <super::automation::JobSettingsCard settings=s/>
             <div class="card">
                 <div class="card-head"><h3>"Appearance"</h3></div>
                 <div class="theme-row">
@@ -249,6 +304,14 @@ fn ApprovalLimits(settings: RwSignal<Settings>) -> impl IntoView {
     }
 }
 
+/// What the administrator types to replace posted books: the company name.
+fn company_or_delete(d: &Database) -> String {
+    match d.settings.company_name.trim() {
+        "" => "DELETE".to_string(),
+        name => name.to_string(),
+    }
+}
+
 #[component]
 pub fn DataPage() -> impl IntoView {
     let st = use_app();
@@ -289,20 +352,38 @@ pub fn DataPage() -> impl IntoView {
         leptos::task::spawn_local(async move {
             match api::read_file(file).await {
                 Ok(text) => match Database::from_json(&text) {
-                    Ok(db) => st.modal.set(Some(Modal::Confirm {
-                        title: "Replace all data with this backup?".into(),
-                        message: format!(
+                    Ok(db) => {
+                        let message = format!(
                             "The backup contains {} customers, {} invoices and {} employees. Everything currently stored will be replaced.",
                             db.customers.len(),
                             db.invoices.len(),
                             db.employees.len()
-                        ),
-                        confirm: "Import backup".into(),
-                        cmd: Command::Import { data: Box::new(db) },
-                        base: api::rev(),
-                        danger: true,
-                        then: None,
-                    })),
+                        );
+                        let title = "Replace all data with this backup?".to_string();
+                        // Posted books: the administrator types the company name.
+                        match st.db.with_untracked(|d| d.replacing_needs_name().then(|| company_or_delete(d))) {
+                            Some(expected) => {
+                                let backup = Arc::new(db);
+                                st.modal.set(Some(Modal::TypeToConfirm {
+                                    title,
+                                    message: format!("{message} The current books hold posted entries; a safety backup of them is made first where the edition supports it."),
+                                    expected,
+                                    confirm: "Import backup".into(),
+                                    cmd: Arc::new(move |confirm| Command::Import { data: Box::new((*backup).clone()), confirm }),
+                                    base: api::rev(),
+                                }))
+                            }
+                            None => st.modal.set(Some(Modal::Confirm {
+                                title,
+                                message,
+                                confirm: "Import backup".into(),
+                                cmd: Command::Import { data: Box::new(db), confirm: String::new() },
+                                base: api::rev(),
+                                danger: true,
+                                then: None,
+                            })),
+                        }
+                    }
                     Err(e) => st.toast(false, e),
                 },
                 Err(e) => st.toast(false, e),
@@ -417,12 +498,22 @@ pub fn DataPage() -> impl IntoView {
                         <strong>"Reset demo company"</strong>
                         <span class="muted">"Start over with realistic sample data."</span>
                     </button>
-                    <button class="tile" on:click=move |_| confirm(
-                        "Start with an empty company?",
-                        "All business data, the other users and the company settings are deleted. Only your account is kept. Next, you enter your company's details and choose a new password.",
-                        "Clear data",
-                        Command::ClearAll,
-                    )>
+                    <button class="tile" on:click=move |_| {
+                        let title = "Start with an empty company?";
+                        let message = "All business data, the other users and the company settings are deleted. Only your account is kept. Next, you enter your company's details and choose a new password.";
+                        // Posted books: the administrator types the company name.
+                        match st.db.with_untracked(|d| d.replacing_needs_name().then(|| company_or_delete(d))) {
+                            Some(expected) => st.modal.set(Some(Modal::TypeToConfirm {
+                                title: title.into(),
+                                message: format!("{message} The books hold posted entries; a safety backup of them is made first where the edition supports it."),
+                                expected,
+                                confirm: "Clear data".into(),
+                                cmd: Arc::new(|confirm| Command::ClearAll { confirm }),
+                                base: api::rev(),
+                            })),
+                            None => confirm(title, message, "Clear data", Command::ClearAll { confirm: String::new() }),
+                        }
+                    }>
                         <Icon name="trash"/>
                         <strong>"Start fresh"</strong>
                         <span class="muted">"Remove the demo data and users, and enter your own company."</span>

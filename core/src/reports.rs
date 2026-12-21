@@ -64,6 +64,9 @@ pub struct StockRow {
     pub category: String,
     pub unit: String,
     pub per_warehouse: Vec<f64>,
+    /// On its way between warehouses (shipped, not received yet).
+    pub in_transit: f64,
+    /// All of it: every warehouse and in transit.
     pub total: f64,
     pub reorder_level: f64,
     pub unit_cost: f64,
@@ -280,6 +283,7 @@ impl Database {
                     category: p.category.clone(),
                     unit: p.unit.clone(),
                     per_warehouse,
+                    in_transit: q(p.id, None),
                     total,
                     reorder_level: p.reorder_level,
                     unit_cost: p.cost_price,

@@ -162,9 +162,15 @@ pub fn cell(d: &Database, sums: &Sums, kind: EntityKind, f: &Field, v: &Value) -
             Some(rid) => Cell::text(d.title_of(*k, rid)),
             None => Cell::text(String::new()),
         },
+        // An approved claim that was paid out shows so.
+        FieldKind::Status if kind == EntityKind::ExpenseClaim && !vstr(v, "paid_on").is_empty() => Cell::text("Paid".into()),
         FieldKind::Select(_) | FieldKind::Status => {
             let raw = vstr(v, f.key);
             Cell { text: fmt::humanize(&raw), sort: SortKey::Text(raw.clone()), raw, numeric: false }
+        }
+        // Invoices and bills are numbered when they are posted.
+        FieldKind::ReadOnly if f.key == "number" && matches!(kind, EntityKind::Invoice | EntityKind::Bill) && vstr(v, "number").is_empty() => {
+            Cell::text("Draft".into())
         }
         FieldKind::Computed => computed(d, sums, kind, f.key, v, id),
         FieldKind::Lines(_) => Cell::text(fmt::count(v.get(f.key).and_then(|a| a.as_array()).map_or(0, |a| a.len()), "line", "lines")),
@@ -186,7 +192,10 @@ fn computed(d: &Database, sums: &Sums, kind: EntityKind, key: &str, v: &Value, i
         // the fields: a list of 100,000 invoices need not copy each record.
         (E::Invoice | E::Bill, "open") => {
             let open = matches!(v.get("status").and_then(Value::as_str), Some("Posted" | "Partial"));
-            money(if open { round2(doc_total(v) - vnum(v, "paid")) } else { 0.0 })
+            let left = if open { round2(doc_total(v) - vnum(v, "paid")) } else { 0.0 };
+            // What is left of a vendor's credit note is owed to the company.
+            let credit = v.get("credit_note").and_then(Value::as_bool).unwrap_or(false);
+            money(if credit { -left } else { left })
         }
         (E::Customer | E::Vendor | E::Account, "balance") => money(sums.of(id)),
         (E::Product, "on_hand") => {

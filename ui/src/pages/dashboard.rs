@@ -1,5 +1,5 @@
 use jerp_core::money::SumExact;
-use jerp_core::{EntityKind, InterviewStatus, Module};
+use jerp_core::{EntityKind, Id, InterviewStatus, Module};
 use leptos::prelude::*;
 use serde_json::json;
 
@@ -229,6 +229,29 @@ fn AttentionCard() -> impl IntoView {
                     let who = o.candidate_id.map(|x| d.title_of(EntityKind::Candidate, x)).unwrap_or_default();
                     v.push(("send".into(), format!("Offer expired without answer · {who}"), fmt::date(&o.expires_on), EntityKind::Offer, o.id));
                 }
+            }
+            // Certificates and sick notes: HR and managers for their people, everybody for themselves.
+            let my_employee = st.user.with(|u| u.as_ref().and_then(|u| u.employee_id));
+            let sees_people = st.user.with(|u| u.as_ref().is_some_and(|u| u.role.manages_people()));
+            let concerns = |e: Option<Id>| sees_people || (e.is_some() && e == my_employee);
+            for a in d.certificate_alerts(&today).into_iter().filter(|a| concerns(Some(a.employee_id))).take(4) {
+                let who = d.title_of(EntityKind::Employee, a.employee_id);
+                let (text, meta) = if a.missing {
+                    (format!("Certificate missing: {} · {who}", a.title), "Required for the job".to_string())
+                } else if a.expired {
+                    (format!("Certificate expired: {} · {who}", a.title), fmt::date(&a.valid_until))
+                } else {
+                    (format!("Certificate runs out: {} · {who}", a.title), fmt::date(&a.valid_until))
+                };
+                let (kind, id) = match a.training_id {
+                    Some(t) => (EntityKind::Training, t),
+                    None => (EntityKind::Employee, a.employee_id),
+                };
+                v.push(("badge-check".into(), text, meta, kind, id));
+            }
+            for l in d.leave_requests.iter().filter(|l| concerns(l.employee_id) && d.sick_note_missing(l)).take(3) {
+                let who = l.employee_id.map(|x| d.title_of(EntityKind::Employee, x)).unwrap_or_default();
+                v.push(("file".into(), format!("Sick note missing · {who}"), fmt::date(&l.start_date), EntityKind::LeaveRequest, l.id));
             }
             let unmatched: Vec<&jerp_core::BankTransaction> =
                 d.bank_transactions.iter().filter(|b| b.status == jerp_core::BankStatus::Unmatched).collect();

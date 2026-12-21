@@ -15,6 +15,14 @@
 
 Company name, address, tax number, currency, default VAT rate, payment terms, flat income-tax and social-security rates (used without [payroll rules](people-and-recruiting.md#payroll-by-the-rules-of-your-country)), the company's bank account for salary payment files, invoice footer, what happens to [orders over a credit limit](sales-and-crm.md#credit-limits), whether a [payroll provider](people-and-recruiting.md#payroll-through-a-provider) calculates the payroll, and theme. Click **Save settings**.
 
+**Document numbers** sets the number formats of invoices, credit notes, bills and vendor credit notes and whether their sequences start again every year: see [Document numbers](finance.md#document-numbers).
+
+**Expenses & protection of the books**:
+
+- **Approved expense claims are paid** *separately* (default: **Pay out** on each claim) or *with the next salary payment*: see [Expenses](people-and-recruiting.md#expenses).
+- **Start fresh and restore without typing the company name** (off by default): see [Data & backup](#data--backup).
+- **Administrators may delete documents of posted records** (off by default): files attached to posted invoices, bills and journal entries, to payments and to paid expense claims belong to the books and cannot be deleted. With this on, administrators can still delete them; everybody else cannot.
+
 **Spreadsheet files with semicolons and decimal commas** decides how every CSV export is written (lists, reports, payroll files). On (the default): cells separated by semicolons and numbers like `1234,50`, which spreadsheets set up for Germany and most of Europe open in columns. Off: commas and `1234.50`, for UK and US settings. Either way the file starts with a UTF-8 byte order mark, so umlauts and accents arrive whole. Imports (bank statements, payroll results) read both kinds.
 
 ### Approval rules
@@ -29,11 +37,18 @@ These are strict by default. An administrator can relax them, for example in a s
 | **Candidates must accept before they are hired** | on | When off, an approved offer is enough. |
 | **Changed offers need approval again** | on | Changing an approved offer ends its approval. |
 | **People may approve their own requests** | off | Nobody approves their own time off, expenses, purchase requests, hours or offers. Turn it on when only one person in the company can approve; the audit log then marks these approvals with *own request*. |
+| **Managers approve anyone's time off** | off | A manager approves or rejects only the time off of the people who report to them, directly or through others (and their own, if the rule above allows it). HR and administrators decide all. Turn it on when managers stand in for each other. |
 | **Hours need approval** | on | Only hours approved by the project manager are invoiced. |
 | **Salaries are paid by a second person** | on | Whoever runs the payroll of a month cannot pay it too. |
 | **Refunds are paid by a second person** | on | Whoever issues a credit note cannot refund it too. |
 | **Project managers create draft invoices** | on | For the projects they manage. |
 | **Everyone on projects creates draft invoices** | off | Every role with access to projects, not only finance and the project manager. |
+
+### Inventory
+
+| Setting | Default | What it means |
+| --- | --- | --- |
+| **Transfers are shipped and received** | off | Off: a [stock transfer](purchasing-inventory-manufacturing.md#stock-transfers) moves the goods at once (**Complete transfer**). On: two steps, **Ship** and **Receive**; in between the goods show as *In transit* on **Stock levels**. Transfers already on their way can still be received after switching it off. |
 
 ### Approval limits
 
@@ -58,6 +73,7 @@ Posting invoices and registering payments is always up to roles with access to f
 - **Bring your data over** imports customers, vendors, products with opening stock, employees, accounts, opening balances and open invoices and bills from CSV files, for example from your previous system. Every file is checked row by row first. See [Bringing your data over](getting-started.md#bringing-your-data-over).
 - **Export backup** downloads everything as one JSON file (administrators only). Keep it somewhere safe. The desktop app stores your data in a database (`jerp.sqlite`); the backup file is the portable copy you can import on any device.
 - **Import backup** replaces the current data with a backup after you confirm.
+- **Posted books are protected.** Once the books hold posted entries, **Start fresh** and **Import backup** ask you to type the company name (*DELETE* when it has none) before they replace them. The untouched demo company needs no name typed; neither does any company when **Company settings → Start fresh and restore without typing the company name** is on. **Restore** in the Server console has its own confirmation and always writes a safety backup first.
 - **Reset demo company** loads the demo data again.
 - **Start fresh** removes all business records, all other users (in the demo, those with the password *demo*) and the company settings, including the demo company's details and bank account. Only your own account is kept. JERP then asks for your company's name, address, VAT ID, bank account (IBAN and BIC) and currency, and for a new password for your account, before anything else.
 - **Safety copies.** Before **Import backup**, **Reset demo company** or **Start fresh** replaces your data in the desktop or mobile app, JERP saves the data from before to the `safety-copies` folder next to `jerp.sqlite`. It keeps the last 5. The message after the action names the file, and **Import backup** brings it back. On a company server, the server does the same: before **Import backup**, **Reset demo company**, **Start fresh** or **Restore** in the [Server console](#server-console), it writes a backup of the data from before (listed in the Server console as *Before import*, *Before demo reset*, *Before start fresh* or *Before restore*). The message after the action names it. If that backup cannot be written, nothing is replaced.

@@ -1,5 +1,6 @@
-//! Inventory: stock never negative, stock ledger value equal to the
-//! inventory account.
+//! Inventory: stock never negative (per warehouse, and of goods in
+//! transit between warehouses), stock ledger value equal to the inventory
+//! account.
 
 use std::collections::HashMap;
 
@@ -72,7 +73,11 @@ pub(super) fn check(db: &Database, ledger: &Ledger) -> AreaReport {
         let run = &runs[&key];
         let (pid, wh) = key;
         let pname = products.get(&pid).map(|p| p.name.clone()).unwrap_or_else(|| format!("product #{pid}"));
-        let wname = wh.and_then(|w| warehouses.get(&w)).map(|w| w.name.clone()).unwrap_or_else(|| "no warehouse".into());
+        // Moves without a warehouse are goods of a transfer on their way.
+        let wname = match wh {
+            Some(w) => warehouses.get(&w).map(|w| w.name.clone()).unwrap_or_else(|| format!("warehouse #{w}")),
+            None => "transit".into(),
+        };
         let target = |f: Finding| match products.get(&pid) {
             Some(p) => f.on(*p),
             None => f.about(EntityKind::Product, pid, pname.clone()),

@@ -216,11 +216,15 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
             .into_any()
         }
         EntityKind::Product => {
-            let rows = d
+            let mut rows = d
                 .warehouses
                 .iter()
                 .map(|w| (w.name.clone(), d.on_hand(id, Some(w.id))))
                 .collect::<Vec<_>>();
+            let transit = d.in_transit(id);
+            if transit != 0.0 {
+                rows.push(("In transit".to_string(), transit));
+            }
             let list = rows
                 .into_iter()
                 .map(|(n, q)| view! { <div class="mini-row"><span>{n}</span><strong>{fmt::num(q)}</strong></div> })

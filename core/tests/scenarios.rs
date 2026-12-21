@@ -961,7 +961,7 @@ fn roles_only_reach_their_modules() {
         Command::RunMrp,
         Command::AutoReconcile,
         Command::PurgeCandidates { months: 24 },
-        Command::ClearAll,
+        Command::ClearAll { confirm: String::new() },
     ]);
     for user in base.users.iter().filter(|u| u.active) {
         for cmd in &commands {
@@ -975,7 +975,7 @@ fn roles_only_reach_their_modules() {
     }
     // Signed-out visitors cannot change anything but apply for a job.
     let mut db = base.clone();
-    refused(&mut db, "", Command::ClearAll);
+    refused(&mut db, "", Command::ClearAll { confirm: String::new() });
 }
 
 #[test]
@@ -1031,8 +1031,8 @@ fn a_backup_restores_to_the_same_data() {
     assert_eq!(backup, serde_json::to_value(&restored).unwrap(), "export → import changes data");
 
     let mut other = Database::demo(TODAY);
-    run(&mut other, "admin", Command::ClearAll);
-    run(&mut other, "admin", Command::Import { data: Box::new(restored) });
+    run(&mut other, "admin", Command::ClearAll { confirm: String::new() });
+    run(&mut other, "admin", Command::Import { data: Box::new(restored), confirm: String::new() });
     assert_eq!(without_audit(&db)["invoices"], without_audit(&other)["invoices"]);
     assert_eq!(db.customers.len(), other.customers.len());
     assert_sound(&other);
@@ -1045,7 +1045,7 @@ fn a_broken_backup_is_refused_and_nothing_changes() {
     broken.invoices[0].customer_id = Some(9_999_999);
     broken.audit_log.clear();
     let log = db.audit_log.clone();
-    refused(&mut db, "admin", Command::Import { data: Box::new(broken) });
+    refused(&mut db, "admin", Command::Import { data: Box::new(broken), confirm: String::new() });
     assert_eq!(log, db.audit_log, "a refused import keeps the company's audit log");
     assert!(Database::from_value(json!({"invoices": "not a list"})).is_err());
 }
@@ -1884,7 +1884,8 @@ fn an_administrator_who_can_sign_in_always_remains() {
     for u in backup.users.iter_mut().filter(|u| u.role == Role::Admin) {
         u.active = false;
     }
-    refused(&mut db, "second", Command::Import { data: Box::new(backup) });
+    let confirm = db.settings.company_name.clone();
+    refused(&mut db, "second", Command::Import { data: Box::new(backup), confirm });
 }
 
 #[test]
@@ -2115,7 +2116,7 @@ fn records_that_share_an_id_are_refused_and_new_ones_get_their_own() {
     let mut twice = db.clone();
     let again = twice.customers[0].clone();
     twice.customers.push(again);
-    refused(&mut demo(), "admin", Command::Import { data: Box::new(twice) });
+    refused(&mut demo(), "admin", Command::Import { data: Box::new(twice), confirm: String::new() });
 
     // Out of order and without the counters: still no id is given out twice.
     let mut data = json_of(&db);
@@ -2897,7 +2898,7 @@ fn the_demo_recruiting_data_is_plausible() {
 fn start_fresh_keeps_only_the_administrator_and_asks_for_the_company() {
     let mut db = demo();
     assert!(db.users.len() > 1 && db.authenticate("paul", "demo").is_some());
-    run(&mut db, "admin", Command::ClearAll);
+    run(&mut db, "admin", Command::ClearAll { confirm: String::new() });
     let names: Vec<&str> = db.users.iter().map(|u| u.username.as_str()).collect();
     assert_eq!(names, ["admin"]);
     assert!(db.users[0].employee_id.is_none() && db.employees.is_empty() && db.customers.is_empty());
@@ -3276,5 +3277,391 @@ fn imports_need_the_same_rights_as_entering_the_records() {
     run(&mut db, "felix", import(ImportKind::Employees, "E-mail;Annual salary\nanna.berg@example.com;80000\n", false));
     assert_eq!(db.employees.len(), n + 1);
     assert_eq!(db.get::<Employee>(anna.id).unwrap().salary, 80000.0);
+    assert_sound(&db);
+}
+
+// ── Time off: managers decide for their team ────────────────────────────────
+
+#[test]
+fn managers_decide_the_time_off_of_their_team_only() {
+    let mut db = demo();
+    let hannah = db.user_by_name("hannah").unwrap().clone();
+    let team = db.team_of(hannah.employee_id);
+    let member = *team.iter().min().expect("hannah leads a team");
+    let outsider = db.employees.iter().map(|e| e.id).find(|e| !team.contains(e) && Some(*e) != hannah.employee_id).unwrap();
+    let day = util::add_days(TODAY, 60);
+    let leave = |who: Id| json!({"employee_id": who, "kind": "Sick", "start_date": day, "end_date": day});
+    let theirs = save(&mut db, "felix", EntityKind::LeaveRequest, leave(member));
+    let other = save(&mut db, "felix", EntityKind::LeaveRequest, leave(outsider));
+    let kind = EntityKind::LeaveRequest;
+    assert!(db.may_approve(&hannah, kind, theirs) && db.may_reject(&hannah, kind, theirs));
+    // Not offered, and refused, for someone outside the team.
+    assert!(!db.may_approve(&hannah, kind, other) && !db.may_reject(&hannah, kind, other));
+    let e = refused(&mut db, "hannah", Command::DecideLeave { id: other, approve: true });
+    assert!(e.contains("their team"), "{e}");
+    refused(&mut db, "hannah", Command::DecideLeave { id: other, approve: false });
+    run(&mut db, "hannah", Command::DecideLeave { id: theirs, approve: true });
+    assert_eq!(db.get::<LeaveRequest>(theirs).unwrap().status, Approval::Approved);
+    // HR and administrators decide anyone's.
+    let mut by_hr = db.clone();
+    run(&mut by_hr, "felix", Command::DecideLeave { id: other, approve: false });
+    let mut by_admin = db.clone();
+    run(&mut by_admin, "admin", Command::DecideLeave { id: other, approve: false });
+    // The company may let managers decide anyone's time off.
+    change_settings(&mut db, |s| s.managers_approve_any_leave = true);
+    assert!(db.may_approve(&hannah, kind, other));
+    run(&mut db, "hannah", Command::DecideLeave { id: other, approve: true });
+    assert_sound(&db);
+}
+
+// ── Inventory: stock transfers between warehouses ───────────────────────────
+
+/// A draft transfer from the first warehouse to the second.
+fn transfer(db: &Database, product: Id, quantity: f64) -> Value {
+    let mut t = db.new_record(EntityKind::Transfer, TODAY);
+    t["lines"] = json!([{"product_id": product, "quantity": quantity}]);
+    t
+}
+
+/// A product with at least `at_least` in the first warehouse.
+fn stocked_in_first_warehouse(db: &Database, at_least: f64) -> Product {
+    let first = db.warehouses[0].id;
+    db.products
+        .iter()
+        .find(|p| p.kind == ProductKind::Stockable && db.on_hand(p.id, Some(first)) >= at_least)
+        .expect("stock in the first warehouse")
+        .clone()
+}
+
+#[test]
+fn a_transfer_moves_stock_between_warehouses_without_a_posting() {
+    let mut db = demo();
+    assert!(db.warehouses.len() >= 2, "the demo has two warehouses");
+    let (from, to) = (db.warehouses[0].id, db.warehouses[1].id);
+    let product = stocked_in_first_warehouse(&db, 5.0);
+    let (here, there, total) = (db.on_hand(product.id, Some(from)), db.on_hand(product.id, Some(to)), db.on_hand(product.id, None));
+    let cost = product.cost_price;
+    let (entries, inventory) = (db.journal_entries.len(), db.balance_of_code("1200", None));
+
+    // More than is there is refused, and nothing moves.
+    let rec = transfer(&db, product.id, here + 1.0);
+    let too_many = save(&mut db, "lea", EntityKind::Transfer, rec);
+    let e = refused(&mut db, "lea", Command::CompleteTransfer { id: too_many });
+    assert!(e.contains("Not enough"), "{e}");
+
+    let rec = transfer(&db, product.id, 5.0);
+    let id = save(&mut db, "lea", EntityKind::Transfer, rec);
+    assert!(db.get::<Transfer>(id).unwrap().number.starts_with("TR-"));
+    // Shipping is for transfers in two steps (company settings).
+    refused(&mut db, "lea", Command::ShipTransfer { id });
+    run(&mut db, "lea", Command::CompleteTransfer { id });
+    let t = db.get::<Transfer>(id).unwrap().clone();
+    assert_eq!((t.status, t.received_on.as_str()), (TransferStatus::Done, TODAY));
+    assert!(util::same_amount(db.on_hand(product.id, Some(from)), here - 5.0));
+    assert!(util::same_amount(db.on_hand(product.id, Some(to)), there + 5.0));
+    assert!(util::same_amount(db.on_hand(product.id, None), total));
+    // At the average cost, which stays; nothing is posted.
+    let moves: Vec<&StockMove> = db.stock_moves.iter().filter(|m| m.reference == t.number).collect();
+    assert_eq!(moves.len(), 2);
+    assert!(moves.iter().all(|m| m.kind == MoveKind::Transfer && m.unit_cost == cost));
+    assert_eq!(db.get::<Product>(product.id).unwrap().cost_price, cost);
+    assert_eq!((db.journal_entries.len(), db.balance_of_code("1200", None)), (entries, inventory));
+
+    // Done: locked, and taken back by a counter-transfer.
+    let cmd = edited(&db, EntityKind::Transfer, id, "notes", json!("Changed afterwards"));
+    refused(&mut db, "lea", cmd);
+    refused(&mut db, "lea", Command::Delete { kind: EntityKind::Transfer, id });
+    refused(&mut db, "lea", Command::CompleteTransfer { id });
+    let back = run(&mut db, "lea", Command::ReverseTransfer { id }).id.unwrap();
+    let counter = db.get::<Transfer>(back).unwrap().clone();
+    assert_eq!(
+        (counter.status, counter.from_warehouse_id, counter.to_warehouse_id, counter.reverses_id),
+        (TransferStatus::Done, Some(to), Some(from), Some(id))
+    );
+    assert_eq!(db.get::<Transfer>(id).unwrap().reversed_by_id, Some(back));
+    assert!(util::same_amount(db.on_hand(product.id, Some(from)), here));
+    assert!(util::same_amount(db.on_hand(product.id, Some(to)), there));
+    refused(&mut db, "lea", Command::ReverseTransfer { id });
+
+    // Into the same warehouse it comes from: refused.
+    let mut same = transfer(&db, product.id, 1.0);
+    same["to_warehouse_id"] = json!(from);
+    refused(&mut db, "lea", Command::Save { kind: EntityKind::Transfer, record: same });
+    // Roles without inventory cannot move stock.
+    refused(&mut db, "paul", Command::CompleteTransfer { id: too_many });
+    assert_eq!((db.journal_entries.len(), db.balance_of_code("1200", None)), (entries, inventory));
+    assert_sound(&db);
+}
+
+#[test]
+fn transfers_in_two_steps_show_goods_in_transit() {
+    let mut db = demo();
+    change_settings(&mut db, |s| s.transfers_in_transit = true);
+    let (from, to) = (db.warehouses[0].id, db.warehouses[1].id);
+    let product = stocked_in_first_warehouse(&db, 4.0);
+    let (here, there, total) = (db.on_hand(product.id, Some(from)), db.on_hand(product.id, Some(to)), db.on_hand(product.id, None));
+
+    let rec = transfer(&db, product.id, 4.0);
+    let id = save(&mut db, "lea", EntityKind::Transfer, rec);
+    let e = refused(&mut db, "lea", Command::CompleteTransfer { id });
+    assert!(e.contains("Ship"), "{e}");
+    run(&mut db, "lea", Command::ShipTransfer { id });
+    assert_eq!(db.get::<Transfer>(id).unwrap().status, TransferStatus::InTransit);
+    assert!(util::same_amount(db.on_hand(product.id, Some(from)), here - 4.0));
+    assert!(util::same_amount(db.on_hand(product.id, Some(to)), there), "not arrived yet");
+    assert!(util::same_amount(db.in_transit(product.id), 4.0));
+    assert!(util::same_amount(db.on_hand(product.id, None), total), "goods in transit are still the company's");
+    let row = db.stock_levels().into_iter().find(|r| r.product_id == product.id).unwrap();
+    assert!(util::same_amount(row.in_transit, 4.0) && util::same_amount(row.total, total));
+    assert_sound(&db);
+
+    // Received: in the other warehouse.
+    let mut received = db.clone();
+    run(&mut received, "lea", Command::CompleteTransfer { id });
+    assert!(util::same_amount(received.on_hand(product.id, Some(to)), there + 4.0));
+    assert!(util::same_amount(received.in_transit(product.id), 0.0));
+    assert_sound(&received);
+
+    // Or taken back: in the first warehouse again, and cancelled.
+    run(&mut db, "lea", Command::ReverseTransfer { id });
+    assert_eq!(db.get::<Transfer>(id).unwrap().status, TransferStatus::Cancelled);
+    assert!(util::same_amount(db.on_hand(product.id, Some(from)), here));
+    assert!(util::same_amount(db.in_transit(product.id), 0.0));
+    refused(&mut db, "lea", Command::CompleteTransfer { id });
+
+    // A transfer on its way is still received after switching back to one step.
+    let rec = transfer(&db, product.id, 1.0);
+    let next = save(&mut db, "lea", EntityKind::Transfer, rec);
+    run(&mut db, "lea", Command::ShipTransfer { id: next });
+    change_settings(&mut db, |s| s.transfers_in_transit = false);
+    run(&mut db, "lea", Command::CompleteTransfer { id: next });
+    assert!(util::same_amount(db.on_hand(product.id, Some(to)), there + 1.0));
+    assert_sound(&db);
+}
+
+// ── Document numbers, credit notes, expense payouts, protected books ────────
+
+fn service_line(price: f64) -> Value {
+    json!({"product_id": null, "description": "Consulting", "quantity": 1.0, "unit_price": price, "discount_pct": 0.0, "tax_rate": 19.0})
+}
+
+fn draft_invoice(db: &mut Database, price: f64) -> Id {
+    let customer = db.customers[0].id;
+    save(db, "emma", EntityKind::Invoice, json!({"customer_id": customer, "date": TODAY, "due_date": TODAY, "lines": [service_line(price)]}))
+}
+
+/// A posted vendor bill (or, with `credits`, a vendor credit note) of `price` plus 19 % VAT.
+fn vendor_document(db: &mut Database, price: f64, credit_note: bool, credits: Option<Id>) -> Id {
+    let vendor = db.vendors[0].id;
+    let reference = format!("V-{}-{price}", db.bills.len());
+    let id = save(db, "emma", EntityKind::Bill, json!({"vendor_id": vendor, "date": TODAY, "due_date": TODAY, "vendor_reference": reference,
+        "credit_note": credit_note, "credits_bill_id": credits, "lines": [service_line(price)]}));
+    run(db, "emma", Command::PostBill { id });
+    id
+}
+
+#[test]
+fn documents_are_numbered_when_posted_in_the_company_format() {
+    let mut db = demo();
+    let settings = Settings { invoice_number_format: "INV-{YYYY}".into(), ..db.settings.clone() };
+    let e = refused(&mut db, "admin", Command::UpdateSettings { settings });
+    assert!(e.contains("{seq}"), "{e}");
+    change_settings(&mut db, |s| s.invoice_number_format = "R{YY}-{seq:4}".into());
+    let first = draft_invoice(&mut db, 100.0);
+    let second = draft_invoice(&mut db, 200.0);
+    assert!(db.get::<Invoice>(first).unwrap().number.is_empty(), "a draft has no number yet");
+    assert_eq!(db.get::<Invoice>(first).unwrap().title(), format!("Draft #{first}"));
+    // Numbered in the order they are posted, one after the other.
+    let next = db.preview_doc_number(DocSeq::Invoice, TODAY);
+    assert!(next.starts_with("R26-"), "{next}");
+    run(&mut db, "emma", Command::PostInvoice { id: second });
+    assert_eq!(db.get::<Invoice>(second).unwrap().number, next);
+    let next = db.preview_doc_number(DocSeq::Invoice, TODAY);
+    run(&mut db, "emma", Command::PostInvoice { id: first });
+    assert_eq!(db.get::<Invoice>(first).unwrap().number, next);
+    assert_ne!(db.get::<Invoice>(first).unwrap().number, db.get::<Invoice>(second).unwrap().number);
+    // A draft that is deleted never used a number.
+    let gone = draft_invoice(&mut db, 50.0);
+    let after = db.preview_doc_number(DocSeq::Invoice, TODAY);
+    run(&mut db, "emma", Command::Delete { kind: EntityKind::Invoice, id: gone });
+    assert_eq!(db.preview_doc_number(DocSeq::Invoice, TODAY), after);
+    // Bills and vendor credit notes have their own sequences.
+    let bill = vendor_document(&mut db, 80.0, false, None);
+    assert!(db.get::<Bill>(bill).unwrap().number.starts_with("BILL-2026-"));
+    let credit = vendor_document(&mut db, 10.0, true, Some(bill));
+    assert!(db.get::<Bill>(credit).unwrap().number.starts_with("VC-2026-"));
+    assert_sound(&db);
+}
+
+#[test]
+fn cancelling_a_posted_invoice_issues_a_numbered_credit_note() {
+    let mut db = demo();
+    let invoice = draft_invoice(&mut db, 500.0);
+    // A draft is cancelled without a credit note.
+    let draft = draft_invoice(&mut db, 10.0);
+    run(&mut db, "admin", Command::Cancel { kind: EntityKind::Invoice, id: draft });
+    assert!(db.get::<Invoice>(draft).unwrap().credit_note.is_empty());
+
+    run(&mut db, "emma", Command::PostInvoice { id: invoice });
+    let receivables = db.balance_of_code("1100", None);
+    let expected = db.preview_doc_number(DocSeq::CreditNote, TODAY);
+    let out = run(&mut db, "admin", Command::Cancel { kind: EntityKind::Invoice, id: invoice });
+    let inv = db.get::<Invoice>(invoice).unwrap().clone();
+    assert_eq!((inv.status, inv.credit_note.as_str(), inv.credit_note_date.as_str()), (InvoiceStatus::Cancelled, expected.as_str(), TODAY));
+    assert!(expected.starts_with("CN-2026-") && out.message.contains(&expected), "{}", out.message);
+    assert!(util::same_amount(db.balance_of_code("1100", None) - receivables, -595.0));
+    // The next credit note gets the next number, also for a return.
+    assert_ne!(db.preview_doc_number(DocSeq::CreditNote, TODAY), expected);
+    assert_sound(&db);
+}
+
+#[test]
+fn a_credit_note_without_goods_lowers_what_the_customer_owes() {
+    let mut db = demo();
+    let customer = db.customers[0].id;
+    let mut line = service_line(100.0);
+    line["quantity"] = json!(10.0);
+    let invoice = save(&mut db, "emma", EntityKind::Invoice, json!({"customer_id": customer, "date": TODAY, "due_date": TODAY, "lines": [line]}));
+    run(&mut db, "emma", Command::PostInvoice { id: invoice });
+    let receivables = db.balance_of_code("1100", None);
+    let moves = db.stock_moves.len();
+
+    // Two hours were not delivered: 200 plus VAT.
+    let mut credited = service_line(100.0);
+    credited["quantity"] = json!(2.0);
+    let rec = json!({"customer_id": customer, "invoice_id": invoice, "date": TODAY, "credit_only": true, "restock": true,
+        "reason": "Service not delivered", "lines": [credited]});
+    let ret = save(&mut db, "lukas", EntityKind::ReturnOrder, rec);
+    let r = db.get::<ReturnOrder>(ret).unwrap();
+    assert!(!r.restock && r.lines.iter().all(|l| l.source_line.is_none()), "nothing comes back into stock");
+    refused(&mut db, "lukas", Command::ReceiveReturn { id: ret });
+    let out = run(&mut db, "emma", Command::CreditReturn { id: ret });
+    let r = db.get::<ReturnOrder>(ret).unwrap().clone();
+    assert!(r.credit_number.starts_with("CN-2026-") && out.message.contains(&r.credit_number), "{}", out.message);
+    assert!(util::same_amount(r.credit_applied, 238.0) && r.customer_credit == 0.0, "{r:?}");
+    assert!(util::same_amount(db.get::<Invoice>(invoice).unwrap().open_amount(), 952.0));
+    assert!(util::same_amount(db.balance_of_code("1100", None) - receivables, -238.0));
+    assert_eq!(db.stock_moves.len(), moves);
+    refused(&mut db, "emma", Command::CreditReturn { id: ret });
+    assert_sound(&db);
+}
+
+#[test]
+fn vendor_credit_notes_settle_bills_and_are_refunded() {
+    let mut db = demo();
+    let first = vendor_document(&mut db, 1_000.0, false, None);
+    let second = vendor_document(&mut db, 200.0, false, None);
+    let payables = db.balance_of_code("2000", None);
+    let input_vat = db.balance_of_code("1400", None);
+
+    // A credit note bigger than the bill: the bill is settled, the rest kept.
+    let credit = vendor_document(&mut db, 1_100.0, true, Some(first));
+    let b = db.get::<Bill>(first).unwrap().clone();
+    assert_eq!(b.status, InvoiceStatus::Paid);
+    assert!(util::same_amount(b.credited, 1_190.0));
+    let c = db.get::<Bill>(credit).unwrap().clone();
+    assert_eq!(c.status, InvoiceStatus::Partial);
+    assert!(util::same_amount(c.credit_left(), 119.0) && c.open_amount() == 0.0);
+    assert!(util::same_amount(db.balance_of_code("1450", None), 119.0));
+    assert!(util::same_amount(db.balance_of_code("2000", None) - payables, 1_190.0));
+    assert!(util::same_amount(db.balance_of_code("1400", None) - input_vat, -209.0), "input VAT goes down");
+    assert_sound(&db);
+
+    // The rest is set against the other open bill.
+    run(&mut db, "emma", Command::SettleVendorCredit { id: credit, refund: false });
+    assert!(util::same_amount(db.get::<Bill>(second).unwrap().open_amount(), 119.0));
+    assert_eq!(db.get::<Bill>(credit).unwrap().status, InvoiceStatus::Paid);
+    assert!(util::same_amount(db.balance_of_code("1450", None), 0.0));
+    refused(&mut db, "emma", Command::SettleVendorCredit { id: credit, refund: true });
+    refused(&mut db, "emma", Command::Cancel { kind: EntityKind::Bill, id: credit });
+    refused(&mut db, "emma", Command::SettleVendorCredit { id: second, refund: false });
+
+    // A credit note on its own, paid back by the vendor.
+    let bank = db.balance_of_code("1000", None);
+    let alone = vendor_document(&mut db, 50.0, true, None);
+    assert!(util::same_amount(db.balance_of_code("1450", None), 59.5));
+    run(&mut db, "emma", Command::SettleVendorCredit { id: alone, refund: true });
+    assert!(util::same_amount(db.balance_of_code("1000", None) - bank, 59.5));
+    assert!(util::same_amount(db.balance_of_code("1450", None), 0.0));
+    assert_eq!(db.get::<Bill>(alone).unwrap().status, InvoiceStatus::Paid);
+    // A bill below zero points to the credit note.
+    let vendor = db.vendors[0].id;
+    let record = json!({"vendor_id": vendor, "date": TODAY, "due_date": TODAY, "lines": [service_line(-5.0)]});
+    let e = refused(&mut db, "emma", Command::Save { kind: EntityKind::Bill, record });
+    assert!(e.contains("vendor credit note"), "{e}");
+    assert_sound(&db);
+}
+
+#[test]
+fn approved_expense_claims_are_paid_out_separately_or_with_the_salaries() {
+    let mut db = demo();
+    let paul = db.user_by_name("paul").unwrap().employee_id;
+    let claim = |db: &mut Database, amount: f64| {
+        save(db, "paul", EntityKind::ExpenseClaim, json!({"employee_id": paul, "date": TODAY, "amount": amount, "category": "Travel", "description": "Trip"}))
+    };
+    let pay_claim = |id: Id| Command::PayExpenses { ids: vec![id], date: String::new() };
+    let first = claim(&mut db, 80.0);
+    refused(&mut db, "emma", pay_claim(first));
+    run(&mut db, "felix", Command::DecideExpense { id: first, approve: true });
+    let (owed, bank) = (db.balance_of_code("2400", None), db.balance_of_code("1000", None));
+    run(&mut db, "emma", pay_claim(first));
+    assert_eq!(db.get::<ExpenseClaim>(first).unwrap().paid_on, TODAY);
+    assert!(util::same_amount(db.balance_of_code("2400", None) - owed, 80.0), "the employee is owed nothing more");
+    assert!(util::same_amount(db.balance_of_code("1000", None) - bank, -80.0));
+    refused(&mut db, "emma", pay_claim(first));
+    refused(&mut db, "paul", pay_claim(first));
+    assert_sound(&db);
+
+    // Paid with the next salaries, when the company pays claims so.
+    change_settings(&mut db, |s| s.expense_payout = ExpensePayout::WithSalaries);
+    let second = claim(&mut db, 45.5);
+    run(&mut db, "felix", Command::DecideExpense { id: second, approve: true });
+    run(&mut db, "felix", Command::RunPayroll { period: "2026-12".into() });
+    assert!(db.claims_with_salaries(util::AccountingPeriod::parse("2026-12").unwrap()).iter().any(|c| c.id == second));
+    let out = run(&mut db, "emma", Command::PayPayroll { period: "2026-12".into() });
+    assert!(out.message.contains("expense claim"), "{}", out.message);
+    assert!(!db.get::<ExpenseClaim>(second).unwrap().paid_on.is_empty());
+    assert!(db.expense_claims.iter().all(|c| !c.to_pay() || c.date.as_str() > "2026-12-31"));
+    assert_sound(&db);
+}
+
+#[test]
+fn posted_books_are_replaced_only_when_the_company_name_is_typed() {
+    let mut db = demo();
+    assert!(!db.replacing_needs_name(), "the untouched demo is replaced without the name");
+    let cmd = edited(&db, EntityKind::Customer, db.customers[0].id, "notes", json!("Called back"));
+    run(&mut db, "admin", cmd);
+    assert!(db.replacing_needs_name());
+    let name = db.settings.company_name.clone();
+    let e = refused(&mut db, "admin", Command::ClearAll { confirm: String::new() });
+    assert!(e.contains(&name), "{e}");
+    refused(&mut db, "admin", Command::ClearAll { confirm: "something else".into() });
+    let backup = db.clone();
+    refused(&mut db, "admin", Command::Import { data: Box::new(backup.clone()), confirm: String::new() });
+    let mut restored = db.clone();
+    run(&mut restored, "admin", Command::Import { data: Box::new(backup), confirm: name.to_uppercase() });
+
+    let mut relaxed = db.clone();
+    change_settings(&mut relaxed, |s| s.allow_start_fresh_with_postings = true);
+    run(&mut relaxed, "admin", Command::ClearAll { confirm: String::new() });
+    run(&mut db, "admin", Command::ClearAll { confirm: name });
+    assert!(db.customers.is_empty());
+}
+
+#[test]
+fn documents_of_posted_records_stay_with_the_books() {
+    let mut db = demo();
+    let invoice = draft_invoice(&mut db, 70.0);
+    let scan = received("signed.pdf", DocCategory::Other, b"%PDF-1.4 signed invoice");
+    let on_draft = run(&mut db, "emma", Command::Attach { kind: EntityKind::Invoice, id: invoice, file: scan.clone() }).id.unwrap();
+    run(&mut db, "emma", Command::Delete { kind: EntityKind::Attachment, id: on_draft });
+    let doc = run(&mut db, "emma", Command::Attach { kind: EntityKind::Invoice, id: invoice, file: scan }).id.unwrap();
+    run(&mut db, "emma", Command::PostInvoice { id: invoice });
+    let e = refused(&mut db, "emma", Command::Delete { kind: EntityKind::Attachment, id: doc });
+    assert!(e.contains("kept with the books"), "{e}");
+    refused(&mut db, "admin", Command::Delete { kind: EntityKind::Attachment, id: doc });
+    change_settings(&mut db, |s| s.admins_delete_posted_documents = true);
+    refused(&mut db, "emma", Command::Delete { kind: EntityKind::Attachment, id: doc });
+    run(&mut db, "admin", Command::Delete { kind: EntityKind::Attachment, id: doc });
     assert_sound(&db);
 }

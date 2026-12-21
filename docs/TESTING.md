@@ -115,6 +115,16 @@ must pass validation, and the integrity check must find nothing critical.
 | `expense_claims_are_seen_by_their_owner_…` | Employees see their own claims, managers their team's, HR and finance all; managers approve only their team's; receipts follow the claim. |
 | `interviewers_see_their_own_interviews_…` | An interviewer outside recruiting gets their own interviews and only the candidate's name and job, also in the changes sent to their screen. |
 | `a_broken_backup_is_refused_and_nothing_changes` | A backup with broken links is refused, and the current data stays as it was. |
+| `managers_decide_the_time_off_of_their_team_only` | A manager approves and rejects only the time off of their team (and sees only those requests to decide); HR and administrators decide all; the company setting lets managers decide anyone's. |
+| `a_transfer_moves_stock_between_warehouses_without_a_posting` | Completing a transfer moves the goods at their average cost with no journal entry; a transfer larger than the stock is refused and moves nothing; a done transfer is locked and is undone by a counter-transfer. |
+| `transfers_in_two_steps_show_goods_in_transit` | With *ship and receive* on, shipped goods are in transit (not in either warehouse) until received; a shipment can be taken back; the integrity check stays clean. |
+| `documents_are_numbered_when_posted_in_the_company_format` | Drafts have no number; invoices get the next number of the company's format when posted, in the order of posting; a deleted draft uses none; a format without `{seq}` is refused; bills and vendor credit notes have their own sequences. |
+| `cancelling_a_posted_invoice_issues_a_numbered_credit_note` | Cancelling a posted invoice issues a credit note with the next credit note number and date and reverses the receivable; a draft is cancelled without one. |
+| `a_credit_note_without_goods_lowers_what_the_customer_owes` | A credit-only note (two hours not delivered) gets a credit note number, settles that much of the invoice, moves no stock and is issued once. |
+| `vendor_credit_notes_settle_bills_and_are_refunded` | A vendor credit note settles its bill, keeps the rest on 1450 (input VAT goes down), is set against the vendor's next open bill or refunded into the bank; a used one cannot be cancelled; a bill below zero points to the credit note. |
+| `approved_expense_claims_are_paid_out_separately_or_with_the_salaries` | Only approved claims are paid, once, from the bank against 2400; with the setting, salaries pay the approved claims of the month. |
+| `posted_books_are_replaced_only_when_the_company_name_is_typed` | Start fresh and a backup import over posted books need the company name (any case), not for the untouched demo or when the setting allows it. |
+| `documents_of_posted_records_stay_with_the_books` | A document on a draft can be deleted; once the invoice is posted nobody can delete it, unless the setting lets administrators. |
 
 ### 2. Robustness: `core/tests/robustness.rs`
 

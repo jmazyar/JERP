@@ -27,6 +27,7 @@ pub enum Page {
     Products,
     Stock,
     StockMoves,
+    Transfers,
     Warehouses,
     Boms,
     WorkOrders,
@@ -80,6 +81,13 @@ pub enum Page {
     // operations & data health
     Integrity,
     ServerConsole,
+    // people: history, holidays, working time, certificates, leavers, org chart
+    EmploymentHistory,
+    Holidays,
+    WorkingTime,
+    Trainings,
+    Leavers,
+    OrgChart,
 }
 
 pub struct PageInfo {
@@ -90,10 +98,10 @@ pub struct PageInfo {
 }
 
 impl Page {
-    pub const ALL: [Page; 66] = [
+    pub const ALL: [Page; 73] = [
         Page::Dashboard, Page::Leads, Page::Opportunities, Page::Customers, Page::Contacts,
         Page::Activities, Page::Campaigns, Page::Forecast, Page::Cases, Page::SalesOrders, Page::Vendors,
-        Page::PurchaseOrders, Page::Products, Page::Stock, Page::StockMoves, Page::Warehouses,
+        Page::PurchaseOrders, Page::Products, Page::Stock, Page::StockMoves, Page::Transfers, Page::Warehouses,
         Page::Boms, Page::WorkOrders, Page::Invoices, Page::Bills, Page::Payments, Page::Journal,
         Page::Accounts, Page::CostCenters, Page::Reports, Page::Assets, Page::Employees,
         Page::Departments, Page::Leave, Page::Expenses, Page::Payroll, Page::PayItems, Page::PayrollRules, Page::Pipeline, Page::Jobs,
@@ -103,6 +111,7 @@ impl Page {
         Page::Returns, Page::Quotas, Page::Knowledge, Page::Requisitions, Page::Planning,
         Page::Inspections, Page::Equipment, Page::Maintenance, Page::Bank, Page::Budgets, Page::Reviews,
         Page::Offers, Page::EmailTemplates, Page::RecruitingReports, Page::Integrity, Page::ServerConsole,
+        Page::EmploymentHistory, Page::Holidays, Page::WorkingTime, Page::Trainings, Page::Leavers, Page::OrgChart,
     ];
 
     pub fn info(self) -> PageInfo {
@@ -124,6 +133,7 @@ impl Page {
             Page::Products => i("products", "Products", "box", M::Inventory),
             Page::Stock => i("stock", "Stock levels", "bars", M::Inventory),
             Page::StockMoves => i("stock-moves", "Stock moves", "arrows", M::Inventory),
+            Page::Transfers => i("transfers", "Stock transfers", "truck", M::Inventory),
             Page::Warehouses => i("warehouses", "Warehouses", "warehouse", M::Inventory),
             Page::Boms => i("boms", "Bills of materials", "layers", M::Manufacturing),
             Page::WorkOrders => i("work-orders", "Work orders", "factory", M::Manufacturing),
@@ -176,6 +186,12 @@ impl Page {
             // Finance people check the figures; administrators see it anyway.
             Page::Integrity => i("integrity", "Data integrity", "shield-check", M::Finance),
             Page::ServerConsole => i("server", "Server console", "server", M::Admin),
+            Page::EmploymentHistory => i("employment-history", "Employment history", "history", M::Hr),
+            Page::Holidays => i("holidays", "Holiday calendar", "sun", M::Hr),
+            Page::WorkingTime => i("working-time", "Working time", "clock", M::Hr),
+            Page::Trainings => i("trainings", "Training & certificates", "badge-check", M::Hr),
+            Page::Leavers => i("leavers", "Leavers", "logout", M::Hr),
+            Page::OrgChart => i("org-chart", "Org chart", "sitemap", M::Hr),
         }
     }
 
@@ -186,7 +202,10 @@ impl Page {
 
     /// May this role open the page?
     pub fn allowed(self, role: Role) -> bool {
-        role.can(self.info().module) && (self != Page::Reviews || role.sees(EntityKind::Review))
+        role.can(self.info().module)
+            && (self != Page::Reviews || role.sees(EntityKind::Review))
+            // Pay and contracts, and leavers: HR (and administrators).
+            && (!matches!(self, Page::EmploymentHistory | Page::Leavers) || matches!(role, Role::Admin | Role::Hr | Role::Manager | Role::Accountant))
     }
 
     pub fn from_slug(slug: &str) -> Option<Page> {
@@ -210,6 +229,7 @@ impl Page {
             E::Product => Page::Products,
             E::Warehouse => Page::Warehouses,
             E::StockMove => Page::StockMoves,
+            E::Transfer => Page::Transfers,
             E::Bom => Page::Boms,
             E::WorkOrder => Page::WorkOrders,
             E::Account => Page::Accounts,
@@ -247,6 +267,11 @@ impl Page {
             E::BankTransaction => Page::Bank,
             E::Budget => Page::Budgets,
             E::Review => Page::Reviews,
+            E::Employment => Page::EmploymentHistory,
+            E::Holiday => Page::Holidays,
+            E::Attendance => Page::WorkingTime,
+            E::Training => Page::Trainings,
+            E::Termination => Page::Leavers,
             E::Comment | E::Attachment => Page::Dashboard,
         }
     }
@@ -266,11 +291,17 @@ pub fn nav_groups() -> Vec<(&'static str, Vec<Page>)> {
         ),
         ("Service", vec![Cases, Knowledge]),
         ("Purchasing", vec![Requisitions, Vendors, PurchaseOrders]),
-        ("Inventory", vec![Products, Stock, StockMoves, Warehouses]),
+        ("Inventory", vec![Products, Stock, StockMoves, Transfers, Warehouses]),
         ("Manufacturing", vec![Planning, Boms, WorkOrders, Inspections]),
         ("Maintenance", vec![Equipment, Maintenance]),
         ("Finance", vec![Invoices, Bills, Payments, Bank, Journal, Accounts, CostCenters, Budgets, Reports, Assets]),
-        ("People", vec![Employees, Departments, Leave, Expenses, Reviews, Payroll, PayItems, PayrollRules]),
+        (
+            "People",
+            vec![
+                Employees, OrgChart, Departments, Leave, Holidays, WorkingTime, Expenses, Reviews, Trainings, EmploymentHistory, Leavers, Payroll,
+                PayItems, PayrollRules,
+            ],
+        ),
         ("Recruiting", vec![Pipeline, Jobs, Candidates, Interviews, Offers, EmailTemplates, RecruitingReports, Careers]),
         ("Projects", vec![Projects, Board, Timesheets]),
         ("Administration", vec![Users, Settings, Data, Audit, Integrity, ServerConsole]),
@@ -359,6 +390,26 @@ pub enum Modal {
     Import {
         kind: ImportKind,
     },
+    /// Ask before replacing posted books: the button works once the
+    /// administrator typed `expected` (the company name); `cmd` makes the
+    /// command from what they typed.
+    TypeToConfirm {
+        title: String,
+        message: String,
+        expected: String,
+        confirm: String,
+        cmd: Arc<dyn Fn(String) -> Command + Send + Sync>,
+        base: u64,
+    },
+    /// E-mail a document (company server).
+    SendDocument {
+        doc: jerp_core::DocMail,
+        id: Id,
+    },
+    /// The signed-in user's choice of notifications.
+    Notifications,
+    /// Two-factor sign-in of the signed-in user (company server).
+    TwoFactor,
     /// Ask before an action that is not a data command (e.g. a server
     /// administration request); `action` runs on confirm.
     Ask {
@@ -378,15 +429,17 @@ pub fn interviews_only(user: &User, d: &Database) -> bool {
 
 /// May this role create, change and delete records of `kind`? (same rule as the engine)
 pub fn can_edit(role: Role, kind: EntityKind) -> bool {
-    let people = matches!(kind, EntityKind::Employee | EntityKind::Department | EntityKind::Review);
-    role.can(kind.module()) && (!people || role.manages_people())
+    let people = matches!(kind, EntityKind::Employee | EntityKind::Department | EntityKind::Review | EntityKind::Holiday);
+    // Pay, contracts and leavers: HR only.
+    let hr_only = matches!(kind, EntityKind::Employment | EntityKind::Termination);
+    role.can(kind.module()) && (!people || role.manages_people()) && (!hr_only || matches!(role, Role::Admin | Role::Hr))
 }
 
 /// For records that `user` may only enter for themselves: the field that names
 /// the person, and the user's own value for it. (same rule as the engine)
 pub fn own_field(user: &User, kind: EntityKind) -> Option<(&'static str, Option<Id>)> {
     match kind {
-        EntityKind::LeaveRequest | EntityKind::ExpenseClaim if !user.role.manages_people() => {
+        EntityKind::LeaveRequest | EntityKind::ExpenseClaim | EntityKind::Attendance | EntityKind::Training if !user.role.manages_people() => {
             Some(("employee_id", user.employee_id))
         }
         EntityKind::TimeEntry if !user.role.names_project_managers() => Some(("employee_id", user.employee_id)),
@@ -691,6 +744,10 @@ impl AppState {
                     on_ok(outcome);
                 }
                 Err(e) => {
+                    if let Some(msg) = self.special_refusal(&e) {
+                        self.toast(false, msg);
+                        return;
+                    }
                     // Company server: the session ended (idle, new password, restored backup, restart).
                     if api::session_expired(&e) {
                         self.session_ended("Your session has ended. Please sign in again.");
@@ -743,9 +800,28 @@ impl AppState {
         self.refresh();
     }
 
+    /// A refusal that asks the user to act first (company server): the
+    /// role must use two-factor sign-in, or the password has expired. Opens
+    /// the dialog for it and returns the message without its marker.
+    pub fn special_refusal(self, error: &str) -> Option<String> {
+        if let Some(msg) = error.strip_prefix("TWO_FACTOR_SETUP:") {
+            self.modal.set(Some(Modal::TwoFactor));
+            return Some(msg.trim().to_string());
+        }
+        let msg = error.strip_prefix("PASSWORD_EXPIRED:")?;
+        if let Some(u) = self.user.get_untracked() {
+            self.modal.set(Some(Modal::Password { user_id: u.id, name: u.username.clone(), base: api::rev(), refresh: None }));
+        }
+        Some(msg.trim().to_string())
+    }
+
     /// A request failed: sign out when the session has ended, else show the error.
     pub fn fail(self, error: impl Into<String>) {
         let error = error.into();
+        if let Some(msg) = self.special_refusal(&error) {
+            self.toast(false, msg);
+            return;
+        }
         if api::session_expired(&error) {
             self.session_ended("Your session has ended. Please sign in again.");
         } else {

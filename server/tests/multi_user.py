@@ -313,10 +313,13 @@ def main():
     check(status == 200, "an older screen can still save a record nobody else changed")
 
     print("Workflow actions on a changed record")
-    leave = next((l for l in admin.load()["leave_requests"] if l["status"] == "Pending"), None)
+    # Time off of someone in hannah's team: managers decide only their team's.
+    hannah_emp = next(u["employee_id"] for u in db["users"] if u["username"] == "hannah")
+    team = {e["id"] for e in db["employees"] if e["manager_id"] == hannah_emp}
+    leave = next((l for l in admin.load()["leave_requests"] if l["status"] == "Pending" and l["employee_id"] in team), None)
     if leave is None:
         status, out = admin.run({"type": "Save", "kind": "LeaveRequest", "record": {
-            "id": 0, "employee_id": db["employees"][0]["id"], "kind": "Sick",
+            "id": 0, "employee_id": min(team), "kind": "Sick",
             "start_date": "2027-02-01", "end_date": "2027-02-01", "days": 1}}, admin.rev)
         leave = next(l for l in admin.load()["leave_requests"] if l["id"] == out["outcome"]["id"])
     opened = hannah.load() and hannah.rev
@@ -543,7 +546,12 @@ def main():
     before_import = safety_backups()
     status, body = watcher.run({"type": "Import", "data": json.loads(backup)})
     check(status == 400 and safety_backups() == before_import, f"only an administrator can import, and no safety backup is written ({status})")
+    # The books hold posted entries: replacing them needs the company name typed.
     status, body = restorer.run({"type": "Import", "data": json.loads(backup)})
+    check(status != 200 and "type" in str(body), f"restoring over posted books without the company name is refused ({status})")
+    before_import = safety_backups()
+    company = json.loads(backup)["settings"]["company_name"] or "DELETE"
+    status, body = restorer.run({"type": "Import", "data": json.loads(backup), "confirm": company})
     check(status == 200, "the backup is restored")
     check(watcher.call("session")[2] == "null" and restorer.call("session")[2] == "null", "everybody has to sign in again")
     restorer.login("admin", "admin")

@@ -25,13 +25,18 @@
 <img src="../screenshots/mobile.png" alt="Approving time off on a phone" width="100%"/>
 
 1. The employee, or HR on their behalf, opens **Time off → New** and enters the type, dates and number of days. From an employee you can also click **Request time off**.
-2. A manager or HR opens the request and clicks **Approve** or **Reject**.
+2. A manager or HR opens the request (or **Approvals**) and clicks **Approve** or **Reject**. A manager decides the time off of their team only: everyone who reports to them, directly or through others. HR and administrators decide all requests. An administrator can let managers decide anyone's time off under [Company settings → Approval rules](administration.md#approval-rules). **Approvals**, the dashboard and the counter next to **Time off** show only the requests you may decide.
 3. Vacation is checked against the remaining allowance for that year. JERP refuses to approve more days than are left. Leave over New Year counts in both years: the days are split by the working days in each year, and each part must fit that year's allowance.
 
 ### Expenses
 
 1. **Expenses → New**: date, category, amount and description.
-2. The approver clicks **Approve**, which books the expense and the amount owed to the employee, or **Reject**.
+2. The approver clicks **Approve**, which books the expense and the amount owed to the employee (*6300 Travel and expenses* against *2400 Employee reimbursements*), or **Reject**.
+3. The employee gets the money back. **Company settings → Approved expense claims are paid** decides how:
+   - **Separately** (the default): finance clicks **Pay out** on the approved claim. JERP registers a payment from the bank account to the employee (reimbursements against the bank), which bank reconciliation can match.
+   - **With the next salary payment**: **Pay salaries** pays the approved claims dated up to the end of that month together with the net salaries, and the salary payment file lists each claim as a transfer to the employee's bank account. **Pay out** still pays a single claim at once (for a leaver, say).
+
+   A paid claim shows the status *Paid* and the date in **Paid on**; its documents (receipts) are then kept with the books.
 
 ### Performance reviews
 

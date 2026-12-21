@@ -136,5 +136,29 @@ pub(super) fn check(db: &Database) -> AreaReport {
             );
         }
     }
+    // Employee reimbursements (2400): what approved claims still owe the employees.
+    if let Some(balance) = super::Ledger::new(db).net_credit("2400") {
+        r.checked += 1;
+        let owed = money::sum(db.expense_claims.iter().filter(|c| c.to_pay()).map(|c| c.amount));
+        if !money::same(owed, balance) {
+            r.add(
+                Finding::new(
+                    Severity::Warning,
+                    AREA,
+                    format!("Approved expense claims not paid yet add up to {}, but account 2400 shows {}.", amount(owed), amount(balance)),
+                )
+                .labelled("Account 2400")
+                .amounts(owed, balance)
+                .fix("Pay claims with Pay out on the claim (or with the salaries), not with a journal entry by hand; correct an entry by hand with a correcting journal entry."),
+            );
+        }
+    }
+    for c in db.expense_claims.iter().filter(|c| !c.paid_on.is_empty() && c.status != Approval::Approved) {
+        r.add(
+            Finding::new(Severity::Warning, AREA, format!("Expense claim {} is marked paid on {} but is {}.", c.number, c.paid_on, c.status))
+                .on(c)
+                .fix("Report it; only approved claims are paid out."),
+        );
+    }
     r
 }

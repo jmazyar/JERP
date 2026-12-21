@@ -160,15 +160,30 @@ fn Login() -> impl IntoView {
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
     let signing_in = RwSignal::new(false);
+    // Two-factor sign-in: the code field appears when the server asks for it.
+    let code = RwSignal::new(String::new());
+    let need_code = RwSignal::new(false);
+    // Company server: forgotten passwords, and the form of a reset link.
+    let reset_offered = RwSignal::new(false);
+    let forgot = RwSignal::new(false);
+    let reset = RwSignal::new(crate::account::reset_token());
+    let info = RwSignal::new(None::<String>);
+    if api::is_server() {
+        leptos::task::spawn_local(async move {
+            let offered = crate::account::password_reset_offered().await;
+            let _ = reset_offered.try_set(offered);
+        });
+    }
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         if signing_in.get_untracked() {
             return;
         }
-        let (u, p) = (username.get_untracked(), password.get_untracked());
+        let (u, p, c) = (username.get_untracked(), password.get_untracked(), code.get_untracked());
         signing_in.set(true);
+        info.set(None);
         leptos::task::spawn_local(async move {
-            match api::login(&u, &p).await {
+            match api::login(&u, &p, &c).await {
                 Ok((user, db)) => {
                     error.set(None);
                     signing_in.set(false);
@@ -177,7 +192,14 @@ fn Login() -> impl IntoView {
                     st.login(user);
                 }
                 Err(e) => {
-                    error.set(Some(e));
+                    match crate::account::two_factor_asked(&e) {
+                        Some(msg) => {
+                            need_code.set(true);
+                            code.set(String::new());
+                            error.set(Some(if msg.is_empty() { "Enter the code from your authenticator app.".into() } else { msg }));
+                        }
+                        None => error.set(Some(e)),
+                    }
                     signing_in.set(false);
                 }
             }
@@ -207,7 +229,7 @@ fn Login() -> impl IntoView {
                 </div>
             </div>
             <div class="login-panel">
-                <form class="login-card" on:submit=submit>
+                <form class="login-card" on:submit=submit style:display=move || if forgot.get() || reset.with(Option::is_some) { "none" } else { "flex" }>
                     <h2>"Welcome back"</h2>
                     <p class="muted">"Sign in to your workspace"</p>
                     <label class="field">
@@ -218,6 +240,15 @@ fn Login() -> impl IntoView {
                         <span class="label">"Password"</span>
                         <input type="password" autocomplete="current-password" prop:value=move || password.get() on:input=move |ev| password.set(event_target_value(&ev))/>
                     </label>
+                    {move || need_code.get().then(|| view! {
+                        <label class="field">
+                            <span class="label">"Code from your authenticator app"</span>
+                            <input type="text" inputmode="numeric" autocomplete="one-time-code" required autofocus
+                                prop:value=move || code.get() on:input=move |ev| code.set(event_target_value(&ev))/>
+                            <span class="muted small">"Lost your phone? Enter one of your recovery codes instead."</span>
+                        </label>
+                    })}
+                    {move || info.get().map(|t| view! { <div class="form-info" role="status"><Icon name="check"/>{t}</div> })}
                     {move || error.get().map(|e| view! { <div class="form-error" role="alert"><Icon name="alert"/>{e}</div> })}
                     <button type="submit" class="btn primary block" disabled=move || signing_in.get()>
                         {move || if signing_in.get() { "Signing in…" } else { "Sign in" }}
@@ -235,10 +266,17 @@ fn Login() -> impl IntoView {
                             </div>
                         </div>
                     })}
+                    {move || reset_offered.get().then(|| view! {
+                        <button type="button" class="link-btn center" on:click=move |_| { error.set(None); info.set(None); forgot.set(true); }>
+                            <Icon name="key"/>" Forgot password?"
+                        </button>
+                    })}
                     <button type="button" class="link-btn center" on:click=move |_| st.show_careers.set(true)>
                         <Icon name="globe"/>" View our careers page"
                     </button>
                 </form>
+                {move || forgot.get().then(|| view! { <crate::account::ForgotPassword open=forgot info=info/> })}
+                {move || reset.get().map(|token| view! { <crate::account::ResetPassword token=token open=reset info=info/> })}
                 {api::desktop_home().map(|_| view! {
                     <button type="button" class="link-btn center" on:click=move |_| api::use_device_data()>
                         <Icon name="undo"/>" Use this device's data instead"
@@ -314,6 +352,7 @@ fn page_view(page: Page) -> AnyView {
         Page::Products => view! { <EntityPage kind=E::Product/> }.into_any(),
         Page::Stock => view! { <StockPage/> }.into_any(),
         Page::StockMoves => view! { <EntityPage kind=E::StockMove/> }.into_any(),
+        Page::Transfers => view! { <EntityPage kind=E::Transfer/> }.into_any(),
         Page::Warehouses => view! { <EntityPage kind=E::Warehouse/> }.into_any(),
         Page::Boms => view! { <EntityPage kind=E::Bom/> }.into_any(),
         Page::WorkOrders => view! { <EntityPage kind=E::WorkOrder/> }.into_any(),
@@ -380,8 +419,14 @@ fn nav_badge(d: &jerp_core::Database, page: Page, today: &str, user: Option<&jer
             .count(),
         Page::Leads => d.leads.iter().filter(|l| l.status == LeadStatus::New).count(),
         Page::Cases => d.cases.iter().filter(|c| c.is_open() && !c.due_date.is_empty() && c.due_date.as_str() < today).count(),
-        Page::Leave => d.leave_requests.iter().filter(|l| l.status == Approval::Pending).count(),
-        Page::Expenses => d.expense_claims.iter().filter(|e| e.status == Approval::Pending).count(),
+        // What the user may decide, as on the approvals page.
+        Page::Leave => user.map_or(0, |u| {
+            d.leave_requests.iter().filter(|l| l.status == Approval::Pending && d.may_reject(u, EntityKind::LeaveRequest, l.id)).count()
+        }),
+        Page::Expenses => user.map_or(0, |u| {
+            d.expense_claims.iter().filter(|e| e.status == Approval::Pending && d.may_reject(u, EntityKind::ExpenseClaim, e.id)).count()
+        }),
+        Page::Transfers => d.transfers.iter().filter(|t| t.status == jerp_core::TransferStatus::InTransit).count(),
         Page::Pipeline => d.candidates.iter().filter(|c| c.stage == Stage::Applied).count(),
         Page::Invoices => d
             .invoices
@@ -500,6 +545,7 @@ fn Topbar() -> impl IntoView {
                 <button class="icon-btn" title="Toggle dark mode" aria-label="Toggle dark mode" on:click=move |_| st.dark.update(|d| *d = !*d)>
                     {move || if st.dark.get() { view! { <Icon name="sun"/> }.into_any() } else { view! { <Icon name="moon"/> }.into_any() }}
                 </button>
+                <crate::account::Bell/>
                 <div class="user-menu">
                     <button class="user-chip" aria-label="Account menu" aria-haspopup="menu" aria-expanded=move || menu.get().to_string() on:click=move |_| menu.update(|m| *m = !*m)>
                         {move || view! { <Avatar name=name()/> }}
@@ -510,6 +556,10 @@ fn Topbar() -> impl IntoView {
                         <div class="menu-scrim" on:click=move |_| menu.set(false)></div>
                         <div class="dropdown">
                             <button on:click=change_pw><Icon name="key"/><span>"Change password"</span></button>
+                            <button on:click=move |_| { menu.set(false); st.modal.set(Some(Modal::Notifications)); }><Icon name="bell"/><span>"Notifications"</span></button>
+                            {api::is_server().then(|| view! {
+                                <button on:click=move |_| { menu.set(false); st.modal.set(Some(Modal::TwoFactor)); }><Icon name="shield-check"/><span>"Two-factor sign-in"</span></button>
+                            })}
                             {st.can(Module::Recruiting).then(|| view! {
                                 <button on:click=move |_| { menu.set(false); st.go(Page::Careers); }><Icon name="globe"/><span>"Careers page"</span></button>
                             })}

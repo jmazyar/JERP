@@ -5,6 +5,8 @@ use chrono::NaiveDate;
 
 use crate::db::{Ctx, Database, Outcome};
 use crate::model::*;
+use crate::numbering::DocSeq;
+use crate::records::Hooks;
 use crate::util::*;
 use crate::money::{self, SumExact};
 
@@ -124,8 +126,8 @@ impl Database {
                 .invoices
                 .iter()
                 .filter(|d| d.status == InvoiceStatus::Draft && closes(&d.date))
-                .map(|d| d.number.clone())
-                .chain(self.bills.iter().filter(|d| d.status == InvoiceStatus::Draft && closes(&d.date)).map(|d| d.number.clone()))
+                .map(|d| format!("invoice {}", d.title()))
+                .chain(self.bills.iter().filter(|d| d.status == InvoiceStatus::Draft && closes(&d.date)).map(|d| format!("bill {}", d.title())))
                 .chain(self.journal_entries.iter().filter(|d| d.status == DocStatus::Draft && closes(&d.date)).map(|d| d.number.clone()))
                 .collect();
             if !drafts.is_empty() {
@@ -221,7 +223,7 @@ impl Database {
     }
 
     pub fn post_invoice(&mut self, id: Id) -> Result<Outcome, String> {
-        let inv = self.get::<Invoice>(id).cloned().ok_or("Invoice not found")?;
+        let mut inv = self.get::<Invoice>(id).cloned().ok_or("Invoice not found")?;
         if inv.status != InvoiceStatus::Draft {
             return Err("Only draft invoices can be posted".into());
         }
@@ -231,9 +233,15 @@ impl Database {
         let (sub, tax, total) = totals(&inv.lines);
         if money::cents(total) <= 0 {
             return Err(format!(
-                "{} totals {total:.2}: an invoice must come to more than zero. Money owed back to a customer is a credit note (a customer return).",
-                inv.number
+                "{} totals {total:.2}: an invoice must come to more than zero. Money owed back to a customer is a credit note (Credit note on the invoice, or a customer return).",
+                inv.title()
             ));
+        }
+        // The number is given now, in the order invoices are posted. One that
+        // already has a number (from an older version) keeps it.
+        if inv.number.trim().is_empty() {
+            self.check_open(&inv.date)?;
+            inv.number = self.next_doc_number(DocSeq::Invoice, &inv.date);
         }
         let customer = inv.customer_id.map(|c| self.title_of(EntityKind::Customer, c)).unwrap_or_default();
         let lines = vec![
@@ -243,6 +251,7 @@ impl Database {
         ];
         let je = self.post_je(&inv.date, &format!("Invoice {} · {customer}", inv.number), "Sales", &inv.number, lines)?;
         if let Some(i) = self.get_mut::<Invoice>(id) {
+            i.number = inv.number.clone();
             i.status = InvoiceStatus::Posted;
             i.journal_id = je;
         }
@@ -250,7 +259,7 @@ impl Database {
     }
 
     pub fn post_bill(&mut self, id: Id) -> Result<Outcome, String> {
-        let bill = self.get::<Bill>(id).cloned().ok_or("Bill not found")?;
+        let mut bill = self.get::<Bill>(id).cloned().ok_or("Bill not found")?;
         if bill.status != InvoiceStatus::Draft {
             return Err("Only draft bills can be posted".into());
         }
@@ -260,9 +269,17 @@ impl Database {
         let (sub, tax, total) = totals(&bill.lines);
         if money::cents(total) <= 0 {
             return Err(format!(
-                "{} totals {total:.2}: a bill must come to more than zero. Ask the vendor for a credit note instead of entering negative lines.",
-                bill.number
+                "{} totals {total:.2}: a bill must come to more than zero. For money the vendor owes you, enter the vendor's credit note: a new vendor bill with Vendor credit note ticked (against the bill it corrects, or on its own).",
+                bill.title()
             ));
+        }
+        if bill.number.trim().is_empty() {
+            self.check_open(&bill.date)?;
+            let seq = if bill.credit_note { DocSeq::VendorCredit } else { DocSeq::Bill };
+            bill.number = self.next_doc_number(seq, &bill.date);
+        }
+        if bill.credit_note {
+            return self.post_vendor_credit(bill, sub, tax, total);
         }
         let debit = if bill.purchase_order_id.is_some() {
             self.acct("2050")?
@@ -276,10 +293,192 @@ impl Database {
         let lines = vec![(debit, sub, 0.0), (self.acct("1400")?, tax, 0.0), (self.acct("2000")?, 0.0, total)];
         let je = self.post_je(&bill.date, &format!("Bill {} · {vendor}", bill.number), "Purchasing", &bill.number, lines)?;
         if let Some(b) = self.get_mut::<Bill>(id) {
+            b.number = bill.number.clone();
             b.status = InvoiceStatus::Posted;
             b.journal_id = je;
         }
         Ok(Outcome::new(format!("{} posted", bill.number), Some(EntityKind::Bill), Some(id)))
+    }
+
+    /// Post a vendor's credit note: it first settles what the bill it credits
+    /// still has open (accounts payable); the rest stays as a credit with the
+    /// vendor (account 1450) until it is set against other bills or the
+    /// vendor pays it back ([`Database::settle_vendor_credit`]).
+    fn post_vendor_credit(&mut self, credit: Bill, sub: f64, tax: f64, total: f64) -> Result<Outcome, String> {
+        let id = credit.id;
+        let target = credit.credits_bill_id.and_then(|b| self.get::<Bill>(b)).cloned();
+        if let Some(b) = &target {
+            if b.status == InvoiceStatus::Draft || b.status == InvoiceStatus::Cancelled || b.credit_note {
+                return Err(format!("Bill {} is not posted: there is nothing to credit. Post it first, or remove it from the credit note.", b.title()));
+            }
+        }
+        // What it credits: its own account, or the credited bill's costs.
+        let account = match credit.expense_account_id.filter(|a| self.get::<Account>(*a).is_some()) {
+            Some(a) => a,
+            None => match &target {
+                Some(b) if b.purchase_order_id.is_some() => self.acct("5000")?,
+                Some(b) => match b.expense_account_id.filter(|a| self.get::<Account>(*a).is_some()) {
+                    Some(a) => a,
+                    None => self.acct("6900")?,
+                },
+                None => self.acct("6900")?,
+            },
+        };
+        let applied = round2(target.as_ref().map_or(0.0, |b| b.open_amount().min(total).max(0.0)));
+        let kept = round2(total - applied);
+        let mut lines = vec![(account, 0.0, sub), (self.acct("1400")?, 0.0, tax)];
+        if applied > 0.0 {
+            lines.push((self.acct("2000")?, applied, 0.0));
+        }
+        if kept > 0.0 {
+            lines.push((self.standard_acct(crate::seed::VENDOR_CREDITS)?, kept, 0.0));
+        }
+        let vendor = credit.vendor_id.map(|v| self.title_of(EntityKind::Vendor, v)).unwrap_or_default();
+        let je = self.post_je(&credit.date, &format!("Vendor credit note {} · {vendor}", credit.number), "Purchasing", &credit.number, lines)?;
+        let mut msg = format!("{} posted: credit of {total:.2}", credit.number);
+        if let Some(b) = target.as_ref().filter(|_| applied > 0.0) {
+            self.settle_bill_by_credit(b.id, applied);
+            msg = format!("{msg}, {applied:.2} set against bill {}", b.number);
+        }
+        if kept > 0.0 {
+            msg.push_str(&format!(
+                "{}{kept:.2} kept as credit with the vendor (set it against other bills or record the vendor's refund)",
+                if applied > 0.0 { "; " } else { ", " }
+            ));
+        }
+        if let Some(c) = self.get_mut::<Bill>(id) {
+            c.number = credit.number.clone();
+            c.journal_id = je;
+            c.paid = applied;
+            c.status = if same_amount(applied, total) { InvoiceStatus::Paid } else if applied > 0.0 { InvoiceStatus::Partial } else { InvoiceStatus::Posted };
+        }
+        Ok(Outcome::new(msg, Some(EntityKind::Bill), Some(id)))
+    }
+
+    /// A bill settled by `amount` of vendor credit.
+    fn settle_bill_by_credit(&mut self, bill: Id, amount: f64) {
+        if let Some(b) = self.get_mut::<Bill>(bill) {
+            b.paid = round2(b.paid + amount);
+            b.credited = round2(b.credited + amount);
+            b.status = if same_amount(b.paid, b.total()) { InvoiceStatus::Paid } else { InvoiceStatus::Partial };
+        }
+    }
+
+    /// Use what is left of a vendor credit note: set it against the vendor's
+    /// open bills, oldest due first, or (`refund`) record that the vendor
+    /// paid it back into the bank account.
+    pub(crate) fn settle_vendor_credit(&mut self, ctx: &Ctx, id: Id, refund: bool) -> Result<Outcome, String> {
+        let credit = self.get::<Bill>(id).cloned().ok_or("Vendor credit note not found")?;
+        if !credit.credit_note {
+            return Err(format!("{} is a bill, not a vendor credit note", credit.title()));
+        }
+        let left = credit.credit_left();
+        if left <= 0.0 {
+            return Err(match credit.status {
+                InvoiceStatus::Draft => "Post the credit note first".to_string(),
+                _ => format!("Nothing is left of {} to use", credit.number),
+            });
+        }
+        let vendor = credit.vendor_id.map(|v| self.title_of(EntityKind::Vendor, v)).unwrap_or_default();
+        let credits = self.standard_acct(crate::seed::VENDOR_CREDITS)?;
+        if refund {
+            let payment = Payment {
+                date: ctx.today.clone(),
+                direction: PaymentDirection::Incoming,
+                amount: left,
+                method: "Bank transfer".into(),
+                reference: credit.number.clone(),
+                ..Default::default()
+            };
+            self.book_payment(payment, credits, &format!("Refund of vendor credit {} · {vendor}", credit.number), "Purchasing", Some(&credit.number))?;
+            if let Some(c) = self.get_mut::<Bill>(id) {
+                c.paid = round2(c.paid + left);
+                c.refunded = round2(c.refunded + left);
+                c.status = InvoiceStatus::Paid;
+            }
+            return Ok(Outcome::new(format!("{left:.2} received back from {vendor} for {}", credit.number), Some(EntityKind::Bill), Some(id)));
+        }
+        let mut open: Vec<Bill> = self
+            .bills
+            .iter()
+            .filter(|b| b.vendor_id == credit.vendor_id && !b.credit_note && b.open_amount() > 0.0)
+            .cloned()
+            .collect();
+        open.sort_by_key(|b| (b.due_date.clone(), b.id));
+        if open.is_empty() {
+            return Err(format!("{vendor} has no open bills to set the credit against. When the vendor pays it back, use Refund received."));
+        }
+        let payables = self.acct("2000")?;
+        let (mut rest, mut used) = (left, Vec::new());
+        for b in open {
+            if rest <= 0.0 {
+                break;
+            }
+            let amount = round2(b.open_amount().min(rest));
+            self.post_je(&ctx.today, &format!("Vendor credit {} set against bill {}", credit.number, b.number), "Purchasing", &credit.number, vec![(payables, amount, 0.0), (credits, 0.0, amount)])?;
+            self.settle_bill_by_credit(b.id, amount);
+            rest = round2(rest - amount);
+            used.push(format!("{} ({amount:.2})", b.number));
+        }
+        let applied = round2(left - rest);
+        if let Some(c) = self.get_mut::<Bill>(id) {
+            c.paid = round2(c.paid + applied);
+            c.status = if same_amount(c.paid, c.total()) { InvoiceStatus::Paid } else { InvoiceStatus::Partial };
+        }
+        let mut msg = format!("{applied:.2} of {} set against {}", credit.number, used.join(", "));
+        if rest > 0.0 {
+            msg.push_str(&format!("; {rest:.2} is still left"));
+        }
+        Ok(Outcome::new(msg, Some(EntityKind::Bill), Some(id)))
+    }
+
+    /// Pay approved expense claims out to the employees from the bank
+    /// (none named: all that are waiting). Each claim is one payment, so its
+    /// bank line can be matched.
+    pub(crate) fn pay_expenses(&mut self, ctx: &Ctx, ids: &[Id], date: &str) -> Result<Outcome, String> {
+        let date = match date.trim() {
+            "" => ctx.today.clone(),
+            d => canonical_date(d).ok_or_else(|| format!("'{d}' is not a valid payment date; enter it like 2026-12-31"))?,
+        };
+        let claims: Vec<ExpenseClaim> = if ids.is_empty() {
+            self.expense_claims.iter().filter(|c| c.to_pay()).cloned().collect()
+        } else {
+            let mut list = Vec::new();
+            for id in ids {
+                let c = self.get::<ExpenseClaim>(*id).cloned().ok_or_else(|| format!("Expense claim #{id} not found"))?;
+                if !c.paid_on.is_empty() {
+                    return Err(format!("{} was already paid on {}", c.number, c.paid_on));
+                }
+                if !c.to_pay() {
+                    return Err(format!("{} is not approved, so it cannot be paid", c.number));
+                }
+                if !list.iter().any(|x: &ExpenseClaim| x.id == c.id) {
+                    list.push(c);
+                }
+            }
+            list
+        };
+        if claims.is_empty() {
+            return Err("No approved expense claims are waiting to be paid".into());
+        }
+        let total = self.pay_claims(&claims, &date, "HR")?;
+        let what = if claims.len() == 1 { claims[0].number.clone() } else { format!("{} expense claims", claims.len()) };
+        Ok(Outcome::new(format!("{what} paid out: {total:.2}"), Some(EntityKind::ExpenseClaim), claims.first().filter(|_| claims.len() == 1).map(|c| c.id)))
+    }
+
+    /// Pay claims from the bank and mark them paid; returns the total.
+    pub(crate) fn pay_claims(&mut self, claims: &[ExpenseClaim], date: &str, source: &str) -> Result<f64, String> {
+        let reimbursements = self.acct("2400")?;
+        let mut total = 0.0;
+        for c in claims {
+            let who = c.employee_id.map(|e| self.title_of(EntityKind::Employee, e)).unwrap_or_default();
+            self.pay_out(date, c.amount, reimbursements, &format!("Expense claim {} · {who}", c.number), source, &c.number)?;
+            if let Some(x) = self.get_mut::<ExpenseClaim>(c.id) {
+                x.paid_on = date.to_string();
+            }
+            total = money::add(total, c.amount);
+        }
+        Ok(round2(total))
     }
 
     #[allow(clippy::too_many_arguments)]

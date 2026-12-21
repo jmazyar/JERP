@@ -137,12 +137,16 @@ When you pick a product on a quote, order or invoice for that customer, the pric
 2. **Receive goods** when the parcel arrives. Products go back into stock at their current cost, and the value is booked back from cost of goods sold to inventory. Goods on an invoice you wrote directly, without a sales order, never left stock in JERP, so stock stays as it is.
 <img src="../screenshots/returns.png" alt="A credited customer return in its side panel" width="100%"/>
 
-3. **Issue credit note.** The credit first settles what the invoice still has open (its status follows: *Partial* or *Paid*). Whatever is left becomes the customer's **credit** (account 2150 *Customer credits*). No money leaves the bank at this point. Returns of services only can be credited right away. A return without an invoice is an exception: only a manager or administrator can credit it.
+3. **Issue credit note.** The credit first settles what the invoice still has open (its status follows: *Partial* or *Paid*). Whatever is left becomes the customer's **credit** (account 2150 *Customer credits*). No money leaves the bank at this point. Returns of services only can be credited right away. The credit note gets its number from the credit note sequence (for example *CN-2026-00004*, see [Document numbers](finance.md#document-numbers)). A return without an invoice is an exception: only a manager or administrator can credit it.
    *Example:* invoice 1,000, the customer paid 800, goods worth 300 come back: 200 settles the invoice (now *Paid*), and 100 is kept as customer credit.
 4. **Refund to customer** (managers and administrators, but not whoever issued the credit note; see [Approval rules](administration.md#approval-rules)) pays the customer credit back from the bank, once. Use it only when the customer wants the money rather than the credit. A refund never exceeds what the customer actually paid on the invoice, minus earlier refunds on it: a credit for an unpaid invoice is never paid out.
 5. **Print credit note** gives a printable credit note for the customer.
 
 An invoice with returns cannot be cancelled: cancel its draft returns first, and for goods already received issue the credit note instead. Receiving and crediting a return also check its invoice again: a return whose invoice is cancelled or not posted is refused.
+
+**A credit note without goods.** For a price reduction, a service not delivered or a goodwill credit, use **Credit note** on the posted invoice. It opens a return marked **Credit note only**, with the invoice's lines: lower the quantities or prices to what you credit, remove the rest, choose the reason and click **Issue credit note**. Nothing comes back into stock, and the amounts are not limited to the invoice's prices. It settles the invoice and keeps any rest as customer credit like any credit note, and **Print credit note** prints it.
+
+**Cancelling a posted invoice** that has no payments and no returns issues a credit note for the whole invoice, with its own number: see [Credit notes](finance.md#credit-notes).
 
 Cancelling the invoice of a sales order makes the order *Delivered* again (*Confirmed* when it has no stock items), so you can invoice it once more.
 

@@ -82,6 +82,31 @@ pub(super) fn check(db: &Database) -> AreaReport {
     let renumber = "Report it: document numbers must be unique. Do not delete either document; cancel the wrong one (credit note) if it was issued in error.";
     groups(&mut r, db.invoices.iter().map(|i| (i, i.number.trim().to_string())), Severity::Warning, "invoice number", renumber);
     groups(&mut r, db.bills.iter().map(|b| (b, b.number.trim().to_string())), Severity::Warning, "bill number", renumber);
+    // Credit notes: those that cancelled an invoice and those of returns share one sequence.
+    let mut credit_notes: HashMap<String, String> = HashMap::new();
+    for (number, owner) in db
+        .invoices
+        .iter()
+        .map(|i| (i.credit_note.trim(), format!("cancelled invoice {}", i.number)))
+        .chain(db.return_orders.iter().map(|x| (x.credit_number.trim(), format!("return {}", x.number))))
+        .filter(|(n, _)| !n.is_empty())
+    {
+        if let Some(first) = credit_notes.insert(number.to_string(), owner.clone()) {
+            r.add(
+                Finding::new(Severity::Warning, AREA, format!("Credit note number {number} is used twice: by {first} and by {owner}."))
+                    .labelled(format!("Credit note {number}"))
+                    .values("a number of its own", first)
+                    .fix(renumber),
+            );
+        }
+    }
+    // Posted documents always have a number (drafts get theirs when posted).
+    for i in db.invoices.iter().filter(|i| i.status != InvoiceStatus::Draft && i.number.trim().is_empty()) {
+        r.add(Finding::new(Severity::Warning, AREA, format!("Posted invoice #{} has no number.", i.id)).on(i).fix("Report it: a posted invoice needs its number for the customer and the tax office."));
+    }
+    for b in db.bills.iter().filter(|b| b.status != InvoiceStatus::Draft && b.number.trim().is_empty()) {
+        r.add(Finding::new(Severity::Warning, AREA, format!("Posted bill #{} has no number.", b.id)).on(b).fix("Report it: a posted bill needs its number to be found in the books."));
+    }
     groups(&mut r, db.journal_entries.iter().map(|j| (j, j.number.trim().to_string())), Severity::Warning, "entry number", renumber);
     groups(
         &mut r,

@@ -27,7 +27,7 @@ use crate::db::{Ctx, Database, Outcome};
 use crate::finance::control_account_refusal;
 use crate::model::*;
 use crate::money::SumExact;
-use crate::records::{Hooks, Record};
+use crate::records::Record;
 use crate::seed::CUSTOMER_CREDITS;
 use crate::util::{canonical_date, parse_date, round2, same_amount};
 
@@ -1359,6 +1359,8 @@ impl Database {
         let je = self.post_je(&date, &memo, "Sales", number, vec![(receivables, amount, 0.0), (opening, 0.0, amount)])?;
         let mut due_date = String::new();
         if let Some(i) = self.get_mut::<Invoice>(id) {
+            // The number from the previous system.
+            i.number = number.to_string();
             i.status = InvoiceStatus::Posted;
             i.journal_id = je;
             due_date = i.due_date.clone();
@@ -1405,11 +1407,13 @@ impl Database {
         let id = self.insert(bill)?;
         let payables = self.acct("2000")?;
         let opening = self.standard_acct(OPENING_ACCOUNT)?;
-        let ours = self.get::<Bill>(id).map(|b| b.number.clone()).unwrap_or_default();
+        // Posted at once, so it is numbered now.
+        let ours = self.next_doc_number(crate::numbering::DocSeq::Bill, &date);
         let memo = format!("Opening balance · bill {number} · {}", vendor.name);
         let je = self.post_je(&date, &memo, "Purchasing", &ours, vec![(opening, amount, 0.0), (payables, 0.0, amount)])?;
         let mut due_date = String::new();
         if let Some(b) = self.get_mut::<Bill>(id) {
+            b.number = ours.clone();
             b.status = InvoiceStatus::Posted;
             b.journal_id = je;
             due_date = b.due_date.clone();

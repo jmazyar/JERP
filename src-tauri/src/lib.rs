@@ -112,6 +112,10 @@ fn logout(state: tauri::State<'_, AppData>) -> Result<String, String> {
 fn execute(state: tauri::State<'_, AppData>, req: String, audit_after: Option<String>, files: Option<String>) -> Result<String, String> {
     let mut env: Envelope = serde_json::from_str(&req).map_err(|e| format!("Bad request: {e}"))?;
     env.now = now(); // the backend clock is authoritative
+    // E-mail goes out from a company server only (it has the mail server's settings).
+    if matches!(env.cmd, Command::SendDocument { .. }) {
+        return Err("Sending e-mail needs the company server. Print the document (or save it as PDF) and attach it in your e-mail program.".into());
+    }
     // The files are checked, and described from their contents, before anything runs.
     let texts: Vec<String> = match files.as_deref().map(str::trim) {
         None | Some("") => Vec::new(),
@@ -126,7 +130,7 @@ fn execute(state: tauri::State<'_, AppData>, req: String, audit_after: Option<St
     let own_password = matches!(&env.cmd, Command::SetPassword { user_id, .. } if inner.session.as_ref().is_some_and(|s| s.0 == *user_id));
     // Replacing everything keeps a copy of what was there (only if allowed:
     // the engine checks the role again below).
-    let replaces_all = matches!(env.cmd, Command::Import { .. } | Command::ClearAll | Command::ResetDemo);
+    let replaces_all = matches!(env.cmd, Command::Import { .. } | Command::ClearAll { .. } | Command::ResetDemo);
     let copy = if replaces_all && user_of(&inner.db, &inner.session).is_some_and(|u| u.role == jerp_core::Role::Admin) {
         Some(safety_copy(&state.dir, &inner.db).map_err(|e| format!("Nothing was changed: a safety copy of the current data could not be written ({e})"))?)
     } else {

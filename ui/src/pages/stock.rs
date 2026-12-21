@@ -20,6 +20,8 @@ pub fn StockPage() -> impl IntoView {
     let open: RwSignal<Option<Value>> = RwSignal::new(None);
     let levels = Memo::new(move |_| st.db.with(|d| d.stock_levels()));
     let warehouses = Memo::new(move |_| st.db.with(|d| d.warehouses.iter().map(|w| w.name.clone()).collect::<Vec<_>>()));
+    // A column for goods between warehouses, while there are any.
+    let transit = Memo::new(move |_| levels.with(|l| l.iter().any(|r| r.in_transit != 0.0)));
 
     let adjust = move |product: u64, cost: f64| {
         let mut v = st.db.with_untracked(|d| d.new_record(EntityKind::StockMove, &api::today()));
@@ -33,6 +35,7 @@ pub fn StockPage() -> impl IntoView {
         let q = query.get().to_lowercase();
         let low = low_only.get();
         let cur = st.currency();
+        let show_transit = transit.get();
         // Read in place: the levels are not copied on every key press.
         levels.with(|all| {
             let shown: Vec<_> = all
@@ -47,6 +50,7 @@ pub fn StockPage() -> impl IntoView {
                 .into_iter()
                 .map(|r| {
                     let per = r.per_warehouse.iter().map(|q| view! { <td class="num">{fmt::num(*q)}</td> }).collect_view();
+                    let in_transit = show_transit.then(|| view! { <td class="num">{fmt::num(r.in_transit)}</td> });
                     let pid = r.product_id;
                     let cost = r.unit_cost;
                     let status = if r.total <= 0.0 { ("Out of stock", "badge red") } else if r.low() { ("Reorder", "badge amber") } else { ("OK", "badge green") };
@@ -55,6 +59,7 @@ pub fn StockPage() -> impl IntoView {
                             <td class="mono">{r.sku.clone()}</td>
                             <td><strong>{r.name.clone()}</strong><br/><small class="muted">{r.category.clone()}</small></td>
                             {per}
+                            {in_transit}
                             <td class="num strong">{format!("{} {}", fmt::num(r.total), r.unit)}</td>
                             <td class="num">{fmt::num(r.reorder_level)}</td>
                             <td class="num">{fmt::money(r.unit_cost, &cur)}</td>
@@ -71,8 +76,9 @@ pub fn StockPage() -> impl IntoView {
 
     view! {
         <div class="page">
-            <PageHeader title="Stock levels" icon="bars" subtitle="On-hand quantities per warehouse, valued at moving average cost.">
+            <PageHeader title="Stock levels" icon="bars" subtitle="On-hand quantities per warehouse and in transit between them, valued at moving average cost.">
                 <button class="btn ghost" on:click=move |_| st.go(crate::state::Page::StockMoves)><Icon name="arrows"/><span>"Stock ledger"</span></button>
+                <button class="btn ghost" on:click=move |_| st.go(crate::state::Page::Transfers)><Icon name="truck"/><span>"Transfers"</span></button>
             </PageHeader>
             <div class="kpi-grid">
                 {move || {
@@ -107,6 +113,7 @@ pub fn StockPage() -> impl IntoView {
                                 <th>"SKU"</th>
                                 <th>"Product"</th>
                                 {move || warehouses.get().into_iter().map(|w| view! { <th class="num">{w}</th> }).collect_view()}
+                                {move || transit.get().then(|| view! { <th class="num">"In transit"</th> })}
                                 <th class="num">"Total"</th>
                                 <th class="num">"Reorder at"</th>
                                 <th class="num">"Unit cost"</th>

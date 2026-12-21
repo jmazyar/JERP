@@ -61,11 +61,12 @@ str_enum!(
         Customer, Contact, Lead, Opportunity, Activity, Case, Campaign, SalesOrder,
         Contract, PriceList, ReturnOrder, Quota, Article,
         Vendor, PurchaseOrder, Requisition,
-        Product, Warehouse, StockMove,
+        Product, Warehouse, StockMove, Transfer,
         Bom, WorkOrder, Inspection, Equipment, MaintenanceOrder,
         Account, CostCenter, JournalEntry, Invoice, Bill, Payment, BankTransaction, Budget,
         Asset,
         Department, Employee, LeaveRequest, ExpenseClaim, Payslip, PayrollRules, PayItem, Review,
+        Employment, Holiday, Attendance, Training, Termination,
         Job, Candidate, Interview, Offer, EmailTemplate,
         Project, Task, TimeEntry,
         User, Comment, Attachment,
@@ -124,6 +125,11 @@ str_enum!(CampaignKind { Email, Event, Webinar, Advertising, Social, Referral })
 str_enum!(CampaignStatus { Planned, Active, Completed, Aborted });
 str_enum!(ProductKind { Stockable, Service, Consumable });
 str_enum!(MoveKind { Adjustment, Receipt, Delivery, Production, Consumption, Transfer, Return });
+str_enum!(
+    /// A stock transfer: a draft, goods on the way (shipped, not received
+    /// yet), done, or a shipment taken back before it arrived.
+    TransferStatus { Draft, InTransit, Done, Cancelled }
+);
 str_enum!(WoStatus { Planned, InProgress, Done, Cancelled });
 str_enum!(EmploymentType { FullTime, PartTime, Contract, Intern });
 str_enum!(EmployeeStatus { Active, OnLeave, Terminated });
@@ -133,6 +139,8 @@ str_enum!(LeaveKind {
     Unpaid,
     Parental,
     Other,
+    /// Time off in lieu: paid, taken from the overtime balance.
+    TimeInLieu,
     /// Never stored: how colleagues who may not know why see time off
     /// that is not a vacation (see `Database::view_for`).
     Absent,
@@ -143,6 +151,34 @@ str_enum!(
     CreditRule { Warn, Approve, Block }
 );
 str_enum!(Approval { Pending, Approved, Rejected });
+str_enum!(
+    /// How a leave entitlement becomes available: all of it on 1 January,
+    /// or a twelfth each month.
+    Accrual { Yearly, Monthly }
+);
+str_enum!(
+    /// Whether and how working time is recorded.
+    TimeTracking { Off, HoursPerDay, ClockInOut }
+);
+str_enum!(
+    /// Vacation left when somebody leaves: paid out with the last salary,
+    /// or to be taken before the last working day.
+    ExitLeave { PayOut, TakeBeforeLeaving }
+);
+str_enum!(ExitReason { Resignation, Dismissal, MutualAgreement, EndOfContract, Retirement, Other });
+str_enum!(ExitInitiator { Employee, Employer, Mutual });
+str_enum!(Rehire { Unknown, Yes, No });
+str_enum!(
+    /// An expense with a receipt, a trip by private car (km × rate), or a
+    /// daily allowance for a business trip.
+    ExpenseKind { Receipt, Mileage, PerDiem }
+);
+str_enum!(TrainingKind { Training, Certificate, License });
+str_enum!(
+    /// How approved expense claims are paid out: on their own (Pay claims),
+    /// or together with the next salary payment.
+    ExpensePayout { Separately, WithSalaries }
+);
 str_enum!(JobStatus { Draft, Published, Closed });
 str_enum!(
     /// The kind of contract a job ad offers.
@@ -246,6 +282,43 @@ pub struct Settings {
     pub approval_limits: Vec<ApprovalLimit>,
     /// What happens when an order takes a customer over the credit limit.
     pub credit_rule: CreditRule,
+    /// Managers may approve or reject the time off of anyone, not only of
+    /// the people who report to them (directly or through others).
+    pub managers_approve_any_leave: bool,
+    /// Stock transfers go in two steps: shipped (the goods are in transit)
+    /// and received. Off: one step, the goods move at once.
+    pub transfers_in_transit: bool,
+
+    // Document numbers. Invoices, credit notes and bills get theirs when they
+    // are posted, from a sequence without gaps per type (and year).
+    /// Tokens: `{YYYY}` `{YY}` `{MM}` (of the document's date) and `{seq}`
+    /// or `{seq:5}` (the sequence, padded with zeros to 5 digits).
+    pub invoice_number_format: String,
+    pub credit_note_number_format: String,
+    pub bill_number_format: String,
+    pub vendor_credit_number_format: String,
+    /// The sequences start again at 1 every year.
+    pub numbers_restart_yearly: bool,
+    /// How approved expense claims are paid out.
+    pub expense_payout: ExpensePayout,
+    /// Start fresh and restoring a backup may replace posted books without
+    /// typing the company name to confirm.
+    pub allow_start_fresh_with_postings: bool,
+    /// Administrators may delete documents attached to posted or paid records.
+    pub admins_delete_posted_documents: bool,
+    /// E-mail of documents: templates, signature, copies.
+    pub mail: crate::automation::MailSettings,
+    /// Passwords and two-factor sign-in.
+    pub security: crate::automation::SecuritySettings,
+    /// What a company server does by itself every day.
+    pub jobs: crate::automation::JobSettings,
+    /// People: holidays, leave policies, working time, leavers, certificates
+    /// and travel expenses.
+    pub hr: crate::hr::HrSettings,
+    /// VAT: tax codes, tax positions, defaults and e-invoices.
+    pub tax: crate::tax::TaxSettings,
+    /// The company's legal details, printed on invoices and sent in e-invoices.
+    pub legal: crate::tax::LegalSettings,
     /// After Start fresh: the administrator still has to enter the
     /// company's details (and choose their own password).
     pub setup_pending: bool,
@@ -263,6 +336,11 @@ pub struct ApprovalLimit {
     /// And another person who may approve such requests.
     pub two_people: bool,
 }
+
+pub const DEFAULT_INVOICE_NUMBER: &str = "INV-{YYYY}-{seq:5}";
+pub const DEFAULT_CREDIT_NOTE_NUMBER: &str = "CN-{YYYY}-{seq:5}";
+pub const DEFAULT_BILL_NUMBER: &str = "BILL-{YYYY}-{seq:5}";
+pub const DEFAULT_VENDOR_CREDIT_NUMBER: &str = "VC-{YYYY}-{seq:5}";
 
 pub const DEFAULT_ONBOARDING: &str = "Send welcome e-mail and first-day schedule\nPrepare laptop and accounts\nSign employment contract\nAdd to payroll\nIntroduce team and buddy\n30-day check-in";
 
@@ -302,6 +380,22 @@ impl Default for Settings {
             refund_needs_second_person: true,
             approval_limits: Vec::new(),
             credit_rule: CreditRule::Warn,
+            managers_approve_any_leave: false,
+            transfers_in_transit: false,
+            invoice_number_format: DEFAULT_INVOICE_NUMBER.into(),
+            credit_note_number_format: DEFAULT_CREDIT_NOTE_NUMBER.into(),
+            bill_number_format: DEFAULT_BILL_NUMBER.into(),
+            vendor_credit_number_format: DEFAULT_VENDOR_CREDIT_NUMBER.into(),
+            numbers_restart_yearly: true,
+            expense_payout: ExpensePayout::Separately,
+            allow_start_fresh_with_postings: false,
+            admins_delete_posted_documents: false,
+            mail: Default::default(),
+            security: Default::default(),
+            jobs: Default::default(),
+            hr: Default::default(),
+            tax: Default::default(),
+            legal: Default::default(),
             setup_pending: false,
         }
     }
@@ -321,6 +415,11 @@ pub struct User {
     pub employee_id: Option<Id>,
     pub password_hash: String,
     pub salt: String,
+    /// When the password was last set (`YYYY-MM-DD`), for the company's
+    /// maximum password age.
+    pub password_set_on: String,
+    /// What the user wants to hear about, and how.
+    pub notify: crate::automation::NotifyPrefs,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -333,6 +432,9 @@ pub struct AuditEntry {
     pub entity: String,
     pub entity_id: Option<Id>,
     pub details: String,
+    /// The fields a save changed (old → new).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<crate::automation::FieldChange>,
 }
 
 // ──────────────────────────── finance ────────────────────────────
@@ -365,6 +467,13 @@ pub struct JournalLine {
     pub debit: f64,
     pub credit: f64,
     pub cost_center_id: Option<Id>,
+    /// Of a posting from an invoice or bill line: the project it is for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Id>,
+    /// Of a posting from a document: its tax code and what the amount is
+    /// for it (net amount or VAT), for the VAT return by box.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tax: Option<crate::tax::TaxTag>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -411,6 +520,20 @@ pub struct DocLine {
     /// position identifies the line even when a product is on it twice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_line: Option<u32>,
+    /// The tax code (Company settings → Taxes). `tax_rate` is the rate it
+    /// charges; a line without a code is taxed by its rate alone.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tax_code: String,
+    /// Invoices and bills: the revenue or expense account of the line
+    /// (none: the product's, the bill's or the vendor's, else the standard one).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<Id>,
+    /// Invoices and bills: the cost center (none: the project's).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_center_id: Option<Id>,
+    /// Invoices and bills: the project the line is for (none: the invoice's).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Id>,
 }
 
 impl DocLine {
@@ -453,6 +576,18 @@ pub struct Invoice {
     /// Set when the invoice was created from a contract or a project.
     pub contract_id: Option<Id>,
     pub project_id: Option<Id>,
+    /// A posted invoice that was cancelled: the number and date of the
+    /// credit note that cancelled it in full.
+    pub credit_note: String,
+    pub credit_note_date: String,
+    /// When the goods were delivered or the service was done (one day), or
+    /// the period of the service (from – to). Printed on the invoice.
+    pub service_date: String,
+    pub service_from: String,
+    pub service_to: String,
+    /// The buyer's reference for e-invoices (for public authorities their
+    /// routing ID). Taken from the customer when empty.
+    pub buyer_reference: String,
 }
 
 impl Invoice {
@@ -480,18 +615,41 @@ pub struct Bill {
     pub status: InvoiceStatus,
     pub expense_account_id: Option<Id>,
     pub lines: Vec<DocLine>,
+    /// Of a bill: what was settled, by payments and vendor credits. Of a
+    /// vendor credit note: what of the credit was used (set against bills or
+    /// refunded by the vendor).
     pub paid: f64,
     pub notes: String,
     pub journal_id: Option<Id>,
+    /// A credit note from the vendor: it reduces what the company owes.
+    pub credit_note: bool,
+    /// Of a vendor credit note: the bill it credits (none: a credit on account).
+    pub credits_bill_id: Option<Id>,
+    /// Of a bill: the part of `paid` settled by vendor credit notes.
+    pub credited: f64,
+    /// Of a vendor credit note: the part of `paid` the vendor paid back.
+    pub refunded: f64,
+    /// When the goods were delivered or the service was done, or its period.
+    pub service_date: String,
+    pub service_from: String,
+    pub service_to: String,
 }
 
 impl Bill {
     pub fn total(&self) -> f64 {
         totals(&self.lines).2
     }
+    /// What the company still owes on a bill (a credit note owes nothing).
     pub fn open_amount(&self) -> f64 {
         match self.status {
-            InvoiceStatus::Posted | InvoiceStatus::Partial => round2(self.total() - self.paid),
+            InvoiceStatus::Posted | InvoiceStatus::Partial if !self.credit_note => round2(self.total() - self.paid),
+            _ => 0.0,
+        }
+    }
+    /// What is left of a vendor credit note to use (account 1450).
+    pub fn credit_left(&self) -> f64 {
+        match self.status {
+            InvoiceStatus::Posted | InvoiceStatus::Partial if self.credit_note => round2(self.total() - self.paid),
             _ => 0.0,
         }
     }
@@ -570,6 +728,13 @@ pub struct Customer {
     /// Customer-specific prices and discounts.
     pub price_list_id: Option<Id>,
     pub notes: String,
+    /// How sales to the customer are taxed: the tax codes of its lines follow it.
+    pub tax_position: crate::tax::TaxPosition,
+    /// A public authority: its invoices need its buyer reference (routing ID).
+    pub public_sector: bool,
+    /// The reference the customer wants on e-invoices (for public
+    /// authorities their routing ID).
+    pub buyer_reference: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -819,6 +984,10 @@ pub struct Vendor {
     pub tax_id: String,
     pub payment_terms_days: u32,
     pub notes: String,
+    /// How purchases from the vendor are taxed (reverse charge, intra-EU).
+    pub tax_position: crate::tax::TaxPosition,
+    /// Where the vendor's bills are booked when their lines name no account.
+    pub expense_account_id: Option<Id>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -857,6 +1026,12 @@ pub struct Product {
     /// Preferred supplier and replenishment lead time, used by planning (MRP).
     pub vendor_id: Option<Id>,
     pub lead_time_days: u32,
+    /// Tax codes for sales and purchases of the product (empty: by its rate).
+    pub sales_tax_code: String,
+    pub purchase_tax_code: String,
+    /// Where its sales and purchases are booked (none: the standard accounts).
+    pub revenue_account_id: Option<Id>,
+    pub expense_account_id: Option<Id>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -880,6 +1055,40 @@ pub struct StockMove {
     pub unit_cost: f64,
     pub kind: MoveKind,
     pub reference: String,
+}
+
+/// A product and quantity moved by a stock transfer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransferLine {
+    pub product_id: Option<Id>,
+    pub quantity: f64,
+}
+
+/// Goods moved from one warehouse to another. Completing it writes paired
+/// stock moves (out of one warehouse, into the other) at the average cost;
+/// nothing is posted, as the value stays in the inventory account. With
+/// two steps (company settings), the goods are in transit between shipping
+/// and receiving: their moves then have no warehouse.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Transfer {
+    pub id: Id,
+    pub number: String,
+    pub date: String,
+    pub from_warehouse_id: Option<Id>,
+    pub to_warehouse_id: Option<Id>,
+    pub lines: Vec<TransferLine>,
+    pub status: TransferStatus,
+    /// When the goods left the source warehouse.
+    pub shipped_on: String,
+    /// When they arrived in the destination warehouse.
+    pub received_on: String,
+    /// The transfer this one takes back (a counter-transfer).
+    pub reverses_id: Option<Id>,
+    /// The counter-transfer that took this one back.
+    pub reversed_by_id: Option<Id>,
+    pub notes: String,
 }
 
 // ───────────────────────── manufacturing ─────────────────────────
@@ -967,6 +1176,17 @@ pub struct Employee {
     pub opening_tax: f64,
     pub emergency_contact: String,
     pub notes: String,
+    /// Public holidays: a region code (empty: the company's).
+    pub region: String,
+    /// Contract hours per week (0: the company's usual hours).
+    pub weekly_hours: f64,
+    /// Working weekdays, 1 = Monday … 7 = Sunday, such as `12345` (empty:
+    /// the company's usual days).
+    pub work_days: String,
+    pub contract_type: ContractTerm,
+    /// A fixed-term contract ends on this day.
+    pub contract_until: String,
+    pub probation_until: String,
 }
 
 impl Employee {
@@ -986,6 +1206,12 @@ pub struct LeaveRequest {
     pub days: f64,
     pub reason: String,
     pub status: Approval,
+    /// Starts at noon / ends at noon: half a day less each.
+    pub half_day_start: bool,
+    pub half_day_end: bool,
+    /// HR entered the days by hand; otherwise they are counted from the
+    /// dates (working days of the employee, without public holidays).
+    pub manual_days: bool,
 }
 
 impl LeaveRequest {
@@ -1035,6 +1261,29 @@ pub struct ExpenseClaim {
     /// Who decided (username).
     pub decided_by: String,
     pub journal_id: Option<Id>,
+    /// When the claim was paid out to the employee (empty: not yet).
+    pub paid_on: String,
+    pub kind: ExpenseKind,
+    /// Mileage: kilometres driven and the rate per km (from the company
+    /// settings when left at 0).
+    pub distance_km: f64,
+    pub km_rate: f64,
+    /// Per diem: the country (or zone) of the rate table, full days and
+    /// days of arrival or departure.
+    pub per_diem_country: String,
+    pub full_days: u32,
+    pub partial_days: u32,
+    /// VAT included in the receipt (optional).
+    pub vat_amount: f64,
+    /// The VAT booked as input tax when the claim was approved.
+    pub vat_reclaimed: f64,
+}
+
+impl ExpenseClaim {
+    /// Approved and booked, but not paid out yet.
+    pub fn to_pay(&self) -> bool {
+        self.status == Approval::Approved && self.journal_id.is_some() && self.paid_on.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1397,6 +1646,8 @@ pub struct Project {
     /// Rate for billable hours.
     pub hourly_rate: f64,
     pub description: String,
+    /// The cost center of its invoice and bill lines.
+    pub cost_center_id: Option<Id>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1518,6 +1769,12 @@ pub struct ReturnOrder {
     pub customer_credit: f64,
     /// Of the customer credit: the part paid back from the bank.
     pub refunded: f64,
+    /// A credit note only: no goods come back (a price reduction, a
+    /// service not delivered, goodwill). Its lines are amounts to credit, not
+    /// lines taken back from the invoice.
+    pub credit_only: bool,
+    /// The number of the credit note, given when it is issued.
+    pub credit_number: String,
 }
 
 /// A recurring agreement: service, subscription, maintenance or support.
@@ -1711,6 +1968,103 @@ pub struct Review {
     pub goals: String,
     pub strengths: String,
     pub improvements: String,
+}
+
+/// The terms of employment from a date on: job, pay, hours and contract.
+/// The newest entry that has started is what the employee record shows;
+/// payroll pays each day of a month by the entry valid that day.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Employment {
+    pub id: Id,
+    pub employee_id: Option<Id>,
+    pub valid_from: String,
+    pub job_title: String,
+    pub department_id: Option<Id>,
+    pub manager_id: Option<Id>,
+    pub employment_type: EmploymentType,
+    pub contract_type: ContractTerm,
+    pub contract_until: String,
+    pub probation_until: String,
+    /// Annual salary.
+    pub salary: f64,
+    /// Hours per week (0: the company's usual hours).
+    pub weekly_hours: f64,
+    /// Working weekdays, 1 = Monday … 7 = Sunday (empty: the company's).
+    pub work_days: String,
+    pub annual_leave_days: f64,
+    /// Why: a raise, a promotion, a new contract …
+    pub reason: String,
+}
+
+/// A day off for the company (or a region), on top of the public holidays
+/// of the templates, or a template holiday that is worked after all.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Holiday {
+    pub id: Id,
+    pub date: String,
+    pub name: String,
+    /// A region code; empty: everybody.
+    pub region: String,
+    /// Only half a day off (Christmas Eve, New Year's Eve).
+    pub half_day: bool,
+    /// Not a day off after all: a template holiday that is worked.
+    pub working_day: bool,
+}
+
+/// Time worked on a day: clock times and a break, or just the hours.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Attendance {
+    pub id: Id,
+    pub employee_id: Option<Id>,
+    pub date: String,
+    /// `HH:MM`, or empty when only the hours are entered.
+    pub clock_in: String,
+    pub clock_out: String,
+    pub break_minutes: u32,
+    pub hours: f64,
+    pub note: String,
+}
+
+/// A course taken, or a certificate or licence held.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Training {
+    pub id: Id,
+    pub employee_id: Option<Id>,
+    pub title: String,
+    pub kind: TrainingKind,
+    pub provider: String,
+    pub issued_on: String,
+    /// Empty: does not expire.
+    pub valid_until: String,
+    pub cost: f64,
+    pub notes: String,
+}
+
+/// Somebody leaves: when, why, and what happens with their vacation.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Termination {
+    pub id: Id,
+    pub employee_id: Option<Id>,
+    /// When notice was given.
+    pub notice_date: String,
+    /// The last working day.
+    pub exit_date: String,
+    pub reason: ExitReason,
+    pub initiated_by: ExitInitiator,
+    /// HR only.
+    pub rehire: Rehire,
+    pub unused_leave: ExitLeave,
+    /// Vacation days left on the last working day (worked out when saved).
+    pub leave_days_left: f64,
+    /// When the offboarding checklist was created.
+    pub checklist_on: String,
+    /// HR only.
+    pub notes: String,
 }
 
 // ──────────────────────────── collaboration ────────────────────────────

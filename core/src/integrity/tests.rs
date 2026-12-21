@@ -358,7 +358,8 @@ fn duplicate_customer_and_invoice_number() {
     let mut c = db.customers[0].clone();
     c.name = format!("{}, GmbH", c.name.to_uppercase());
     db.add(c);
-    let mut inv = db.invoices[0].clone();
+    // A posted one: drafts have no number yet.
+    let mut inv = db.invoices.iter().find(|i| !i.number.is_empty()).unwrap().clone();
     inv.id = 0;
     db.invoices.push(Invoice { id: 95_000, ..inv });
     let rep = assert_has(&db, "Duplicate records", Severity::Warning, "same e-mail address");

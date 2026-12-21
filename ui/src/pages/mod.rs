@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod automation;
 pub mod board;
 pub mod builder;
 pub mod calendar;
@@ -11,4 +12,5 @@ pub mod payroll;
 pub mod ops;
 pub mod reports;
 pub mod server;
+pub mod server_tools;
 pub mod stock;

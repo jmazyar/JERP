@@ -121,7 +121,7 @@ def grow(admin, a, report):
                 {"id": n, "at": "2020-01-01T00:00:00", "user": "admin", "action": "Save Customer",
                  "entity": "Customer", "entity_id": 1, "details": "Load test history"}
                 for n in range(1, a.audit + 1)]
-    body = json.dumps({"req": json.dumps({"user": "", "now": "", "cmd": {"type": "Import", "data": db}}),
+    body = json.dumps({"req": json.dumps({"user": "", "now": "", "cmd": {"type": "Import", "data": db, "confirm": db["settings"]["company_name"] or "DELETE"}}),
                        "request_id": f"load-import-{time.time()}"})
     report["backup MB"] = len(body) / 1e6
     counts = {k: len(db[k]) for k in ("invoices", "employees", "stock_moves", "audit_log")}

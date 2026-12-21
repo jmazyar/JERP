@@ -284,6 +284,7 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>, drafts:
             <div class="drawer-body">
                 <div class="form-grid">{form}</div>
                 {extra}
+                {(!is_new).then(|| view! { <super::history::History kind=kind id=id/> })}
             </div>
             <footer class="drawer-foot">
                 <div class="foot-left">{act_buttons}</div>
@@ -305,7 +306,10 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>, drafts:
 fn do_act(panel: Panel, act: ActKind) {
     let Panel { st, open, base, id, .. } = panel;
     // These reload the panel when they are done.
-    let reloads = !matches!(act, ActKind::Run(_) | ActKind::Print { .. } | ActKind::Payslip(_) | ActKind::Open { .. } | ActKind::New { .. });
+    let reloads = !matches!(
+        act,
+        ActKind::Run(_) | ActKind::Print { .. } | ActKind::Payslip(_) | ActKind::Open { .. } | ActKind::New { .. } | ActKind::SendDocument { .. }
+    );
     if reloads && !panel.saved_first() {
         return;
     }
@@ -338,5 +342,6 @@ fn do_act(panel: Panel, act: ActKind) {
             st.modal.set(Some(Modal::Reject { candidate_id: candidate, name, base, refresh: Some(open) }))
         }
         ActKind::Feedback { interview } => st.modal.set(Some(Modal::Feedback { interview_id: interview, base, refresh: Some(open) })),
+        ActKind::SendDocument { doc, id } => st.modal.set(Some(Modal::SendDocument { doc, id })),
     }
 }

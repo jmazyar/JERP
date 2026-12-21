@@ -35,7 +35,8 @@ pub(super) fn check(db: &Database) -> AreaReport {
             continue;
         }
         let Some(inv) = ret.invoice_id.and_then(|i| invoices.get(&i)) else { continue };
-        for l in &ret.lines {
+        // A credit note only credits amounts: it takes no lines back.
+        for l in ret.lines.iter().filter(|_| !ret.credit_only) {
             let Some(i) = source_of(inv, l) else {
                 let name = item_name(&products, &line_key(l));
                 r.add(

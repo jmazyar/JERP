@@ -537,6 +537,11 @@ pub fn ServerConsole() -> impl IntoView {
             {integrity}
             {sessions_card}
             {backups_card}
+            <super::server_tools::MailQueueCard/>
+            <super::server_tools::JobsCard/>
+            <super::server_tools::TokensCard/>
+            <super::server_tools::WebhooksCard/>
+            <super::server_tools::TwoFactorUsersCard/>
             <div class="grid-2-1">
                 {events_card}
                 {settings_card}

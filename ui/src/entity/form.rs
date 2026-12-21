@@ -207,7 +207,10 @@ fn lines_editor(key: &'static str, sub: Vec<Field>, rec: RwSignal<Value>, st: Ap
     let is_journal = sub.iter().any(|f| f.key == "debit");
     let purchase = matches!(kind, EntityKind::PurchaseOrder | EntityKind::Bill | EntityKind::Requisition);
     // Returns of an invoice show which invoice line each line takes back.
-    let from_invoice = Memo::new(move |_| kind == EntityKind::ReturnOrder && rec.with(|r| vid(r, "invoice_id").is_some()));
+    // A credit note only credits amounts: its lines take nothing back.
+    let from_invoice = Memo::new(move |_| {
+        kind == EntityKind::ReturnOrder && rec.with(|r| vid(r, "invoice_id").is_some() && !r.get("credit_only").and_then(|b| b.as_bool()).unwrap_or(false))
+    });
 
     let header = sub
         .iter()

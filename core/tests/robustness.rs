@@ -26,7 +26,7 @@ fn execute_safely(db: &mut Database, user: &str, cmd: Command) -> Result<Outcome
     // A copy shares the records with `db` but keeps them as they are.
     let copy = db.clone();
     // Commands that replace all data are validated as a whole instead.
-    let in_place = !matches!(cmd, Command::Import { .. } | Command::ClearAll | Command::ResetDemo);
+    let in_place = !matches!(cmd, Command::Import { .. } | Command::ClearAll { .. } | Command::ResetDemo);
     let env = Envelope { user: user.into(), now: format!("{TODAY}T10:00:00"), cmd };
     let result = catch_unwind(AssertUnwindSafe(|| db.execute_undoable(env))).unwrap_or_else(|_| panic!("panicked on {label}"));
     match result {
@@ -155,14 +155,15 @@ proptest! {
 
 const COMMAND_TYPES: &[&str] = &[
     "Save", "Delete", "SetStage", "Cancel", "ConfirmSalesOrder", "DeliverSalesOrder", "InvoiceSalesOrder", "ConvertLead",
-    "QuoteOpportunity", "OrderPurchase", "ReceivePurchase", "BillPurchase", "PostInvoice", "PostBill", "PostJournal",
+    "QuoteOpportunity", "OrderPurchase", "ReceivePurchase", "BillPurchase", "PostInvoice", "PostBill", "SettleVendorCredit", "PostJournal",
     "RegisterPayment", "RunDepreciation", "CloseBooks", "ImportBank", "AutoReconcile", "MatchBank", "BookBank", "UnmatchBank",
     "RemindInvoice", "ReceiveReturn", "CreditReturn", "RefundReturn", "BillContracts", "RenewContract", "SubmitRequisition",
     "DecideRequisition", "OrderRequisition", "RunMrp", "PlanMaintenance", "CompleteMaintenance", "InvoiceProject",
     "DecideTime", "ApproveProjectTime",
     "RejectCandidate", "SubmitOffer", "DecideOffer", "ReviseOffer", "SendOffer", "RespondOffer", "EmailCandidate", "AnonymizeCandidate",
-    "PurgeCandidates", "StartWorkOrder", "CompleteWorkOrder", "DecideLeave", "DecideExpense", "RunPayroll", "PayPayroll",
+    "PurgeCandidates", "StartWorkOrder", "CompleteWorkOrder", "ShipTransfer", "CompleteTransfer", "ReverseTransfer", "DecideLeave", "DecideExpense", "PayExpenses", "RunPayroll", "PayPayroll",
     "HireCandidate", "Apply", "Attach", "SetPassword", "UpdateSettings", "ClearAll", "RecordFeedback", "ImportRecords",
+    "SendDocument", "SetNotifyPrefs",
 ];
 
 /// Every command that names a record, given ids that do not exist.

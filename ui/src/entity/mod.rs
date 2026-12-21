@@ -7,6 +7,7 @@ mod cells;
 mod documents;
 mod drawer;
 mod form;
+mod history;
 mod list;
 mod related;
 
