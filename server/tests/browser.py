@@ -53,6 +53,14 @@ def step(what, fn):
             print(f"         {line.strip()[:200]}")
         FAILURES.append(what)
         annotate("Browser check failed", what, lines[:21] + seen())
+        # A question left open would block every later step: leave the failed form.
+        for page in WATCHED:
+            try:
+                ask = page.locator(".modal", has_text="Discard changes?")
+                if ask.count():
+                    ask.get_by_role("button", name="Discard").click(timeout=2000)
+            except Exception:  # noqa: BLE001 - only tidying up
+                pass
 
 
 WATCHED = []  # pages whose screen a failure report describes
@@ -113,6 +121,16 @@ def save(page):
 
 def toast(page, text, timeout=10_000):
     expect(page.locator(".toast", has_text=text).first).to_be_visible(timeout=timeout)
+
+
+def save_settings(page):
+    """Save the settings page and wait for this save's answer, not an earlier one."""
+    done = page.locator(".toast", has_text="Settings saved")
+    expect(done).to_have_count(0, timeout=10_000)
+    page.get_by_role("button", name="Save settings").click()
+    expect(done.or_(page.locator(".toast.err")).first).to_be_visible(timeout=10_000)
+    errors = page.locator(".toast.err").all_inner_texts()
+    assert not errors, f"saving the settings was refused: {errors}"
 
 
 def advance_until(page, selector, seconds):
@@ -208,7 +226,7 @@ def main():
             limit.locator("select").first.select_option(label="Purchase requests"),
             limit.locator("select").nth(1).select_option(label="Accountant"),
             limit.locator("input[type=number]").fill("2500"), limit.locator("input[type=checkbox]").check(),
-            admin.get_by_role("button", name="Save settings").click(), toast(admin, "Settings saved"),
+            save_settings(admin),
             admin.reload(), expect(limit).to_have_count(1, timeout=30_000),
             expect(limit.locator("input[type=number]")).to_have_value("2500"), expect(limit.locator("input[type=checkbox]")).to_be_checked(),
             expect(limit.locator("select").nth(1)).to_have_value("Accountant"),
@@ -253,7 +271,7 @@ def main():
 
         step("admin chooses a payroll provider", lambda: (
             admin.goto(URL + "#settings"), switch("A payroll provider calculates the payroll"),
-            admin.get_by_role("button", name="Save settings").click(), toast(admin, "Settings saved")))
+            save_settings(admin)))
         step("the month's data is exported", lambda: (
             admin.goto(URL + "#payroll"), expect(admin.get_by_role("button", name="Run payroll")).to_have_count(0), rows.extend(export())))
         step("results that do not add up cannot be booked", lambda: (
@@ -269,7 +287,7 @@ def main():
         table = admin.locator(".table-card")
         step("the provider is switched off again", lambda: (
             admin.goto(URL + "#settings"), switch("A payroll provider calculates the payroll"),
-            admin.get_by_role("button", name="Save settings").click(), toast(admin, "Settings saved")))
+            save_settings(admin)))
         step("an unpaid payroll is undone and shown as a preview", lambda: (
             admin.goto(URL + "#payroll"), admin.get_by_role("button", name="Undo").click(),
             admin.locator(".modal").get_by_role("button", name="Undo payroll").click(), toast(admin, "undone"),
