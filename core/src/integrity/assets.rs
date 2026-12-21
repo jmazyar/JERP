@@ -57,41 +57,51 @@ pub(super) fn check(db: &Database, ledger: &Ledger) -> AreaReport {
         }
     }
 
-    // Register against the ledger. Purchases and disposals are booked by hand,
-    // so a difference is a warning.
+    // Register against the ledger, per account of the asset classes.
+    // Purchases by hand are journal entries, so a difference is a warning.
     let in_use = || db.assets.iter().filter(|a| a.status != AssetStatus::Disposed);
-    r.checked += 2;
-    let cost = money::num(dsum(in_use().map(|a| a.cost)));
-    let accumulated = money::num(dsum(in_use().map(|a| a.accumulated_depreciation)));
-    if let Some(balance) = ledger.net_debit("1500") {
+    let mut costs: std::collections::BTreeMap<String, Vec<f64>> = std::collections::BTreeMap::new();
+    let mut depreciation: std::collections::BTreeMap<String, Vec<f64>> = std::collections::BTreeMap::new();
+    // The standard accounts are compared even without assets.
+    let (asset, accumulated, _) = db.asset_class_codes("");
+    costs.entry(asset).or_default();
+    depreciation.entry(accumulated).or_default();
+    for a in in_use() {
+        let (asset, accumulated, _) = db.asset_class_codes(&a.asset_class);
+        costs.entry(asset).or_default().push(a.cost);
+        depreciation.entry(accumulated).or_default().push(a.accumulated_depreciation);
+    }
+    for (code, list) in costs {
+        let Some(balance) = ledger.net_debit(&code) else { continue };
+        r.checked += 1;
+        let cost = money::num(dsum(list));
         if !money::same(cost, balance) {
             r.add(
                 Finding::new(
                     Severity::Warning,
                     AREA,
-                    format!("The asset register lists assets in use costing {}, but the fixed assets account 1500 shows {}.", amount(cost), amount(balance)),
+                    format!("The asset register lists assets in use costing {} on account {code}, but the account shows {}.", amount(cost), amount(balance)),
                 )
-                .labelled("Account 1500")
+                .labelled(format!("Account {code}"))
                 .amounts(cost, balance)
-                .fix("Book missing purchases or disposals with a journal entry to account 1500, or add the missing assets to the register."),
+                .fix(format!("Book missing purchases or disposals with a journal entry to account {code}, or add the missing assets to the register (Capitalize on a bill line).")),
             );
         }
     }
-    if let Some(balance) = ledger.net_credit("1590") {
+    for (code, list) in depreciation {
+        let Some(balance) = ledger.net_credit(&code) else { continue };
+        r.checked += 1;
+        let accumulated = money::num(dsum(list));
         if !money::same(accumulated, balance) {
             r.add(
                 Finding::new(
                     Severity::Warning,
                     AREA,
-                    format!(
-                        "Accumulated depreciation of the assets in use is {}, but account 1590 shows {}.",
-                        amount(accumulated),
-                        amount(balance)
-                    ),
+                    format!("Accumulated depreciation of the assets in use is {}, but account {code} shows {}.", amount(accumulated), amount(balance)),
                 )
-                .labelled("Account 1590")
+                .labelled(format!("Account {code}"))
                 .amounts(accumulated, balance)
-                .fix("For disposed assets, post a journal entry that removes their accumulated depreciation and cost; otherwise post a correcting journal entry to account 1590."),
+                .fix(format!("Dispose of assets with Dispose on the asset, which takes their depreciation out; otherwise post a correcting journal entry to account {code}.")),
             );
         }
     }

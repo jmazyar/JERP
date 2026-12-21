@@ -61,6 +61,8 @@ pub fn event_of(cmd: &Command) -> Option<String> {
         C::RemindInvoice { .. } => "invoice.reminded".into(),
         C::OrderPurchase { .. } => "purchase_order.sent".into(),
         C::ReceivePurchase { .. } => "purchase_order.received".into(),
+        C::ShipDelivery { .. } => "delivery.shipped".into(),
+        C::ValidateReceipt { .. } => "goods_receipt.validated".into(),
         C::ConvertLead { .. } => "lead.converted".into(),
         C::QuoteOpportunity { .. } => "quote.created".into(),
         C::BillContracts { .. } => "contracts.billed".into(),
@@ -90,6 +92,8 @@ pub fn known_events() -> Vec<String> {
         "payment.sent",
         "purchase_order.sent",
         "purchase_order.received",
+        "delivery.shipped",
+        "goods_receipt.validated",
         "lead.converted",
         "quote.created",
         "contracts.billed",
@@ -152,10 +156,15 @@ impl App {
         if targets.is_empty() {
             return;
         }
-        let record = match (outcome.entity, outcome.id) {
+        let mut record = match (outcome.entity, outcome.id) {
             (Some(kind), Some(id)) => db.get_value(kind, id).unwrap_or(Value::Null),
             _ => Value::Null,
         };
+        // Never a password's hash.
+        if let Some(fields) = record.as_object_mut() {
+            fields.remove("password_hash");
+            fields.remove("salt");
+        }
         let payload = json!({
             "event": event,
             "at": now(),

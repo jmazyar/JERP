@@ -97,7 +97,8 @@ fn doc_total(v: &Value) -> f64 {
 /// Figures that come from other records (balances, stock), added up
 /// in one pass for a whole list instead of once per row.
 #[derive(Clone, PartialEq, Default)]
-pub struct Sums(HashMap<Id, f64>);
+/// Per record: a sum (balance, stock on hand …) and, for products, the stock available.
+pub struct Sums(HashMap<Id, f64>, HashMap<Id, f64>);
 
 impl Sums {
     pub fn new(d: &Database, kind: EntityKind) -> Sums {
@@ -112,11 +113,13 @@ impl Sums {
             }
             m
         }
-        Sums(match kind {
+        let levels = if kind == E::Product { d.stock_levels() } else { Vec::new() };
+        let available = levels.iter().map(|r| (r.product_id, r.available)).collect();
+        let sums = match kind {
             E::Customer => total(d.invoices.iter().map(|i| (i.customer_id, i.open_amount()))),
             E::Vendor => total(d.bills.iter().map(|b| (b.vendor_id, b.open_amount()))),
             E::Account => d.trial_balance(None, None).iter().map(|r| (r.account_id, r.balance())).collect(),
-            E::Product => d.stock_levels().iter().map(|r| (r.product_id, r.total)).collect(),
+            E::Product => levels.iter().map(|r| (r.product_id, r.total)).collect(),
             // What each quota's owner won in its period (once per year, not once per row).
             E::Quota => {
                 let mut years: Vec<&str> = d.quotas.iter().map(|q| q.year.as_str()).collect();
@@ -125,11 +128,16 @@ impl Sums {
                 years.into_iter().flat_map(|y| d.quota_rows(y)).map(|r| (r.quota_id, r.won)).collect()
             }
             _ => HashMap::new(),
-        })
+        };
+        Sums(sums, available)
     }
 
     fn of(&self, id: Id) -> f64 {
         self.0.get(&id).copied().unwrap_or(0.0)
+    }
+
+    fn available(&self, id: Id) -> f64 {
+        self.1.get(&id).copied().unwrap_or(0.0)
     }
 }
 
@@ -278,6 +286,30 @@ fn computed(d: &Database, sums: &Sums, kind: EntityKind, key: &str, v: &Value, i
                 Cell::none()
             } else {
                 Cell::num(format!("{:.1} ★ · {}", sc.avg_score, sc.interviews), sc.avg_score)
+            }
+        }
+        // Delivered (received) and invoiced (billed) of what was ordered, in percent.
+        (E::SalesOrder | E::PurchaseOrder, "progress") => {
+            let progress = if kind == E::SalesOrder {
+                d.get::<jerp_core::SalesOrder>(id).map(|o| d.so_progress(o)).unwrap_or_default()
+            } else {
+                d.get::<jerp_core::PurchaseOrder>(id).map(|o| d.po_progress(o)).unwrap_or_default()
+            };
+            let ordered: f64 = progress.iter().map(|p| p.ordered).sum_exact();
+            if ordered <= 0.0 {
+                return Cell::none();
+            }
+            let done: f64 = progress.iter().map(|p| p.done.min(p.ordered)).sum_exact();
+            let invoiced: f64 = progress.iter().map(|p| p.invoiced.min(p.ordered.max(p.done))).sum_exact();
+            let (a, b) = (done / ordered * 100.0, invoiced / ordered * 100.0);
+            Cell::num(format!("{a:.0}% / {b:.0}%"), a)
+        }
+        (E::Product, "available") => {
+            if vstr(v, "kind") == "Service" {
+                Cell::none()
+            } else {
+                let q = sums.available(id);
+                Cell::num(format!("{} {}", fmt::num(q), vstr(v, "unit")), q)
             }
         }
         (E::Inspection, "defect_rate") => {

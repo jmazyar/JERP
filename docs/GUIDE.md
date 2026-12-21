@@ -21,18 +21,28 @@ Step-by-step help for everyday tasks. Try each step with the demo company before
 | **[Getting started](guide/getting-started.md)** | Getting around, Tips & keyboard shortcuts |
 | **[Sales and CRM](guide/sales-and-crm.md)** | CRM: from lead to won deal, Sales orders: from quote to cash, Customer service |
 | **[Purchasing, inventory and manufacturing](guide/purchasing-inventory-manufacturing.md)** | Purchasing: from order to payment, Inventory, Manufacturing |
-| **[Finance and accounting](guide/finance.md)** | Everyday finance, Bank reconciliation, Payment reminders (dunning), Budgets, Reports, Period closing |
+| **[Finance and accounting](guide/finance.md)** | Everyday finance, Bank reconciliation, Payment terms, Payment reminders (dunning), Budgets, Reports, Period closing, Year-end closing, Recurring entries, Fixed assets from bills |
 | **[People and recruiting](guide/people-and-recruiting.md)** | People & payroll, Recruiting |
 | **[Projects, calendar and approvals](guide/projects-and-tools.md)** | Projects, Calendar, approvals, report builder & comments |
 | **[Administration](guide/administration.md)** | Users & roles, Company settings, Data & backup, Audit log, Data integrity, Server console |
 | **[Troubleshooting](guide/troubleshooting.md)** | Messages you may see, and what to do about them |
+| **[Coming from another system](guide/coming-from-another-erp.md)** | Words other ERP, CRM and HR systems use, and where to find those things in JERP |
 
 **Find a feature quickly**
 
 | I want to… | Go to |
 |---|---|
+| find what my old system called *business partner*, *material* or *goods issue* | [Coming from another system](guide/coming-from-another-erp.md#words-for-the-same-thing) |
+| merge a customer entered twice | [Sales → Duplicates](guide/sales-and-crm.md#duplicates) |
+| export or delete a contact's personal data | [Sales → Personal data](guide/sales-and-crm.md#personal-data-privacy) |
+| see revenue and margin by customer, product or salesperson | [Sales → Sales analysis](guide/sales-and-crm.md#sales-analysis) |
 | reconcile the bank account | [Finance → Bank reconciliation](guide/finance.md#bank-reconciliation) |
 | send a payment reminder | [Finance → Payment reminders](guide/finance.md#payment-reminders-dunning) |
+| import a CAMT.053, MT940 or CSV bank statement | [Finance → Statement files](guide/finance.md#statement-files-csv-camt053-and-mt940) |
+| pay vendors with a SEPA file, collect direct debits | [Finance → Payment runs and direct debits](guide/finance.md#payment-runs-and-direct-debits) |
+| close the fiscal year | [Finance → Year-end closing](guide/finance.md#year-end-closing) |
+| give the bookings to the tax adviser | [Finance → Reports](guide/finance.md#reports) |
+| set up bank accounts, payment terms and dunning levels | [Administration → Finance settings](guide/administration.md#finance-settings) |
 | plan a budget, file VAT | [Finance → Budgets](guide/finance.md#budgets) · [Finance → Reports](guide/finance.md#reports) |
 | give a customer special prices | [Sales → Price lists](guide/sales-and-crm.md#price-lists) |
 | take goods back, credit or refund them | [Sales → Returns and credit notes](guide/sales-and-crm.md#returns-and-credit-notes) |

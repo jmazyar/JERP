@@ -14,7 +14,7 @@
 | **Payments** | Every incoming and outgoing payment with its reference. Refunds to customers, salary payments and maintenance costs are listed too, so their bank lines can be matched. |
 | **Journal entries** | Manual bookings such as accruals or corrections. Debits must equal credits before you can **Post**. Use **Reverse** to undo a posted manual entry. The control accounts *1100 Accounts receivable*, *1200 Inventory*, *2000 Accounts payable* and *2050 GR/IR clearing* cannot be posted to by hand: only their documents (invoices, credit notes and payments; stock moves; bills and vendor payments; goods receipts and purchase-order bills) post there, so they always agree with the open items. Balances taken over from a previous system are entered as the open invoices and bills, and stock as a stock adjustment. |
 | **Chart of accounts** | Accounts with live balances. Add your own. Accounts that are in use cannot be deleted. The accounts JERP posts to itself keep their code and type; you can rename them. |
-| **Cost centers** | Tag lines with a department or cost center for analysis. |
+| **Cost centers** | Tag lines with a department or cost center for analysis. Invoice and bill lines carry a cost center and a project too (see [Accounts, cost centers and projects per line](#accounts-cost-centers-and-projects-per-line)). |
 | **Fixed assets** | Register equipment with cost, salvage value and useful life. **Run depreciation** charges all active assets up to the chosen month, including months skipped since the last run. Months that have not started yet are refused. An asset taken over with **Accumulated depreciation** counts as depreciated for as many months as that amounts to; its first run charges every month after those, never more than its remaining value. Once an asset has been depreciated, its cost, salvage value, useful life and purchase date are fixed and it cannot be deleted: set it to *Disposed* instead. |
 
 ## Bank reconciliation
@@ -32,6 +32,49 @@
 5. **Undo** on a matched or booked line releases it again (a booked line's journal entry is reversed).
 
 The key figures show the bank balance in the books, open statement lines and payments that no statement has confirmed yet.
+
+### Bank, cash and card accounts
+
+The company's bank accounts, cash boxes and credit cards are set up in [Company settings → Finance](administration.md#finance-settings): a short code (*BANK*, *CASH*, *CARD*), a name, the kind, the IBAN and BIC, and the account of the chart it posts to. Existing companies start with one bank account, *BANK*, on *1000 Bank*, which takes every payment that names no account. Payments, statement lines and payment files name their account; **Payments → Bank account** chooses it. With **Bank and card ledgers only through payments** on, manual journal entries cannot post to bank and card accounts, so the books always agree with the bank; cash accounts stay open for petty cash.
+
+### Statement files: CSV, CAMT.053 and MT940
+
+**Import statement** asks for the bank account and the format:
+
+- **CAMT.053** (the ISO 20022 XML statement) and **MT940** are read as the bank sends them. The IBAN in the file must be the bank account's: a statement of another account is refused. The counterparty, its IBAN, the purpose and the end-to-end reference are kept on each line.
+- **CSV** is read with a **profile** that says which column holds what (date, value date, one signed amount or a debit and a credit column, name, IBAN, purpose, reference), how many header lines to skip, the separator and whether amounts use a decimal comma and dates start with the day. Save a profile per bank in the settings and name it on the bank account; without one, the simple layout *date, description, amount, reference* is used.
+
+Lines imported before (same account, date, amount and reference or text) are skipped, so overlapping files can be imported safely; a file with nothing new is refused.
+
+### Settling a line against invoices and bills
+
+**Settle a line** lists the open invoices and bills that fit a statement line, best first: the document number in the purpose, the partner's name or IBAN, the amount (or the amount less the early-payment discount). Tick one or more of them, even invoices and bills together (a customer who is also a vendor nets them):
+
+- each document gets an amount; what is left of it **stays open** (a partial payment), becomes a **discount** (the VAT is corrected) or is **written off**;
+- what the documents do not explain goes to **bank fees**, to **an account** (with a tax code if needed), to the customer's **credit** (money without an invoice yet, kept on *2150 Customer credits* until it is set against an invoice or paid back) or to the **suspense account** until someone knows what it is.
+
+With **Settle open items on import** on, a line that names one open invoice or bill and pays it exactly (or less its discount) is settled as soon as the statement is imported.
+
+**Bank statement rules** book recurring lines by themselves: a line whose text contains *Account fee* goes to bank charges, *Rent* to the rent account. A rule with **Book on import** on works during the import; the others when you click **Apply rules**.
+
+### Payment runs and direct debits
+
+**Payment run** lists the bills due by a date (or whose discount ends by then) with the amount to pay, less the discount where it still applies. Tick the bills and click **Make the payment file**: you get a SEPA credit transfer file (pain.001) for your online banking. Vendors need an IBAN (and, outside the euro area, a BIC) on their record. The bills are paid when the file is made, or, with **Payment runs book the payments at once** off, when the statement shows the money going out.
+
+**Direct debits** does the same for invoices of customers with an active SEPA mandate (on the customer: mandate reference, date signed, CORE or B2B, IBAN and account holder): **Make the direct debit file** writes a SEPA direct debit (pain.008) with the company's creditor identifier. The first collection under a mandate is marked as such; later ones are recurring.
+
+### Payments taken back and remainders written off
+
+- **Reverse payment** (on a payment) posts its mirror image and opens the invoice or bill again: money returned by the bank, a payment booked to the wrong document, a direct debit the customer took back.
+- **Write off the rest** (on a partly paid invoice) writes off what is still open, with the VAT corrected. Finance staff may write off up to the amount in the settings (5.00 by default); above that only managers and administrators.
+- **Bad debt** writes off an invoice the customer will never pay, also with the VAT corrected.
+- **Pay less discount** pays an invoice or bill within its discount period from the default bank account and books the discount.
+
+## Payment terms
+
+Payment terms (Company settings → Finance) have a code, the days until the invoice is due and up to two early-payment discounts (for example *2 % within 10 days, 30 days net*). Customers and vendors name their term; invoices and bills take it from them (or the default term) and set their due date and discount dates by themselves. The printed invoice shows the term's own text, or the discount with the amount to pay and the dates. A bill's due and discount dates are counted from the vendor's invoice date, while the bill itself is posted on its own date (the posting date), so a bill entered late still gets the vendor's terms.
+
+When a payment leaves exactly the discount open, **Book the early-payment discount by itself** (on by default) settles the rest as discount: the revenue (or the expense) and its VAT are reduced on *Discounts granted* or *Discounts received*.
 
 ## Document numbers
 
@@ -57,9 +100,58 @@ An administrator changes the formats under **Company settings → Document numbe
 
 A vendor credit note that has not been used yet can be cancelled. Vendor credit notes do not show as payables; the payables aging counts only what you still owe. The VAT return counts them as negative purchases.
 
+## Taxes and VAT
+
+Every invoice, bill and order line is taxed by a **tax code**. The code decides the rate, the VAT accounts, the box of the VAT return and the note printed on the invoice. An administrator sets the codes under **Company settings → Taxes** (see [Company settings](administration.md#company-settings)); templates for Germany (with the boxes of the advance VAT return), Austria, other EU countries, the United Kingdom and a company without VAT (sales tax as a rate per line) fill them in.
+
+| Kind of code | What it posts | On the invoice |
+|---|---|---|
+| Standard, reduced and zero rate | Output VAT on sales, input VAT on purchases | The VAT per rate |
+| Exempt, not taxable here, export | Only the net amount | The exemption note |
+| Intra-EU supply of goods | Only the net amount; listed in the EU sales list | "Tax-free intra-Community supply", both VAT IDs |
+| Services to EU businesses (reverse charge) | Only the net amount; listed in the EU sales list | "Reverse charge", both VAT IDs |
+| Intra-EU acquisition, reverse charge received | The VAT owed **and** the same amount as input VAT (self-assessed) | — (a purchase) |
+| Import VAT | The line amount (the VAT paid at customs) as input VAT | — (a purchase) |
+
+**Which code a line gets.** A line keeps the code you choose in its **Tax code** column. Without one, a product's own **Sales tax code** / **Purchase tax code** is used, else the domestic code of the line's rate. That code is then turned into the code for the partner's **tax position** (on the customer or vendor: *Domestic*, *EU business*, *EU consumer*, *Outside the EU*) by the mappings in the settings: with the Germany template, a product sold to an EU business becomes an intra-EU supply, a service becomes reverse charge, and a service bought from an EU business becomes reverse charge received. A domestic line taxed by its rate keeps no code of its own, so documents from before tax codes read exactly as they did.
+
+**VAT IDs.** A customer or vendor taxed as an *EU business* needs a VAT ID in the format of its country (for example `ATU12345678`, `FR12345678901`; Greece is `EL`). JERP checks the format and writes it the standard way; whether the number is registered is confirmed with the official EU VAT ID service, which you do yourself, and note on the partner. Invoices with intra-EU supplies or reverse charge are posted only with the customer's valid VAT ID and your own.
+
+**Accounts.** Every code names its VAT account (empty: *2100 Output VAT*) and input VAT account (empty: *1400 Input VAT*). With **Input VAT is reclaimed** off (sales tax as in the US), VAT on bills is part of the cost.
+
+## E-invoices
+
+A posted invoice, the credit note of a cancelled invoice, and an issued credit note of a return can be downloaded as an **e-invoice**: **Print** on the document, then **E-invoice XML**, in the format chosen next to it (the default is set in **Company settings → Taxes**):
+
+- **XRechnung (CII)**: required by public authorities in Germany; also read as ZUGFeRD / Factur-X XML.
+- **EN 16931 (CII)**: the European standard in the cross-industry syntax.
+- **Peppol BIS Billing 3.0 (UBL)**: for the Peppol network.
+
+The file follows EN 16931: seller and buyer with addresses and VAT IDs, the lines, the VAT per category and rate with the exemption reasons, the payment terms and the IBAN, the delivery date or service period, and for a credit note the invoice it corrects. What is missing is named before anything is made, such as *Enter the customer's postcode in front of the city* or *Enter the company's IBAN*. For a **public authority** tick **Public sector** on the customer and enter its **buyer reference** (routing ID, Leitweg-ID); the invoice takes it over, and it can be changed per invoice.
+
+**Receiving e-invoices.** On **Vendor bills**, **Import e-invoice** reads a vendor's XML file (XRechnung, ZUGFeRD / Factur-X XML, Peppol UBL; a PDF with embedded XML must be unpacked first). JERP finds the vendor by VAT ID or name, or creates it, and makes a **draft bill** with the vendor's number, dates, lines and tax codes, the file attached. Totals that do not match the file and an invoice addressed to another VAT ID are pointed out; an invoice already entered is refused. Check the draft, then **Post** it.
+
+## Accounts, cost centers and projects per line
+
+Invoice and bill lines can each go to their own **account**, **cost center** and **project**:
+
+- **Revenue**: the line's account, else the product's **Revenue account**, else *4000 Sales revenue*.
+- **Costs**: the line's account, else the bill's **Expense account**, else the product's **Expense account**, else the vendor's **Default expense account**, else *6900 Other expenses*. Bills of purchase orders settle *2050 GR/IR clearing*.
+- **Cost center**: the line's, else the project's (set **Cost center** on the project). **Project**: the line's, else the invoice's.
+
+**Financial reports → Cost centers & projects** shows income, expense and result per cost center and per project, from every posting that carries one (invoice and bill lines, journal entries, payroll).
+
+## Printed invoices
+
+The printed invoice shows the delivery or service date (or the service period, both entered on the invoice; else the delivery date of its sales order), the VAT per rate when there is more than one, the notes the tax codes need (exempt, reverse charge, intra-EU supply), the customer's buyer reference and, with **Print the legal details on invoices** on, the company's legal details in the footer: name and legal form, address, register court and number, managing directors, tax number, VAT ID and bank. The print window lists what is still missing for an invoice that meets the legal requirements. A credit note prints as **Credit note** with the invoice it corrects, without a due date.
+
 ## Payment reminders (dunning)
 
-When a posted invoice is past its due date, its panel shows **Send reminder**. Each click raises the dunning level (1 = reminder, 2 = second reminder, 3 = final notice) and logs an e-mail activity on the customer. **Print** then produces the reminder letter with the open amount instead of a plain invoice. Only one reminder per day is possible.
+When a posted invoice is past its due date, its panel shows **Send reminder**. Each click raises the dunning level and logs an e-mail activity on the customer. **Print** then produces the reminder letter with the open amount instead of a plain invoice. Only one reminder per day is possible.
+
+The **dunning levels** are set in Company settings → Finance: after how many days overdue each reminder goes out, its fee, the default interest per year and the letter's title and text, with `{number}`, `{amount}`, `{due}`, `{days}`, `{fee}`, `{interest}` and `{total}` filled in. Without levels of your own, the standard three are used (reminder, second reminder, final notice, no fees). With **Invoice reminder fees and interest** on, the fee and interest of a reminder become a posted invoice to the customer (without VAT).
+
+**Bank reconciliation → Dunning run** lists every overdue invoice with the reminder it gets next, its fee and interest. Tick the invoices and click **Send the reminders**; print or e-mail the letters from the invoices.
 
 ## Budgets
 
@@ -78,8 +170,16 @@ Open **Financial reports** and pick a tab:
 - **Trial balance:** debit and credit totals for every account.
 - **Receivables aging / Payables aging:** open amounts by age (current, 1–30, 31–60, 61–90, 90+ days).
 - **Sales:** net sales by customer: invoices minus credit notes.
-- **VAT return:** net sales and output VAT, net purchases and input VAT, and the amount to pay (or reclaim) for the period, straight from the ledger. Paying the VAT to the tax office (a bank line booked to *2100 Output VAT*) or setting input against output VAT (a journal entry only between *1400*, *2100* and the bank) is a settlement, not a sale or purchase: it is left out, so it does not shrink the next return.
+- **VAT return:** net sales and output VAT, net purchases and input VAT, and the amount to pay (or reclaim) for the period, straight from the ledger. Below, the same **by box of the return** (net amount and VAT per box, as the tax codes name them) and **by tax code**; **CSV** exports the boxes. VAT booked without a code (journal entries by hand, documents from before tax codes) is shown on its own, to put in the right box yourself. Paying the VAT to the tax office (a bank line booked to *2100 Output VAT*) or setting input against output VAT (a journal entry only between the VAT accounts and the bank) is a settlement, not a sale or purchase: it is left out, so it does not shrink the next return.
+- **EU sales list:** the net intra-EU supplies of goods and services under the reverse charge per customer VAT ID, minus their credit notes, with **CSV** for the filing.
+- **Cost centers & projects:** see [Accounts, cost centers and projects per line](#accounts-cost-centers-and-projects-per-line).
 - **Budget vs actual:** see [Budgets](#budgets).
+- **General ledger:** every posting of an account in the period, with the opening balance, a running balance and the other accounts of each entry. Click a row to open its journal entry; **Export CSV** gives the ledger as a file.
+- **Journal:** every journal entry of the period with its lines, in date order.
+- **Statements of account:** for a customer (what they owe) or a vendor (what the company owes them): the opening balance, each invoice, credit note and payment with the running balance, and the open items. **Print** sends it.
+- **Cash flow:** the cash flow statement by the indirect method: the profit, adjusted for depreciation and the changes in receivables, payables, stock and the other working capital (operating), fixed assets (investing) and loans and equity (financing), down to the change in cash.
+- **Exports:** the **bookings export for your tax adviser** (a CSV file in the bookings layout widely used by German tax advisers' accounting software: amount, debit or credit, account and contra account, tax code, document date and number, text; customers and vendors get account numbers of their own from 10000 and 70000, set in the settings) and the **data export for tax auditors** (journal, accounts, customers, vendors, invoices, bills and payments as CSV files with an index.xml that describes them).
+- **Year-end:** see [Year-end closing](#year-end-closing).
 
 Use the period buttons (**This month**, **This quarter**, **This year**, **Last year**) or enter your own dates. **Export CSV** and **Print** work on every tab. How the CSV files are written is set in [Company settings](administration.md#company-settings).
 
@@ -91,6 +191,24 @@ When the month-end work is done (bank reconciled, invoices and bills posted, dep
 2. Click **Close books up to this date**.
 
 You can close up to yesterday at the latest: today stays open, because goods still arrive and leave today. From then on, any posting dated on or before that day is refused: invoices, bills, payments, journal entries, depreciation, payroll, stock receipts and bank bookings. Cancelling a posted document still works: its reversal is dated today, in the open period. JERP will not close a period that still has draft invoices, bills or journal entries in it; post them or change their date first. Accountants and administrators can close periods; only an **administrator** can reopen one, by closing up to an earlier date. Every closing and reopening is recorded in the audit log.
+
+With **Close receivables and payables on their own dates** on (Company settings → Finance), **Financial reports → Year-end** also closes customers (invoices and their payments) and vendors (bills and their payments) up to dates of their own, for example when the receivables are finished before the rest of the month.
+
+## Year-end closing
+
+The fiscal year starts in the month set in Company settings → Finance (January by default); a year is named after the calendar year it ends in. **Financial reports → Year-end** shows the **closing checklist** of a year: draft documents, open statement lines, depreciation and recurring entries posted, VAT returns filed (mark them with **VAT returns filed up to this date**), the books balanced. **Close the year** posts the year's profit or loss to *3100 Retained earnings* in one closing entry, so the income and expense accounts start the next year at zero, and closes the books up to the year's last day. The closing entry is left out of the profit and loss of the year, the VAT return and the exports. An administrator can **Reopen the year** (the latest closed year first): the closing entry is reversed and the books open again from the year's first day.
+
+## Recurring entries, accruals and deferred revenue
+
+**Recurring journal entries** (Company settings → Finance) post the same entry every month, quarter or year from their next date on, up to an end date if they have one: rent paid in advance spread over the months, insurance, a monthly accrual. An entry marked **Reversed next month** is an accrual: each posting is taken back on the first day of the next month. The daily job *Recurring journal entries and deferred revenue* posts what is due (Automation); **Financial reports → Year-end → Post what is due** does it by hand. A manual journal entry with **Reverse automatically** on is reversed on the first day of the next month too.
+
+With **Spread revenue over service periods** on, an invoice whose service period is longer than a month posts its revenue to *2160 Deferred revenue*; the recurring entries job releases each month's share to revenue. Cancelling the invoice takes the deferral back.
+
+## Fixed assets from bills
+
+On a posted bill (not one of a purchase order), **Capitalize line 1, 2 …** makes a fixed asset of that line: its cost moves from the expense account to the fixed assets account and it is depreciated from then on. **Asset classes** (Company settings → Finance: office equipment, IT, vehicles, machinery …) give an asset its useful life and, if they differ from the standard ones, its asset, depreciation and expense accounts.
+
+An active asset is **sold** (enter the price in **Proceeds** first) or **scrapped** from its panel: its book value goes out, the proceeds are paid into the default bank account, and the gain or loss is booked.
 
 ---
 

@@ -18,40 +18,36 @@ use crate::state::{use_app, Page};
 #[component]
 pub fn BankPage() -> impl IntoView {
     let st = use_app();
-    let csv = RwSignal::new(String::new());
     let show_import = RwSignal::new(false);
+    let show_settle = RwSignal::new(false);
+    let show_run = RwSignal::new(false);
+    let show_debits = RwSignal::new(false);
+    let show_dunning = RwSignal::new(false);
     let summary = Memo::new(move |_| st.db.with(|d| d.bank_summary()));
     let can = st.can(jerp_core::Module::Finance);
-
-    let import = move |_| {
-        let text = csv.get_untracked();
-        if text.trim().is_empty() {
-            st.toast(false, "Paste the statement lines or choose a file first");
-            return;
-        }
-        st.run(Command::ImportBank { csv: text }, move |_| {
-            csv.set(String::new());
-            show_import.set(false);
-        });
-    };
-    let pick = move |ev: leptos::ev::Event| {
-        let input: web_sys::HtmlInputElement = event_target(&ev);
-        let Some(file) = input.files().and_then(|f| f.get(0)) else { return };
-        input.set_value("");
-        leptos::task::spawn_local(async move {
-            match api::read_file(file).await {
-                Ok(text) => csv.set(text),
-                Err(e) => st.toast(false, e),
-            }
-        });
-    };
+    let apply_rules = move |_| st.run(Command::Finance { action: jerp_core::FinanceAction::ApplyMatchRules }, |_| ());
 
     view! {
         <div class="page">
-            <PageHeader title="Bank reconciliation" icon="landmark" subtitle="Import your bank statement, match each line to a payment, and book fees or interest.">
+            <PageHeader title="Bank reconciliation" icon="landmark" subtitle="Import your bank statements, settle each line against invoices and bills, pay vendors, collect direct debits and send reminders.">
                 {can.then(|| view! {
                     <button class="btn ghost" on:click=move |_| show_import.update(|v| *v = !*v)>
                         <Icon name="upload"/><span>"Import statement"</span>
+                    </button>
+                    <button class="btn ghost" on:click=move |_| show_settle.update(|v| *v = !*v)>
+                        <Icon name="link"/><span>"Settle a line"</span>
+                    </button>
+                    <button class="btn ghost" on:click=move |_| show_run.update(|v| *v = !*v)>
+                        <Icon name="send"/><span>"Payment run"</span>
+                    </button>
+                    <button class="btn ghost" on:click=move |_| show_debits.update(|v| *v = !*v)>
+                        <Icon name="banknote"/><span>"Direct debits"</span>
+                    </button>
+                    <button class="btn ghost" on:click=move |_| show_dunning.update(|v| *v = !*v)>
+                        <Icon name="bell"/><span>"Dunning run"</span>
+                    </button>
+                    <button class="btn ghost" disabled=move || st.busy.get() on:click=apply_rules>
+                        <Icon name="filter"/><span>"Apply rules"</span>
                     </button>
                     <button class="btn primary" disabled=move || st.busy.get() on:click=move |_| st.run(Command::AutoReconcile, |_| ())>
                         <Icon name="sparkles"/><span>"Auto-match"</span>
@@ -71,29 +67,12 @@ pub fn BankPage() -> impl IntoView {
                     }
                 }}
             </div>
-            {move || show_import.get().then(|| view! {
-                <div class="card import-box">
-                    <div class="card-head"><h3>"Import a bank statement"</h3></div>
-                    <p class="muted small">
-                        "Choose your bank's CSV export or paste the lines below. One line per transaction: "
-                        <strong>"date, description, amount, reference"</strong>
-                        ". Commas, semicolons or tabs all work; money out is negative. Lines imported before are skipped."
-                    </p>
-                    <label class="btn ghost file-btn">
-                        <Icon name="file"/><span>"Choose CSV file"</span>
-                        <input type="file" accept=".csv,.txt,text/csv" on:change=pick/>
-                    </label>
-                    <textarea class="mono" rows="7"
-                        placeholder="2026-12-01;Transfer from Northwind Offices AG;2380.00;INV-00012\n2026-12-02;Account fee;-18.40;FEE"
-                        prop:value=move || csv.get()
-                        on:input=move |ev| csv.set(event_target_value(&ev))></textarea>
-                    <div class="row-end">
-                        <button class="btn ghost" on:click=move |_| show_import.set(false)>"Cancel"</button>
-                        <button class="btn primary" on:click=import disabled=move || st.busy.get()><Icon name="upload"/><span>"Import and match"</span></button>
-                    </div>
-                </div>
-            })}
-            <p class="muted small">"Open a line to match it to a payment or book it to an account (bank charges, interest, card payments)."</p>
+            {move || show_import.get().then(|| view! { <super::banking::StatementImport show=show_import/> })}
+            {move || show_settle.get().then(|| view! { <super::banking::SettleLine show=show_settle/> })}
+            {move || show_run.get().then(|| view! { <super::banking::PaymentRun show=show_run/> })}
+            {move || show_debits.get().then(|| view! { <super::banking::DirectDebits show=show_debits/> })}
+            {move || show_dunning.get().then(|| view! { <super::banking::DunningRun show=show_dunning/> })}
+            <p class="muted small">"Open a line to match it to a payment or book it to an account (bank charges, interest, card payments), or settle it against several invoices and bills above."</p>
             <EntityPage kind=EntityKind::BankTransaction hide_header=true/>
         </div>
     }
@@ -145,9 +124,22 @@ pub fn PlanningPage() -> impl IntoView {
     let st = use_app();
     let today = api::today();
     let only_needed = RwSignal::new(true);
+    // One warehouse, or all of them.
+    let warehouse: RwSignal<Option<u64>> = RwSignal::new(None);
     let t = today.clone();
-    let rows = Memo::new(move |_| st.db.with(|d| d.mrp(&t)));
+    let rows = Memo::new(move |_| {
+        let w = warehouse.get();
+        st.db.with(|d| d.mrp_for(&t, w))
+    });
+    let warehouses = Memo::new(move |_| st.db.with(|d| d.warehouses.iter().map(|w| (w.id, w.name.clone())).collect::<Vec<_>>()));
     let can = st.can(jerp_core::Module::Manufacturing);
+    let run = move |_| {
+        let cmd = match warehouse.get_untracked() {
+            Some(warehouse_id) => Command::RunMrpFor { warehouse_id },
+            None => Command::RunMrp,
+        };
+        st.run(cmd, |_| ())
+    };
 
     let table = move || {
         let only = only_needed.get();
@@ -225,8 +217,12 @@ pub fn PlanningPage() -> impl IntoView {
     view! {
         <div class="page">
             <PageHeader title="Material planning" icon="workflow" subtitle="MRP: compares stock, open orders and demand, and suggests what to buy or make.">
+                <select aria-label="Warehouse" on:change=move |ev| warehouse.set(event_target_value(&ev).parse().ok())>
+                    <option value="">"All warehouses"</option>
+                    {move || warehouses.get().into_iter().map(|(id, name)| view! { <option value=id.to_string()>{name}</option> }).collect_view()}
+                </select>
                 {can.then(|| view! {
-                    <button class="btn primary" disabled=move || st.busy.get() on:click=move |_| st.run(Command::RunMrp, |_| ())>
+                    <button class="btn primary" disabled=move || st.busy.get() on:click=run>
                         <Icon name="sparkles"/><span>"Create suggested orders"</span>
                     </button>
                 })}
@@ -252,8 +248,9 @@ pub fn PlanningPage() -> impl IntoView {
                 {table}
             </div>
             <p class="muted small">
-                "Projected = on hand + supply − demand. When it falls below the reorder level, planning suggests enough to reach twice the reorder level. "
-                "Finished goods with a bill of materials are made; everything else is bought from the preferred or last vendor. "
+                "Projected = on hand + supply − demand (what is left to deliver and to receive). When it falls below the reorder level or the safety stock, planning suggests enough to reach twice the reorder level (at least the safety stock), "
+                "rounded up to the product's minimum order quantity and order multiple and the vendor's minimum quantity. "
+                "Finished goods with a bill of materials are made; everything else is bought from the vendor with the best price (Vendor prices), else the preferred or last vendor, due after the vendor's lead time. "
                 "Purchase orders are created as drafts so you can check them before sending."
             </p>
         </div>

@@ -7,7 +7,7 @@ use super::{amount, quantity, AreaReport, Finding, Severity};
 use crate::db::Database;
 use crate::model::*;
 use crate::money;
-use crate::validation::{quantities, LineKey as Item, QTY_EPS};
+use crate::validation::{LineKey as Item, QTY_EPS};
 
 pub(super) const AREA: &str = "Purchasing";
 
@@ -16,30 +16,36 @@ pub(super) fn check(db: &Database) -> AreaReport {
     let products: HashMap<Id, &Product> = db.products.iter().map(|p| (p.id, p)).collect();
     let bills: HashMap<Id, &Bill> = db.bills.iter().map(|b| (b.id, b)).collect();
     let mut received: HashMap<(&str, Id), f64> = HashMap::new();
-    for m in db.stock_moves.iter().filter(|m| m.kind == MoveKind::Receipt) {
+    // Received less sent back to the vendor.
+    for m in db.stock_moves.iter().filter(|m| matches!(m.kind, MoveKind::Receipt | MoveKind::VendorReturn)) {
         if let Some(p) = m.product_id {
             *received.entry((m.reference.as_str(), p)).or_default() += m.quantity;
         }
     }
+    let tolerance = 1.0 + db.settings.stock.over_receipt_pct.max(0.0) / 100.0;
     let mut bills_of_po: HashMap<Id, Vec<&Bill>> = HashMap::new();
-    for b in db.bills.iter().filter(|b| b.status != InvoiceStatus::Cancelled) {
+    for b in db.bills.iter().filter(|b| b.status != InvoiceStatus::Cancelled && !b.credit_note) {
         if let Some(po) = b.purchase_order_id {
             bills_of_po.entry(po).or_default().push(b);
         }
     }
     for po in &db.purchase_orders {
         r.checked += 1;
-        let ordered = quantities(&po.lines);
+        // In stock units: a line in boxes of 12 receives 12 a box.
         let stockable = |p: Id| products.get(&p).is_some_and(|p| p.kind != ProductKind::Service);
-        let mut items: Vec<(Id, f64)> =
-            ordered.iter().filter_map(|(it, q)| if let Item::Product(p) = it { Some((*p, *q)) } else { None }).filter(|(p, _)| stockable(*p)).collect();
-        items.sort_by_key(|x| x.0);
+        let mut ordered: std::collections::BTreeMap<Id, f64> = std::collections::BTreeMap::new();
+        for l in &po.lines {
+            if let Some(p) = l.product_id.filter(|p| stockable(*p)) {
+                *ordered.entry(p).or_default() += l.stock_quantity();
+            }
+        }
+        let items: Vec<(Id, f64)> = ordered.into_iter().collect();
         let mut any = false;
         if !po.number.is_empty() {
             for (p, q) in &items {
                 let got = received.get(&(po.number.as_str(), *p)).copied().unwrap_or(0.0);
-                any |= got != 0.0;
-                if got > q + QTY_EPS {
+                any |= got.abs() > QTY_EPS;
+                if got > q * tolerance + QTY_EPS {
                     r.add(
                         Finding::new(
                             Severity::Critical,
@@ -54,7 +60,8 @@ pub(super) fn check(db: &Database) -> AreaReport {
             }
         }
         match po.status {
-            PoStatus::Draft | PoStatus::Ordered | PoStatus::Cancelled if any => r.add(
+            // Ordered: received in part, the rest still to come.
+            PoStatus::Draft | PoStatus::Cancelled if any => r.add(
                 Finding::new(Severity::Critical, AREA, format!("Goods were received on purchase order {} although it is still {}.", po.number, po.status))
                     .on(po)
                     .fix("Check the receipt; post an inventory adjustment to take out goods that never arrived."),
@@ -67,7 +74,34 @@ pub(super) fn check(db: &Database) -> AreaReport {
             _ => {}
         }
         let list = bills_of_po.get(&po.id).cloned().unwrap_or_default();
-        if list.len() > 1 {
+        // Bills that name the order's lines may bill it in parts, but never
+        // more of a line than was received (and the company's tolerance).
+        let in_parts = !list.is_empty() && list.iter().all(|b| b.lines.iter().any(|l| l.source_line.is_some()));
+        if in_parts {
+            let most = 1.0 + db.settings.stock.bill_quantity_tolerance_pct.max(0.0) / 100.0;
+            let over: Vec<String> = po
+                .lines
+                .iter()
+                .zip(db.po_progress(po))
+                .enumerate()
+                .filter(|(_, (_, p))| p.invoiced > p.done * most + QTY_EPS)
+                .map(|(i, (l, p))| format!("line {} ({}): {} billed, {} received", i + 1, l.description, quantity(p.invoiced), quantity(p.done)))
+                .collect();
+            if !over.is_empty() {
+                let numbers: Vec<&str> = list.iter().map(|b| b.number.as_str()).collect();
+                let what = if list.len() > 1 {
+                    format!("Purchase order {} was billed {} times ({}) for more than was received: {}.", po.number, list.len(), numbers.join(", "), over.join("; "))
+                } else {
+                    format!("Purchase order {} was billed for more than was received: {}.", po.number, over.join("; "))
+                };
+                r.add(
+                    Finding::new(Severity::Critical, AREA, what)
+                        .on(po)
+                        .fix("Cancel a bill entered twice, or ask the vendor for a credit note for what was billed but never received (or receive the goods if they did arrive)."),
+                );
+            }
+        }
+        if list.len() > 1 && !in_parts {
             let numbers: Vec<&str> = list.iter().map(|b| b.number.as_str()).collect();
             r.add(
                 Finding::new(Severity::Critical, AREA, format!("Purchase order {} was billed {} times: {}.", po.number, list.len(), numbers.join(", ")))
@@ -86,7 +120,7 @@ pub(super) fn check(db: &Database) -> AreaReport {
                     );
                 }
                 let (pt, bt) = (totals(&po.lines).2, b.total());
-                if b.status != InvoiceStatus::Cancelled && !money::same(pt, bt) {
+                if b.status != InvoiceStatus::Cancelled && !in_parts && !money::same(pt, bt) {
                     r.add(
                         Finding::new(Severity::Warning, AREA, format!("Bill {} totals {}, but purchase order {} totals {}.", b.number, amount(bt), po.number, amount(pt)))
                             .on(po)

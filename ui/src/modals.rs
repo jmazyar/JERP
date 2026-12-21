@@ -624,9 +624,20 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
     if kind == EntityKind::Transfer {
         return print_transfer(id);
     }
+    if matches!(kind, EntityKind::Delivery | EntityKind::Receipt | EntityKind::StockCount) {
+        return print_goods_note(kind, id);
+    }
     let Some(v) = st.db.with_untracked(|d| d.get_value(kind, id)) else {
         return view! { <div class="modal-body">"Not found"</div> }.into_any();
     };
+    // Documents to a customer are in its language (else the company's).
+    let lang: &'static str = st.db.with_untracked(|d| match kind {
+        EntityKind::Invoice | EntityKind::SalesOrder | EntityKind::ReturnOrder => d.document_language(vid(&v, "customer_id")),
+        _ => jerp_core::lang::code(&d.settings.sales.default_language),
+    });
+    let en = lang == "en";
+    let t = move |x: &'static str| jerp_core::lang::tr(lang, x);
+    let ldate = move |iso: &str| if en { fmt::date(iso) } else { jerp_core::lang::date(lang, iso) };
     let (s, partner_label, partner_key, due_label, due_key) = (
         st.db.with_untracked(|d| d.settings.clone()),
         if matches!(kind, EntityKind::Invoice | EntityKind::SalesOrder | EntityKind::ReturnOrder) { "Bill to" } else { "Vendor" },
@@ -654,7 +665,7 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
     // A posted invoice that was cancelled prints as the credit note that cancelled it.
     let cancelled_by = (kind == EntityKind::Invoice && vstr(&v, "status") == "Cancelled").then(|| vstr(&v, "credit_note")).filter(|n| !n.is_empty());
     let vendor_credit = kind == EntityKind::Bill && v.get("credit_note").and_then(Value::as_bool).unwrap_or(false);
-    let title = match (kind, vstr(&v, "status").as_str()) {
+    let title = t(match (kind, vstr(&v, "status").as_str()) {
         (EntityKind::Invoice, _) if cancelled_by.is_some() => "Credit note",
         (EntityKind::Bill, _) if vendor_credit => "Vendor credit note",
         (EntityKind::Invoice, _) if reminder >= 3 => "Final notice",
@@ -667,6 +678,21 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
         (EntityKind::PurchaseOrder, _) => "Purchase order",
         (EntityKind::Bill, _) => "Vendor bill",
         _ => "Invoice",
+    });
+    // The company's own dunning letters (Company settings → Finance), in English.
+    let letter = (en && reminder > 0)
+        .then(|| {
+            st.db.with_untracked(|d| {
+                if d.settings.finance.dunning_levels.is_empty() {
+                    return None;
+                }
+                d.get::<jerp_core::Invoice>(vid(&v, "id").unwrap_or(0)).and_then(|inv| d.reminder_letter(inv, &crate::api::today()))
+            })
+        })
+        .flatten();
+    let title = match &letter {
+        Some((custom, _)) if !custom.trim().is_empty() => custom.clone(),
+        _ => title.to_string(),
     };
     let partner = vid(&v, partner_key).and_then(|pid| {
         st.db.with_untracked(|d| {
@@ -684,6 +710,24 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
     });
     let (sub, tax, total) = credited.unwrap_or_else(|| totals(&lines));
     let cur = s.currency.clone();
+    let money = |x: f64| if en { fmt::money(x, &cur) } else { jerp_core::lang::money(lang, x, &cur) };
+    // The addresses as on the document (kept from when it was made), and
+    // what the customer needs to find it again.
+    let customer_doc = partner_key == "customer_id";
+    let address_lines = |key: &str| -> Vec<String> { vstr(&v, key).lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect() };
+    let bill_lines = if customer_doc { address_lines("billing_address") } else { Vec::new() };
+    let ship_lines = if customer_doc { address_lines("ship_address") } else { Vec::new() };
+    let ship_lines = if ship_lines == bill_lines { Vec::new() } else { ship_lines };
+    let customer_no = if customer_doc {
+        vid(&v, "customer_id").and_then(|c| st.db.with_untracked(|d| d.get::<jerp_core::Customer>(c).map(|c| c.number.clone()))).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let reference = vstr(&v, "customer_reference");
+    let person = |key: &str, of: EntityKind| vid(&v, key).map(|x| st.db.with_untracked(|d| d.title_of(of, x))).unwrap_or_default();
+    let contact = person("contact_id", EntityKind::Contact);
+    let salesperson = person("owner_id", EntityKind::User);
+    let valid_until = if kind == EntityKind::SalesOrder && vstr(&v, "status") == "Quotation" { vstr(&v, "valid_until") } else { String::new() };
     // Without this column a discounted line would not add up for the reader.
     let discounts = lines.iter().any(|l| l.discount_pct != 0.0);
     let rows = lines
@@ -693,10 +737,10 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
                 <tr>
                     <td>{l.description.clone()}</td>
                     <td class="num">{fmt::num(l.quantity)}</td>
-                    <td class="num">{fmt::money(l.unit_price, &cur)}</td>
+                    <td class="num">{money(l.unit_price)}</td>
                     {discounts.then(|| view! { <td class="num">{if l.discount_pct == 0.0 { "—".to_string() } else { format!("{}%", fmt::num(l.discount_pct)) }}</td> })}
                     <td class="num">{format!("{}%", fmt::num(l.tax_rate))}</td>
-                    <td class="num">{fmt::money(l.subtotal(), &cur)}</td>
+                    <td class="num">{money(l.subtotal())}</td>
                 </tr>
             }
         })
@@ -711,10 +755,15 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
     };
     // What a credit note refers to.
     let credits = if cancelled_by.is_some() {
-        Some(format!("Cancels invoice {} of {} in full.", vstr(&v, "number"), fmt::date(&vstr(&v, "date"))))
+        Some(if en {
+            format!("Cancels invoice {} of {} in full.", vstr(&v, "number"), fmt::date(&vstr(&v, "date")))
+        } else {
+            jerp_core::lang::credit_reference(lang, jerp_core::lang::CreditOf::Cancels { invoice: &vstr(&v, "number"), date: &vstr(&v, "date") })
+        })
     } else if credit_number.is_some() {
         let invoice = vid(&v, "invoice_id").map(|i| st.db.with_untracked(|d| d.title_of(EntityKind::Invoice, i)));
         Some(match invoice {
+            _ if !en => jerp_core::lang::credit_reference(lang, jerp_core::lang::CreditOf::Return { invoice: invoice.as_deref(), ret: &vstr(&v, "number") }),
             Some(i) => format!("Credit for invoice {i} (return {}).", vstr(&v, "number")),
             None => format!("Credit for return {}.", vstr(&v, "number")),
         })
@@ -730,28 +779,93 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
         None => vstr(&v, "date"),
     };
     let due = vstr(&v, "due_date");
+    // A payment term with an early-payment discount (or its own text) is printed as it is.
+    let term_note = (is_invoice && en)
+        .then(|| st.db.with_untracked(|d| d.get::<jerp_core::Invoice>(vid(&v, "id").unwrap_or(0)).and_then(|inv| d.payment_term_note(inv))))
+        .flatten();
     let terms = (is_invoice && !due.is_empty()).then(|| match jerp_core::util::days_between(&date, &due) {
+        _ if term_note.is_some() => term_note.clone().unwrap_or_default(),
+        days if !en => jerp_core::lang::payment_terms(lang, days, &due),
         days if days <= 0 => "Payable immediately without deduction.".to_string(),
         days => format!("Payable within {days} days without deduction, by {}.", fmt::date(&due)),
     });
     let bank = (is_invoice && !s.bank_iban.trim().is_empty()).then(|| {
+        if !en {
+            return jerp_core::lang::bank_details(lang, &s.bank_iban, &s.bank_bic, &vstr(&v, "number"));
+        }
         let bic = if s.bank_bic.trim().is_empty() { String::new() } else { format!(" · BIC {}", s.bank_bic.trim()) };
         format!("Please transfer to IBAN {}{bic}, quoting {}.", s.bank_iban.trim(), vstr(&v, "number"))
     });
-    // The service date: when the goods of the order went out.
-    let delivered = if is_invoice {
-        st.db.with_untracked(|d| {
-            let order = vid(&v, "sales_order_id").and_then(|o| d.get::<jerp_core::SalesOrder>(o))?;
-            d.stock_moves.iter().filter(|m| m.kind == jerp_core::MoveKind::Delivery && m.reference == order.number).map(|m| m.date.clone()).max()
-        })
+    // The service date: as entered (a day or a period), else when the
+    // goods of the order went out.
+    let (service_date, service_from, service_to) = (vstr(&v, "service_date"), vstr(&v, "service_from"), vstr(&v, "service_to"));
+    let delivered: Option<(&'static str, String)> = if !service_from.is_empty() && !service_to.is_empty() {
+        Some(("Service period", format!("{} – {}", ldate(&service_from), ldate(&service_to))))
+    } else if !service_date.is_empty() {
+        Some(("Delivery / service date", ldate(&service_date)))
+    } else if kind == EntityKind::Invoice {
+        st.db
+            .with_untracked(|d| d.get::<jerp_core::Invoice>(id).and_then(|inv| d.delivery_date_of(inv)))
+            .map(|d| ("Delivery date", ldate(&d)))
     } else {
         None
     };
-    let footer = [s.invoice_footer.trim().to_string(), if s.tax_id.trim().is_empty() { String::new() } else { format!("VAT ID {}", s.tax_id.trim()) }]
-        .into_iter()
-        .filter(|x| !x.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
+    // A credit note has nothing due: it shows what it credits instead.
+    let is_credit = cancelled_by.is_some() || credit_number.is_some() || vendor_credit;
+    let buyer_reference = if kind == EntityKind::Invoice { vstr(&v, "buyer_reference") } else { String::new() };
+    // VAT per code, and the notes the codes need (exempt, reverse charge …).
+    let taxed = matches!(kind, EntityKind::Invoice | EntityKind::Bill | EntityKind::SalesOrder | EntityKind::ReturnOrder | EntityKind::PurchaseOrder);
+    let breakdown = if taxed { st.db.with_untracked(|d| jerp_core::vat_breakdown(d, &lines)) } else { Vec::new() };
+    let mut code_notes: Vec<String> = Vec::new();
+    for (c, _, _) in &breakdown {
+        let n = c.invoice_note();
+        if !n.is_empty() && !code_notes.contains(&n) {
+            code_notes.push(n);
+        }
+    }
+    let show_breakdown = breakdown.len() > 1 || breakdown.iter().any(|(c, _, _)| !c.kind.charged() || c.kind.self_assessed());
+    let breakdown_rows = show_breakdown.then(|| {
+        breakdown
+            .iter()
+            .map(|(c, net, tax)| {
+                let name = if c.kind.charged() { format!("VAT {}% on {}", fmt::num(c.charged_rate()), fmt::money(*net, &cur)) } else { format!("{} on {}", c.name, fmt::money(*net, &cur)) };
+                view! { <div class="muted"><span>{name}</span><span>{fmt::money(*tax, &cur)}</span></div> }
+            })
+            .collect_view()
+    });
+    // Sales documents carry the company's legal details; a document to a
+    // vendor or from one (a bill) keeps the short footer.
+    let sales = matches!(kind, EntityKind::Invoice | EntityKind::SalesOrder | EntityKind::ReturnOrder);
+    let footer_lines: Vec<String> = if sales && s.legal.print_footer {
+        let mut l = jerp_core::legal_footer(&s);
+        if !s.invoice_footer.trim().is_empty() {
+            l.insert(0, s.invoice_footer.trim().to_string());
+        }
+        l
+    } else {
+        vec![[s.invoice_footer.trim().to_string(), if s.tax_id.trim().is_empty() { String::new() } else { format!("VAT ID {}", s.tax_id.trim()) }]
+            .into_iter()
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")]
+    };
+    let footer = footer_lines.into_iter().map(|l| view! { <div>{l}</div> }).collect_view();
+    // What the invoice still lacks to meet the legal requirements (not printed).
+    let problems = if sales { jerp_core::legal_problems(&s) } else { Vec::new() };
+    // E-invoices: posted invoices, their credit notes and credited returns.
+    let einvoice = match kind {
+        EntityKind::Invoice => matches!(vstr(&v, "status").as_str(), "Posted" | "Partial" | "Paid" | "Cancelled"),
+        EntityKind::ReturnOrder => credit_number.is_some(),
+        _ => false,
+    };
+    let xml_format = RwSignal::new(s.tax.einvoice_format);
+    let download_einvoice = move |_| {
+        let got = st.db.with_untracked(|d| d.einvoice_xml(kind, id, Some(xml_format.get_untracked())));
+        match got {
+            Ok((name, xml)) => st.save_file(name, xml, "application/xml"),
+            Err(problems) => st.toast(false, format!("The e-invoice cannot be made yet: {}", problems.join("; "))),
+        }
+    };
     view! {
         <div class="print-area doc">
             <div class="doc-head">
@@ -771,24 +885,55 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
             </div>
             <div class="doc-meta">
                 <div>
-                    <span class="eyebrow">{partner_label}</span>
-                    {partner.map(|(n, c, a, city, tax)| view! {
-                        <strong>{n}</strong>
-                        <span>{c}</span>
-                        <span>{a}</span>
-                        <span>{city}</span>
-                        <span class="muted">{tax}</span>
-                    })}
+                    <span class="eyebrow">{t(partner_label)}</span>
+                    {if bill_lines.is_empty() {
+                        let shown = partner.map(|(n, c, a, city, tax)| view! {
+                            <strong>{n}</strong>
+                            <span>{c}</span>
+                            <span>{a}</span>
+                            <span>{city}</span>
+                            <span class="muted">{tax}</span>
+                        });
+                        view! { {shown} }.into_any()
+                    } else {
+                        let tax = partner.map(|p| p.4).unwrap_or_default();
+                        let mut lines = bill_lines.into_iter();
+                        view! {
+                            <strong>{lines.next().unwrap_or_default()}</strong>
+                            {lines.map(|l| view! { <span>{l}</span> }).collect_view()}
+                            <span class="muted">{tax}</span>
+                        }.into_any()
+                    }}
+                    {(!contact.is_empty()).then(|| view! { <span>{format!("{} {contact}", t("Attention"))}</span> })}
                 </div>
+                {(!ship_lines.is_empty()).then(|| {
+                    let mut lines = ship_lines.into_iter();
+                    view! {
+                        <div>
+                            <span class="eyebrow">{t("Ship to")}</span>
+                            <strong>{lines.next().unwrap_or_default()}</strong>
+                            {lines.map(|l| view! { <span>{l}</span> }).collect_view()}
+                        </div>
+                    }
+                })}
                 <div class="doc-dates">
-                    <div><span class="eyebrow">"Date"</span><strong>{fmt::date(&date)}</strong></div>
-                    {delivered.map(|d| view! { <div><span class="eyebrow">"Delivery date"</span><strong>{fmt::date(&d)}</strong></div> })}
-                    <div><span class="eyebrow">{due_label}</span><strong>{if kind == EntityKind::ReturnOrder { vstr(&v, due_key) } else { fmt::date(&vstr(&v, due_key)) }}</strong></div>
+                    <div><span class="eyebrow">{t("Date")}</span><strong>{ldate(&date)}</strong></div>
+                    {delivered.map(|(label, d)| view! { <div><span class="eyebrow">{t(label)}</span><strong>{d}</strong></div> })}
+                    {(!is_credit || kind == EntityKind::ReturnOrder).then(|| view! {
+                        <div><span class="eyebrow">{t(due_label)}</span><strong>{if kind == EntityKind::ReturnOrder { vstr(&v, due_key) } else { ldate(&vstr(&v, due_key)) }}</strong></div>
+                    })}
+                    {(!valid_until.is_empty()).then(|| view! { <div><span class="eyebrow">{t("Valid until")}</span><strong>{ldate(&valid_until)}</strong></div> })}
+                    {(!customer_no.is_empty()).then(|| view! { <div><span class="eyebrow">{t("Customer no.")}</span><strong>{customer_no}</strong></div> })}
+                    {(!reference.is_empty()).then(|| view! { <div><span class="eyebrow">{t("Your reference")}</span><strong>{reference}</strong></div> })}
+                    {(!salesperson.is_empty()).then(|| view! { <div><span class="eyebrow">{t("Your contact")}</span><strong>{salesperson}</strong></div> })}
+                    {(!buyer_reference.is_empty()).then(|| view! { <div><span class="eyebrow">{t("Buyer reference")}</span><strong>{buyer_reference}</strong></div> })}
                 </div>
             </div>
             {(reminder > 0).then(|| {
                 let open = total - paid;
                 let text = match reminder {
+                    _ if letter.is_some() => letter.clone().map(|(_, text)| text).unwrap_or_default(),
+                    level if !en => jerp_core::lang::reminder_letter(lang, level, &vstr(&v, "due_date"), &money(open)),
                     1 => format!("Our records show that the amount below was due on {} and has not been paid yet. Perhaps this has been overlooked — please transfer {} within 7 days. If you have already paid, please ignore this letter.", fmt::date(&vstr(&v, "due_date")), fmt::money(open, &cur)),
                     2 => format!("Despite our earlier reminder, {} is still outstanding. Please pay within 7 days to avoid further steps.", fmt::money(open, &cur)),
                     _ => format!("This is our final notice. Unless {} is received within 5 days we will hand the matter over for collection.", fmt::money(open, &cur)),
@@ -796,26 +941,47 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
                 view! { <p class="doc-letter">{text}</p> }
             })}
             <table class="table doc-lines">
-                <thead><tr><th>"Description"</th><th class="num">"Qty"</th><th class="num">"Unit price"</th>{discounts.then(|| view! { <th class="num">"Discount"</th> })}<th class="num">"Tax"</th><th class="num">"Amount"</th></tr></thead>
+                <thead><tr><th>{t("Description")}</th><th class="num">{t("Qty")}</th><th class="num">{t("Unit price")}</th>{discounts.then(|| view! { <th class="num">{t("Discount")}</th> })}<th class="num">{t("Tax")}</th><th class="num">{t("Amount")}</th></tr></thead>
                 <tbody>{rows}</tbody>
             </table>
             <div class="totals doc-totals">
-                <div><span>"Subtotal"</span><span>{fmt::money(sub, &cur)}</span></div>
-                <div><span>"Tax"</span><span>{fmt::money(tax, &cur)}</span></div>
-                <div class="grand"><span>"Total"</span><span>{fmt::money(total, &cur)}</span></div>
+                <div><span>{t("Subtotal")}</span><span>{money(sub)}</span></div>
+                <div><span>{t("Tax")}</span><span>{money(tax)}</span></div>
+                {breakdown_rows}
+                <div class="grand"><span>{t("Total")}</span><span>{money(total)}</span></div>
                 {(paid > 0.0).then(|| view! {
-                    <div><span>"Paid"</span><span>{fmt::money(paid, &cur)}</span></div>
-                    <div class="grand"><span>"Amount due"</span><span>{fmt::money(total - paid, &cur)}</span></div>
+                    <div><span>{t("Paid")}</span><span>{money(paid)}</span></div>
+                    <div class="grand"><span>{t("Amount due")}</span><span>{money(total - paid)}</span></div>
                 })}
             </div>
             {credits.map(|c| view! { <p class="doc-notes">{c}</p> })}
+            {code_notes.into_iter().map(|n| view! { <p class="doc-notes"><strong>{n}</strong></p> }).collect_view()}
             {(!notes.is_empty()).then(|| view! { <p class="doc-notes">{notes}</p> })}
             {terms.map(|t| view! { <p class="doc-notes">{t}</p> })}
             {bank.map(|b| view! { <p class="doc-notes">{b}</p> })}
             <footer class="doc-foot">{footer}</footer>
         </div>
+        {(!problems.is_empty()).then(|| view! {
+            <div class="modal-body no-print">
+                <p class="muted">"Before sending invoices, complete in Company settings → Legal details:"</p>
+                <ul class="muted">{problems.into_iter().map(|p| view! { <li>{p}</li> }).collect_view()}</ul>
+            </div>
+        })}
         <div class="modal-foot no-print">
             <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Close"</button>
+            {einvoice.then(|| view! {
+                <select aria-label="E-invoice format" on:change=move |ev| {
+                    if let Some(f) = jerp_core::EInvoiceFormat::parse(&event_target_value(&ev)) {
+                        xml_format.set(f);
+                    }
+                }>
+                    {jerp_core::EInvoiceFormat::ALL.iter().map(|f| {
+                        let selected = *f == xml_format.get_untracked();
+                        view! { <option value=f.as_str() prop:selected=selected>{f.label()}</option> }
+                    }).collect_view()}
+                </select>
+                <button class="btn ghost" on:click=download_einvoice><Icon name="download"/><span>"E-invoice XML"</span></button>
+            })}
             <button class="btn primary" on:click=move |_| api::print()><Icon name="printer"/><span>"Print / PDF"</span></button>
         </div>
     }
@@ -899,6 +1065,188 @@ fn print_payslip(id: u64) -> AnyView {
             } else {
                 "This payslip was generated by JERP. Please keep it for your records."
             }}</footer>
+        </div>
+        <div class="modal-foot no-print">
+            <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Close"</button>
+            <button class="btn primary" on:click=move |_| api::print()><Icon name="printer"/><span>"Print / PDF"</span></button>
+        </div>
+    }
+    .into_any()
+}
+
+/// A delivery note (with the ship-to address, carrier and tracking number),
+/// a goods receipt or return to a vendor, or a count sheet to fill in.
+fn print_goods_note(kind: EntityKind, id: u64) -> AnyView {
+    let st = use_app();
+    struct Note {
+        title: &'static str,
+        number: String,
+        date: String,
+        status: String,
+        party_label: &'static str,
+        party: String,
+        address: String,
+        order: String,
+        warehouse: String,
+        extra: Vec<(&'static str, String)>,
+        lines: Vec<(String, String, String, String, String)>,
+        notes: String,
+        signatures: [&'static str; 2],
+        company: String,
+    }
+    let product = |d: &jerp_core::Database, p: Option<Id>| {
+        let p = p.and_then(|p| d.get::<jerp_core::Product>(p));
+        (p.map(|p| p.sku.clone()).unwrap_or_default(), p.map(|p| p.name.clone()).unwrap_or_default(), p.map(|p| p.unit.clone()).unwrap_or_default())
+    };
+    let data = st.db.with_untracked(|d| -> Option<Note> {
+        let wh = |w: Option<Id>| w.map(|w| d.title_of(EntityKind::Warehouse, w)).unwrap_or_default();
+        let ship = |l: &jerp_core::ShipLine| {
+            let (sku, name, unit) = product(d, l.product_id);
+            let unit = if l.unit.is_empty() { unit } else { l.unit.clone() };
+            let lot = [l.lot.as_str(), l.expiry_date.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+            (sku, if l.description.is_empty() { name } else { l.description.clone() }, format!("{} {unit}", fmt::num(l.quantity)), lot, l.bin.clone())
+        };
+        let company = d.settings.company_name.clone();
+        Some(match kind {
+            EntityKind::Delivery => {
+                let x = d.get::<jerp_core::Delivery>(id)?;
+                let mut extra = Vec::new();
+                if !x.carrier.is_empty() {
+                    extra.push(("Carrier", x.carrier.clone()));
+                }
+                if !x.tracking_number.is_empty() {
+                    extra.push(("Tracking", x.tracking_number.clone()));
+                }
+                Note {
+                    title: "Delivery note",
+                    number: x.number.clone(),
+                    date: x.date.clone(),
+                    status: x.status.as_str().to_string(),
+                    party_label: "Ship to",
+                    party: x.customer_id.map(|c| d.title_of(EntityKind::Customer, c)).unwrap_or_default(),
+                    address: x.ship_address.clone(),
+                    order: x.sales_order_id.map(|o| d.title_of(EntityKind::SalesOrder, o)).unwrap_or_default(),
+                    warehouse: wh(x.warehouse_id),
+                    extra,
+                    lines: x.lines.iter().map(ship).collect(),
+                    notes: x.notes.clone(),
+                    signatures: ["Packed by", "Received by (customer)"],
+                    company,
+                }
+            }
+            EntityKind::Receipt => {
+                let x = d.get::<jerp_core::Receipt>(id)?;
+                let mut extra = Vec::new();
+                if !x.vendor_reference.is_empty() {
+                    extra.push(("Vendor's delivery note", x.vendor_reference.clone()));
+                }
+                Note {
+                    title: if x.is_return() { "Return to vendor" } else { "Goods receipt" },
+                    number: x.number.clone(),
+                    date: x.date.clone(),
+                    status: x.status.as_str().to_string(),
+                    party_label: "Vendor",
+                    party: x.vendor_id.map(|v| d.title_of(EntityKind::Vendor, v)).unwrap_or_default(),
+                    address: String::new(),
+                    order: x.purchase_order_id.map(|o| d.title_of(EntityKind::PurchaseOrder, o)).unwrap_or_default(),
+                    warehouse: wh(x.warehouse_id),
+                    extra,
+                    lines: x.lines.iter().map(ship).collect(),
+                    notes: x.notes.clone(),
+                    signatures: if x.is_return() { ["Sent by", "Received by (vendor)"] } else { ["Delivered by", "Received by"] },
+                    company,
+                }
+            }
+            _ => {
+                let x = d.get::<jerp_core::StockCount>(id)?;
+                let mut extra = Vec::new();
+                if !x.category.is_empty() {
+                    extra.push(("Category", x.category.clone()));
+                }
+                if !x.bin.is_empty() {
+                    extra.push(("Bin", x.bin.clone()));
+                }
+                Note {
+                    title: "Count sheet",
+                    number: x.number.clone(),
+                    date: x.date.clone(),
+                    status: x.status.as_str().to_string(),
+                    party_label: "",
+                    party: String::new(),
+                    address: String::new(),
+                    order: String::new(),
+                    warehouse: wh(x.warehouse_id),
+                    extra,
+                    // Counters write what they find: the expected quantity is not printed.
+                    lines: x
+                        .lines
+                        .iter()
+                        .map(|l| {
+                            let (sku, name, unit) = product(d, l.product_id);
+                            let counted = l.counted.map(|c| format!("{} {unit}", fmt::num(c))).unwrap_or_else(|| format!("______ {unit}"));
+                            (sku, name, counted, l.lot.clone(), l.bin.clone())
+                        })
+                        .collect(),
+                    notes: x.notes.clone(),
+                    signatures: ["Counted by", "Checked by"],
+                    company,
+                }
+            }
+        })
+    });
+    let Some(n) = data else {
+        return view! { <div class="modal-body">"Not found"</div> }.into_any();
+    };
+    let rows = n
+        .lines
+        .into_iter()
+        .map(|(sku, name, qty, lot, bin)| {
+            view! {
+                <tr>
+                    <td class="mono">{sku}</td>
+                    <td>{name}</td>
+                    <td>{lot}</td>
+                    <td>{bin}</td>
+                    <td class="num">{qty}</td>
+                </tr>
+            }
+        })
+        .collect_view();
+    let extra = n.extra.into_iter().map(|(k, v)| view! { <div><span class="eyebrow">{k}</span><strong>{v}</strong></div> }).collect_view();
+    let [sig1, sig2] = n.signatures;
+    view! {
+        <div class="print-area doc">
+            <div class="doc-head">
+                <div class="doc-brand">
+                    <Logo size=40/>
+                    <div><strong>{n.company}</strong></div>
+                </div>
+                <div class="doc-title"><h2>{n.title}</h2><span class="doc-number">{n.number}</span></div>
+            </div>
+            <div class="doc-meta">
+                <div>
+                    {(!n.party_label.is_empty()).then(|| view! { <span class="eyebrow">{n.party_label}</span> })}
+                    <strong>{n.party}</strong>
+                    <span class="pre-line">{n.address}</span>
+                    <span class="eyebrow">"Warehouse"</span>
+                    <strong>{n.warehouse}</strong>
+                </div>
+                <div class="doc-dates">
+                    <div><span class="eyebrow">"Date"</span><strong>{fmt::date(&n.date)}</strong></div>
+                    <div><span class="eyebrow">"Status"</span><strong>{fmt::humanize(&n.status)}</strong></div>
+                    {(!n.order.is_empty()).then(|| view! { <div><span class="eyebrow">"Order"</span><strong>{n.order.clone()}</strong></div> })}
+                    {extra}
+                </div>
+            </div>
+            <table class="table doc-lines">
+                <thead><tr><th>"SKU"</th><th>"Product"</th><th>"Lot / serial · expiry"</th><th>"Bin"</th><th class="num">"Quantity"</th></tr></thead>
+                <tbody>{rows}</tbody>
+            </table>
+            {(!n.notes.is_empty()).then(|| view! { <p class="doc-notes">{n.notes.clone()}</p> })}
+            <div class="signatures">
+                <div><span class="sig-line"></span><span>{sig1}</span></div>
+                <div><span class="sig-line"></span><span>{sig2}</span></div>
+            </div>
         </div>
         <div class="modal-foot no-print">
             <button class="btn ghost" on:click=move |_| st.modal.set(None)>"Close"</button>

@@ -218,7 +218,7 @@ impl Tree<'_> {
         let team = kids.len();
         let below = (open && has_kids).then(|| {
             let mut list: Vec<AnyView> = kids.iter().filter_map(|&k| self.node(k, depth + 1, seen)).collect();
-            list.extend(jobs.iter().map(|o| vacancy(o)));
+            list.extend(jobs.into_iter().map(vacancy));
             view! { <ul class="org-children">{list}</ul> }
         });
         let meta = [p.title.as_str(), p.dept.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -486,7 +486,7 @@ pub fn PeopleSettings(settings: RwSignal<Settings>) -> impl IntoView {
         if region.is_empty() {
             return view! { <p class="muted small">"No public holidays: only the company holidays of the holiday calendar are days off."</p> }.into_any();
         }
-        let days: Vec<String> = jerp_core::public_holidays(&region, preview_year).into_iter().map(|(d, name)| format!("{} {name}", fmt::date(&d.format("%Y-%m-%d").to_string()))).collect();
+        let days: Vec<String> = jerp_core::public_holidays(&region, preview_year).into_iter().map(|(d, name)| format!("{} {name}", fmt::date(&d.to_string()))).collect();
         view! { <p class="muted small">{format!("{} public holidays in {preview_year}: {}", days.len(), days.join(" · "))}</p> }.into_any()
     };
     let tracking = [
@@ -552,7 +552,7 @@ pub fn PeopleSettings(settings: RwSignal<Settings>) -> impl IntoView {
                 </label>
                 {num("Usual hours per week".into(), |x| x.hr.weekly_hours, |x, v| x.hr.weekly_hours = v)}
                 {text("Working days (1 = Monday … 7 = Sunday)", |x| x.hr.work_days.clone(), |x, v| x.hr.work_days = v.trim().to_string())}
-                {num("Sick note needed after (calendar days)".into(), |x| f64::from(x.hr.sick_note_after_days), |x, v| x.hr.sick_note_after_days = v.max(0.0).min(366.0) as u32)}
+                {num("Sick note needed after (calendar days)".into(), |x| f64::from(x.hr.sick_note_after_days), |x, v| x.hr.sick_note_after_days = v.clamp(0.0, 366.0) as u32)}
             </div>
             {preview}
             <p class="muted small">"Employees can have their own region, hours and working days (on the employee). Leave days are counted on working days without holidays; HR may enter them by hand."</p>
@@ -586,7 +586,7 @@ pub fn PeopleSettings(settings: RwSignal<Settings>) -> impl IntoView {
         <div class="card">
             <div class="card-head"><h3>"People: training & certificates"</h3></div>
             <div class="form-grid">
-                {num("Warn this many days before a certificate runs out".into(), |x| f64::from(x.hr.certificate_warning_days), |x, v| x.hr.certificate_warning_days = v.max(0.0).min(3660.0) as u32)}
+                {num("Warn this many days before a certificate runs out".into(), |x| f64::from(x.hr.certificate_warning_days), |x, v| x.hr.certificate_warning_days = v.clamp(0.0, 3660.0) as u32)}
             </div>
             {area("Certificates required per job title (Job title: certificate, certificate)", "4", |x| x.hr.required_certificates.clone(), |x, v| x.hr.required_certificates = v)}
         </div>

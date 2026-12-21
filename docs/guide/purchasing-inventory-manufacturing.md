@@ -20,10 +20,48 @@ Anyone can ask for something to be bought; a buyer turns approved requests into 
 
 1. **Vendors → New**: add the supplier with payment terms. You can also open a vendor and click **New purchase order**.
 2. **Purchase orders → New**: choose the vendor, the warehouse and the lines, then click **Save**. The status is *Draft*.
-3. Click **Send to vendor**. The status becomes *Ordered*.
-4. When the goods arrive, click **Receive goods**. Stock goes up, the moving-average cost is updated, and the value is booked against the *GR/IR clearing* account. Click **New inspection** to record an incoming quality check.
-5. When the supplier's invoice arrives, click **Create bill**. The bill is created with the order's lines and **posted at once** (GR/IR clearing and input VAT against payables); compare it with the supplier's invoice under **Vendor bills**. If they differ, cancel the bill (the order goes back to *Received*), settle the difference with the supplier, and click **Create bill** again.
+3. Click **Send to vendor**. The status becomes *Ordered*. Lines without a price get the vendor's price from **Vendor prices** (see below).
+4. When the goods arrive, click **Receive all**, or **Receive in parts** to enter what really came (see [Goods receipts](#goods-receipts-in-parts)). Stock goes up, the moving-average cost is updated, and the value is booked against the *GR/IR clearing* account (2050). Click **New inspection** to record an incoming quality check.
+5. When the supplier's invoice arrives, click **Enter vendor bill** (see [Vendor bills and the three-way match](#vendor-bills-and-the-three-way-match)). **Bill at order prices** creates and posts the bill at once, for what was received and not billed yet.
 6. To pay, open the bill and click **Pay bill**.
+
+The order shows on its panel what each line ordered, received and billed and what is still to come (the *back order*). It stays *Ordered* until everything has come, then becomes *Received*, and *Billed* when all of that is billed.
+
+### Goods receipts in parts
+
+**Receive in parts** prepares a *goods receipt* (number GR-…) with what is still to come. Lower the quantities to what arrived, enter the vendor's delivery note number, the **lot** (or serial numbers) and expiry date of tracked products and the **bin** where they go, or scan the barcodes in the **Scan** box. Click **Validate**: the goods come into stock at the order's price. What did not come stays on the back order; receive it later the same way. If the rest will not come, click **Close back order** (or **Cancel**) on the order.
+
+More than ordered is refused, unless the company allows a margin (*Over-receipt allowed* under [Company settings → Inventory](administration.md#inventory)).
+
+**Quarantine:** when the company inspects goods on arrival (*Receive goods into quarantine until inspected*), received goods go to the bin *QUARANTINE* and an incoming inspection is created for each product. They count as on hand but cannot be delivered. When the inspection is **Passed**, the goods move to their bin; when it fails, send them back with **Return to vendor**.
+
+**Return to vendor:** open the goods receipt and click **Return to vendor**. A return (number RV-…) is prepared with what can still go back; lower the quantities and click **Send back**. The goods leave stock at what they cost when they came in (a difference to today's average goes to *Purchase price variances*, 5200). If they were billed already, a **draft vendor credit note** is made for them: post it when the vendor's credit note arrives.
+
+**Reverse** on a goods receipt takes it back as a whole, as if the goods never came: only while nothing of it is billed. The order is open for the goods again.
+
+### Vendor bills and the three-way match
+
+**Enter vendor bill** (on the order, or on a goods receipt for that receipt only) creates a **draft** bill with what was received and not billed yet, at the order's prices. Compare it with the vendor's invoice:
+
+- enter the **vendor's invoice number** (required to post) and **invoice date**; the bill date is the posting date;
+- change quantities or prices to what the vendor charges, and add freight or other charges as lines of their own (with their account).
+
+On **Post** JERP matches the bill against the order and the receipts:
+
+| Check | Rule |
+|---|---|
+| Quantity | Not more than was received (plus *Bills: more than received allowed*). |
+| Price | Within *Bills: price difference allowed without approval* (5 % by default) of the order's price. Beyond it someone in finance or a manager clicks **Approve price difference** first. |
+
+The received goods are cleared from GR/IR (2050) at exactly the value they were received at; a price difference goes to **Purchase price variances** (5200), other charges to their accounts. Cancelling a posted bill reverses all of it, and what it billed can be billed again.
+
+### Landed costs
+
+Freight, customs duty or insurance can be added to the value of the goods they belong to. On the bill (of the carrier, or other-charge lines on the vendor's bill), list the **goods receipts** under *Landed cost for goods receipts* and choose how the cost is shared (*By value* or *By quantity*; the default is in Company settings). When the bill is posted, the share of goods still in stock raises their average cost (stock moves of type *Revaluation*); the share of goods already sold goes to *Cost of goods sold*. A bill whose cost went into stock cannot be cancelled: enter the vendor's credit note instead.
+
+### Vendor prices
+
+**Vendor prices → New**: vendor, product, the vendor's item number, price (per unit, or per the unit you choose, for example a box), minimum order quantity, lead time in days and how long the price is valid. New purchase order lines without a price get the vendor's best price for the quantity; material planning buys from the vendor with the best price and plans with its lead time.
 
 Bills for things that are not stock, such as rent or utilities, can be entered directly under **Vendor bills → New** with their expense account. They start as drafts: check them and click **Post**. A bill must come to more than zero; a supplier's credit note is not entered as a negative bill.
 
@@ -37,13 +75,51 @@ Bills for things that are not stock, such as rent or utilities, can be entered d
 
 | Page | Use it to… |
 |---|---|
-| **Products** | Create items (*Stockable*, *Consumable* or *Service*) with SKU, prices, tax rate, reorder level, **preferred vendor** and **lead time** (used by material planning). |
-| **Stock levels** | See quantity and value per product and warehouse. Tick **Only items to reorder** to see what is low. Click **Adjust** to correct a count. |
-| **Stock moves** | The full stock ledger: receipts, deliveries, transfers, production and adjustments. |
+| **Products** | Create items (*Stockable*, *Consumable* or *Service*) with SKU, barcode, prices, tax rate, reorder level, **safety stock**, **minimum order quantity** and **order multiple**, **preferred vendor** and **lead time** (used by material planning), **other units** (a box of 12) and whether it is tracked by **lot** or **serial number**. The panel shows stock by warehouse, bin and lot, and what is reserved and available. |
+| **Stock levels** | See quantity, **reserved**, **available** and value per product and warehouse, and lots that expire soon. Tick **Only items to reorder** to see what is low. Click **Adjust** to correct a single product. |
+| **Deliveries** | Delivery notes of sales orders (see [Sales and CRM](sales-and-crm.md#deliveries-in-parts-and-back-orders)). |
+| **Stock moves** | The full stock ledger: receipts, deliveries, returns, transfers, production, counts and adjustments, with lot, bin and document. |
 | **Stock transfers** | Move goods from one warehouse to another (see [Stock transfers](#stock-transfers)). |
+| **Stock counts** | Count a warehouse and post all differences at once (see [Stock counts](#stock-counts)). |
 | **Warehouses** | Add locations. |
+| **Inventory reports** | Stock valuation on any date, movements of a period, stock aging and lot traceability (see [Inventory reports](#inventory-reports)). |
 
-**Stock count:** on **Stock levels**, click **Adjust** next to a product. Choose the warehouse, enter the difference between the counted and the shown quantity (for example `-3` if three are missing), and save. The value of the difference is booked to *Inventory adjustments*. Goods you add at another unit cost change the average cost, as a goods receipt does; goods you take out always leave at the average cost.
+**Adjusting one product:** on **Stock levels**, click **Adjust** next to a product. Choose the warehouse, enter the difference between the counted and the shown quantity (for example `-3` if three are missing), and save. The value of the difference is booked to *Inventory adjustments*. Goods you add at another unit cost change the average cost, as a goods receipt does; goods you take out always leave at the average cost.
+
+**Costing:** stock is valued at the **moving average cost**, the only method JERP uses. Goods coming in (receipts, production, adjustments, landed costs) blend their cost into the average; goods going out (deliveries, consumption, adjustments, counts) leave at it. A return to a vendor leaves at its received cost.
+
+### Units of measure
+
+A product is kept in its **unit** (pcs, kg, l). Under **Other units** add package units with how many stock units they hold and their own barcode (box = 12 pcs). Choose the **purchase unit** and **sales unit**: new order lines use them, priced per that unit. Quantities on orders, deliveries and receipts are in the line's unit and converted to the stock unit for stock; a unit the product does not have is refused. Scanning a box's barcode counts a whole box.
+
+### Reservation and availability
+
+Confirmed sales orders **reserve** what they have still to deliver in their warehouse. **Available** = on hand (out of quarantine) − reserved. When a quotation is confirmed, its goods are checked against what is available, as Company settings say: confirm with a warning (default), refuse, or do not check.
+
+### Lots, serial numbers and expiry
+
+Set **Tracking** on the product to *Lot* or *Serial number*. Goods receipts then need the lot (with an optional expiry date) or one serial number per piece (separated by commas); a serial number can be in stock once only. Deliveries take the lots that expire first (*first expired, first out*) and list them on the delivery note. **Inventory reports → Lot trace** shows where a lot or serial number came from and to which customers it went. Lots expiring within the warning period (30 days by default) show on **Stock levels**.
+
+### Bins
+
+A warehouse can be divided into bins (shelf, rack). Goods receipts, deliveries, counts and adjustments have a **bin** field; the product's panel shows the stock by bin. Bins are optional: goods without a bin are taken first.
+
+### Stock counts
+
+1. **Stock counts → New**: the warehouse and date, optionally only one product **category** or **bin**. JERP takes a snapshot of what should be there (by product, lot and bin).
+2. Enter the counted quantities, or open the count on a phone and **scan** each item (each scan adds one, or the quantity you enter). Print the **count sheet** for counting on paper.
+3. Click **Post count**: every difference becomes a stock move of type *Count* at the average cost, all booked in **one entry** against *Inventory adjustments*. Lines left empty are not changed.
+
+While a count is open, no goods move in that warehouse (deliveries, receipts, adjustments are refused), so the count stays right. Turn this off under Company settings if you count during work.
+
+### Inventory reports
+
+| Report | Shows |
+|---|---|
+| **Valuation** | Quantity and value of each product on any past date, at the cost of the stock moves up to then; it matches the inventory account on that date. |
+| **Movements** | Opening stock, received, issued, adjusted, transferred and closing stock of a period. |
+| **Stock aging** | How long the stock has been there: 0–30, 31–90, 91–180 and more than 180 days. |
+| **Lot trace** | Every move of a lot or serial number, with its order, document and customer or vendor. |
 
 **Cost price:** while a product is in stock, its cost price is the average cost of that stock and cannot be edited. To revalue the stock, take it out with an adjustment and book it in again at the new unit cost.
 
@@ -83,22 +159,23 @@ Open **Material planning**. For every product JERP shows:
 
 | Column | Meaning |
 |---|---|
-| **On hand** | Stock in all warehouses |
-| **Demand** | Confirmed sales orders not yet delivered, plus components needed by planned work orders |
-| **Supply** | Open purchase orders and planned production |
+| **On hand** | Stock in all warehouses (or the chosen one) |
+| **Demand** | What is still to deliver on confirmed sales orders, plus components needed by planned work orders |
+| **Supply** | What is still to receive on open purchase orders, and planned production |
 | **Projected** | On hand + supply − demand (red when below zero) |
-| **Suggested** | When projected stock falls below the reorder level: enough to reach twice the reorder level |
+| **Suggested** | When projected stock falls below the reorder level or the safety stock: enough to reach twice the reorder level (at least the safety stock), raised to the minimum order quantity of the product and of the vendor's price, and rounded up to the order multiple |
 | **Action** | *Make* for products with a bill of materials, *Buy* for the rest |
-| **Needed by** | Today plus the product's lead time |
+| **Vendor** | The vendor with the best price (**Vendor prices**), else the preferred or last vendor |
+| **Needed by** | Today plus the vendor's (else the product's) lead time |
 
-Click **Create suggested orders**. JERP creates **draft purchase orders**, one per vendor, and **planned work orders**. Check them, then send the purchase orders as usual. Products without a vendor are skipped: set a preferred vendor on the product.
+Choose a warehouse at the top to plan it alone; its orders are then for that warehouse. Click **Create suggested orders**. JERP creates **draft purchase orders**, one per vendor and at the vendor's prices, and **planned work orders**. Check them, then send the purchase orders as usual. Products without a vendor are skipped: set a preferred vendor on the product or add a vendor price.
 
 ### Quality inspections
 
 <img src="../icons/quality.svg" width="32" align="right"/>
 
-1. **Quality inspections → New**, or **New inspection** on a received purchase order (*Incoming*) or a completed work order (*Final*). Enter the product, inspector, sample size and the number of defects.
-2. Click **Passed** or **Failed**. The **defect rate** is calculated for you, and the result is locked.
+1. **Quality inspections → New**, or **New inspection** on a received purchase order or goods receipt (*Incoming*) or a completed work order (*Final*). Enter the product, inspector, sample size and the number of defects.
+2. Click **Passed** or **Failed**. The **defect rate** is calculated for you, and the result is locked. An inspection of goods in quarantine releases them when it passes.
 
 ### Plant maintenance
 

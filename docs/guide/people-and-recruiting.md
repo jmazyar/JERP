@@ -10,8 +10,19 @@
 
 ### Employees and departments
 
-- **Employees → New**: personal details, job title, department, manager, start date, salary, employment type and annual leave days.
+- **Employees → New**: personal details, job title, department, manager, start date, salary, employment type and annual leave days. Under the terms of employment: permanent or fixed-term contract (with its end), end of the probation period, hours per week, working days and the region of public holidays. Empty hours, working days and region use the company's (**Company settings → People**).
 - **Departments**: organisation units with their head and live headcount.
+- **Org chart**: who reports to whom, as a tree. Click the arrow to fold a team away, search for a name, job title or department, and see the open positions of published jobs under their hiring manager.
+- The employee drawer shows the leave balance of each type, sick days this year, overtime, the employment history, certificates and, for a leaver, the exit.
+
+### Employment history
+
+Salary, job title, department, manager, contract, hours, working days and annual leave days are kept with the date they apply from, so changes are never lost and payroll pays each day by the terms valid that day.
+
+- **Contract change** on an employee (or **Employment history → New**, HR and administrators only) records new terms from a date: a raise, a promotion, part-time instead of full-time. Only what you enter changes; the rest is taken from the terms before. The first change also keeps the terms the employee had until then, from the hire date.
+- Changing these fields on the employee itself records a new entry from the first of the current month.
+- A change that has started shows on the employee at once; one still ahead applies on its day.
+- Managers see the history of their team without the salaries.
 
 ### Who sees what about colleagues
 
@@ -24,13 +35,51 @@
 
 <img src="../screenshots/mobile.png" alt="Approving time off on a phone" width="100%"/>
 
-1. The employee, or HR on their behalf, opens **Time off → New** and enters the type, dates and number of days. From an employee you can also click **Request time off**.
+1. The employee, or HR on their behalf, opens **Time off → New** and enters the type and the dates. From an employee you can also click **Request time off**. JERP counts the days: the employee's working days, without public holidays and company holidays (half days count half). Tick **Starts at noon** or **Ends at noon** for half days. HR can tick **Days entered by hand (HR)** and type the number of days instead.
 2. A manager or HR opens the request (or **Approvals**) and clicks **Approve** or **Reject**. A manager decides the time off of their team only: everyone who reports to them, directly or through others. HR and administrators decide all requests. An administrator can let managers decide anyone's time off under [Company settings → Approval rules](administration.md#approval-rules). **Approvals**, the dashboard and the counter next to **Time off** show only the requests you may decide.
 3. Vacation is checked against the remaining allowance for that year. JERP refuses to approve more days than are left. Leave over New Year counts in both years: the days are split by the working days in each year, and each part must fit that year's allowance.
 
+**Leave policies** (**Company settings → People: leave policies**) decide the allowance of each type: days per year (0 for vacation: the days of the employee's contract), all on 1 January or a twelfth each month, how many unused days carry over into the next year and the day they expire (for example 03-31), and whether the balance may run into minus. Joiners and leavers get their share of the year. Carried-over days are used first. Types without a policy, usually sick leave, have no allowance.
+
+**Sick leave**: longer than the days set under **Sick note needed after** (3 by default), the request needs a sick note. Attach it under *Documents*; until then the dashboard reminds HR, the manager and the employee.
+
+**Time off in lieu** is paid time off taken from the overtime balance (see [Working time](#working-time-and-overtime)). It is approved only while there are enough overtime hours, unless the company allows minus hours.
+
+### Holiday calendar
+
+**Holiday calendar** lists the public holidays of a region for any year. They come from built-in templates (Germany by state, Austria, Switzerland, the parts of the United Kingdom, the United States, with Easter-based and substitute days) and need no typing. Choose the company's region under **Company settings → People**; an employee in another region gets theirs on the employee.
+
+Below, HR and managers add the company's own days: a company day off, a half day (such as Christmas Eve), or a template holiday that is worked after all (**Worked after all**). Each can apply to everybody or to one region.
+
+### Working time and overtime
+
+Under **Company settings → People: working time** choose whether working time is recorded: not at all, as hours per day, or as start and end times with breaks. **Working time → Record time** (or **Record time** on an employee) adds a day. Employees enter their own hours; HR and managers those of their team.
+
+**Overtime** is the hours worked minus the contract hours on working days that were no holiday and no time off, counted from the first entry or from a date you choose. Approved time off in lieu uses it up. The table on **Working time** shows the balance of everybody you may see.
+
+### Training and certificates
+
+**Training & certificates → Add training** (or **Add certificate** on an employee) records a course, certificate or licence with the date issued, the date it runs out, the provider and the cost. Attach the certificate under *Documents*.
+
+The dashboard and the page warn about certificates that run out within the days set under **Company settings → People** (60 by default) or have run out. Under **Certificates required per job title** list what a job needs, one line per job title, for example `Forklift driver: Forklift licence, First aid`; employees with that job title who miss one are flagged.
+
+### Leavers and offboarding
+
+**Record termination** on an employee (HR and administrators) records the notice date, the last working day, the reason, who ended the employment, whether the person would be hired again, and what happens with vacation left. Reason details and rehire are seen only by HR and administrators.
+
+- The last working day goes onto the employee; payroll pays up to that day.
+- The vacation left on the last day is worked out. **Paid out** adds it to the last payslip (*Vacation not taken*: the salary per working day × days); **Taken before leaving** adds a task to plan it.
+- An offboarding checklist is created as tasks in the project *Employee offboarding*, assigned to the manager: one task per line of the company's checklist (**Company settings → People: leavers**) and one per company asset the person holds.
+- After the last working day the employee is set to *Terminated*, and their sign-in ends (unless switched off in the settings; never the last administrator).
+
 ### Expenses
 
-1. **Expenses → New**: date, category, amount and description.
+1. **Expenses → New**: date, category, amount and description. Choose the **Kind**:
+   - **Receipt**: the amount paid, and the VAT on it if the company reclaims it (**Company settings → People: travel & expenses**: the expense is then booked net and the VAT as input VAT).
+   - **Mileage**: the kilometres driven with a private car; JERP multiplies them by the company's rate per km.
+   - **Per diem**: the country, the full days and the days of arrival or departure; JERP uses the company's rates per country.
+
+   If the company requires receipts, claims with a receipt above the set amount can only be approved with the receipt attached under *Documents*.
 2. The approver clicks **Approve**, which books the expense and the amount owed to the employee (*6300 Travel and expenses* against *2400 Employee reimbursements*), or **Reject**.
 3. The employee gets the money back. **Company settings → Approved expense claims are paid** decides how:
    - **Separately** (the default): finance clicks **Pay out** on the approved claim. JERP registers a payment from the bank account to the employee (reimbursements against the bank), which bank reconciliation can match.
@@ -55,8 +104,9 @@
 1. Open **Payroll** and choose the month. Until it is booked you see a preview, with anything that should be checked first.
 2. Click **Run payroll**. JERP creates a payslip for everyone employed in that month: gross pay, income tax, social contributions and net pay, by your [payroll rules](#payroll-by-the-rules-of-your-country), or with the two flat rates in **Company settings** if there are none. The salary cost is booked.
    - People who join or leave during the month are paid pro rata by calendar days. Set **Last working day** on a leaver (and the status *Terminated*); earlier months can still be run for them afterwards.
-   - Approved **unpaid leave** lowers the pay: the monthly salary × unpaid working days ÷ working days (Monday to Friday) of the month.
-   - Salary changes are not dated, so run each month before changing salaries.
+   - Approved **unpaid leave** lowers the pay: the monthly salary × unpaid working days ÷ the employee's working days of the month (without public holidays).
+   - A salary that changes during the month is paid pro rata: each day by the [employment history](#employment-history) valid that day.
+   - A leaver's vacation left is paid with the last salary when the termination says so.
 3. Check the payslips. Open one to see every line and print it. If something is wrong, click **Undo**, correct it and run the month again. This works until the salaries are paid; undo later months first.
 4. Click **Payment file** for the transfers: a SEPA file (pain.001) for your online banking if the currency is euro and the company's IBAN is in **Company settings**, otherwise a CSV list. Try a SEPA file with a small amount first, because banks differ in what they accept.
    - The file pays the bank accounts that the employees had when the payroll was booked. A changed account counts from the next month; to use it now, undo the payroll and run it again.

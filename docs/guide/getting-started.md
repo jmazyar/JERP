@@ -22,7 +22,7 @@
 | Area | What it does |
 |---|---|
 | **Sidebar** (left) | All modules, grouped as Overview, Sales & CRM, Service, Purchasing, Inventory, Manufacturing, Maintenance, Finance, People and so on. You see only what your role allows. Red numbers show items waiting for you: your activities due today, new leads, overdue cases, approvals, bank lines to reconcile, contract periods to bill, overdue maintenance. On phones, open it with the ☰ button. |
-| **Search** (top) | Finds accounts, contacts, deals, cases, contracts, articles, equipment, invoices, products, people and more. Press <kbd>Ctrl</kbd>+<kbd>K</kbd>, <kbd>⌘</kbd>+<kbd>K</kbd> or <kbd>/</kbd>. |
+| **Search** (top) | Finds customers, contacts, deals, cases, contracts, articles, equipment, invoices, products, people and more, and pages by the words other systems use (*business partner*, *material*, *goods issue* …: see [Coming from another system](coming-from-another-erp.md)). Press <kbd>Ctrl</kbd>+<kbd>K</kbd>, <kbd>⌘</kbd>+<kbd>K</kbd> or <kbd>/</kbd>. |
 | **🌙 / ☀️** (top right) | Switches between light and dark theme. |
 | **Dashboard** | Key figures (weighted pipeline, won this year, open cases, activities due today), a revenue chart, the sales pipeline, items that need attention (overdue invoices, low stock, approvals, bank lines, contracts ending, overdue maintenance), upcoming interviews and headcount. Click a card to jump to the details. |
 
@@ -51,16 +51,18 @@ Click any row to open it in the side panel on the right.
 
 ## Bringing your data over
 
-Moving from your previous system? You don't have to type your records in again. Import them from CSV files: click **Import** above the list of customers, vendors, products, employees, accounts, invoices or bills, or go to **Administration › Data & backup › Bring your data over**.
+Moving from your previous system? You don't have to type your records in again. Import them from CSV files: click **Import** above the list of customers, vendors, contacts, leads, opportunities, products, employees, accounts, invoices or bills, or go to **Administration › Data & backup › Bring your data over**.
 
 1. **Choose what to import** and click **Download template**. The template has one column per field JERP reads, separated the way your [export setting](administration.md#company-settings) says (semicolons and decimal commas, or commas and decimal points). You can also use an export from your previous system: JERP matches columns by name, ignoring case, and knows common alternatives such as *Name 1*, *Company*, *VAT ID* or *USt-IdNr.*, *Zip* or *PLZ*. Columns it doesn't know are listed as *Left out* and don't stop the import.
 2. **Choose the CSV file.** Semicolons or commas, UTF-8 with or without a byte order mark, decimal comma or decimal point: JERP works it out and shows what it found. Up to 5,000 rows per file; split bigger files.
 3. **Check the preview.** JERP checks every row without changing anything and shows what each row would do: *New*, *Update*, *Up to date* or *Error*, with the reason. Rows are numbered as in your spreadsheet: the header is row 1, the first record row 2.
 4. **Click Import.** Either every row is imported or none is: as long as one row has an error, nothing changes. Correct the file and choose it again. The import is one change in the audit log (for example *Imported 120 customers*) and can be undone like any other change.
 
-**Importing again updates.** A row whose natural key matches an existing record updates it instead of making a copy: customers and vendors by name or VAT ID, products by SKU, employees by e-mail or employee number, accounts by number, open invoices and bills by their number. So you can correct a file and import it again.
+**Importing again updates.** A row whose natural key matches an existing record updates it instead of making a copy: customers and vendors by name or VAT ID, products by SKU, employees by e-mail or employee number, accounts by number, open invoices and bills by their number, contacts by e-mail (else name at the same customer), leads by e-mail (else name and company), opportunities by number (else name at the same customer). So you can correct a file and import it again.
 
-**A good order:** chart of accounts (if you add accounts) → customers and vendors → products with their opening stock → employees → opening balances → open invoices and bills.
+**A good order:** chart of accounts (if you add accounts) → customers and vendors → contacts → leads and opportunities → products with their opening stock → employees → opening balances → open invoices and bills.
+
+> Coming from another ERP or CRM? [Coming from another system](coming-from-another-erp.md) lists the words it may use for the same things.
 
 - **Opening stock** comes with the products: quantity, cost price and warehouse (the first warehouse if left empty) on the date you choose. It is booked to inventory against account **3900 Opening balance**. Stock that is already there isn't booked twice; correct differences with a stock adjustment.
 - **Opening balances** are one row per account with a debit and a credit, or one signed balance. JERP posts them as one journal entry; any difference goes to account 3900 Opening balance, which should come to zero once everything is in. Receivables, payables, inventory and customer credits don't take opening balances: they come in as open invoices, open bills and opening stock, so that every customer and vendor has their own items. To redo opening balances, cancel the journal entry and import again.

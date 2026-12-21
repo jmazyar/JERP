@@ -26,12 +26,15 @@ For using JERP itself (sales, finance, HR and so on) see the [user guide](GUIDE.
 4. [Updating to a new version](#-updating-to-a-new-version)
 5. [Backups and restore](#-backups-and-restore)
 6. [Users, roles and sessions](#-users-roles-and-sessions)
-7. [Monitoring](#-monitoring)
-8. [How it behaves when something fails](#-how-it-behaves-when-something-fails)
-9. [Sizing and performance](#-sizing-and-performance)
-10. [Troubleshooting](#-troubleshooting)
-11. [Settings reference](#-settings-reference)
-12. [Testing a server](#-testing-a-server)
+7. [E-mail](#-e-mail)
+8. [Daily jobs](#-daily-jobs)
+9. [Connecting other systems](#-connecting-other-systems)
+10. [Monitoring](#-monitoring)
+11. [How it behaves when something fails](#-how-it-behaves-when-something-fails)
+12. [Sizing and performance](#-sizing-and-performance)
+13. [Troubleshooting](#-troubleshooting)
+14. [Settings reference](#-settings-reference)
+15. [Testing a server](#-testing-a-server)
 
 ---
 
@@ -167,7 +170,7 @@ docker compose --profile https up -d
 
 **What happens on start.** The server updates its database tables by itself. You do not need to run any migration commands. JERP is new, so no data format upgrades exist yet; when a later version changes the format, it will upgrade the stored data and imported backups on start the same way.
 
-**Check:** `curl http://localhost:8080/version` shows the program version and the data format version. Everyone signs in again after the restart.
+**Check:** `curl http://localhost:8080/version` shows the program version and the data format version. People stay signed in across the restart.
 
 **Going back.** A backup made by a newer version is refused by an older one. If you need to return to the previous version, restore the backup you took in step 1.
 
@@ -258,12 +261,20 @@ Administrators also have **Data & backup → Export backup** and **Import backup
 | No activity for `JERP_SESSION_MINUTES` (default 30). An idle screen signs itself out and clears the data from the screen | that person |
 | The user's password is changed, or the user is deactivated | that person |
 | A backup is imported or restored, or the demo data is loaded | everybody |
-| The server restarts (update, `docker compose restart`, reboot) | everybody |
+| An administrator ends it (**Server console → Sign out**) | that person |
+
+Sessions are kept in the database too (only a fingerprint of the cookie), so a restart of the server (update, `docker compose restart`, reboot) does **not** sign anybody out, as long as they come back within `JERP_SESSION_MINUTES`.
 
 ```sh
 # .env: sign out after 60 idle minutes
 JERP_SESSION_MINUTES=60
 ```
+
+**Password rules** (**Administration → Company settings → Passwords and sign-in**): the shortest password (8 to 128 characters, default 8), whether passwords need upper and lower case letters and a digit, and after how many days a password has to be changed (0: never). Someone whose password is too old can still sign in and read, but must choose a new one before changing anything.
+
+**Two-factor sign-in.** Everybody can switch it on for themselves (account menu → **Two-factor sign-in**): they scan a QR code with an authenticator app, enter a code, and get 10 recovery codes (each works once) for a lost phone. The company can require it for **administrators**, for **finance and HR** (administrators, managers, accountants and HR) or for **everyone**; people of those roles who have not set it up yet are asked to before they can change anything. Codes follow RFC 6238 (6 digits, 30 seconds, a minute of clock difference allowed), and a code works only once. **Server console → Two-factor sign-in** lists who uses it and resets it after a lost phone (check first that it is really them). The secrets are kept in the server's own table `mfa`, not in backups: after restoring a backup on a new server, people set it up again.
+
+**Forgot password by e-mail** (off by default). With e-mail set up (see [E-mail](#-e-mail)) and **Company settings → Passwords and sign-in → Forgotten passwords by e-mail** switched on, the sign-in page offers *Forgot password?*. The person enters their username and gets a link to the address of their account; it works once and for 30 minutes (5 minutes to 24 hours, in the settings). The link points at `JERP_PUBLIC_URL` (default `https://<JERP_DOMAIN>`). The answer is the same whether the account exists or not, and an address may ask 30 times in 15 minutes. Accounts without an e-mail address, and everybody when it is off, ask an administrator.
 
 **Forgot the admin password?** Another administrator can set a new one under **Users & roles**. If there is none, restore a backup.
 
@@ -276,6 +287,125 @@ People attach documents to records (a CV, a signed contract, a scanned bill), an
 - **Applications** (`POST /api/apply`) are the only uploads accepted without signing in, and only together with a valid application. Each address may send 30 of them within 15 minutes, and the server reads at most 4 applications at the same time.
 - **Downloads** (`GET /files/<id>`) need a session, and the user's role must be allowed to see the record and the document (an employee's documents only HR, managers and the employee). Documents are always sent as a download (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, a sandboxing `Content-Security-Policy`) and never shown in the browser.
 - **Stored** in the company database (table `files`, by their SHA-256 fingerprint, so a file sent twice is kept once). Deleting a document, its record, or anonymizing a candidate (by hand or by the retention rule) deletes the contents in the same transaction. See [Backups](#-backups-and-restore) for what the backups hold.
+
+---
+
+## ✉️ E-mail
+
+With a mail server, JERP sends quotes, order confirmations, invoices, credit notes, payment reminders and purchase orders (the **E-mail …** action on the document, e.g. **E-mail invoice**), the daily notification e-mails and password links. Without one, nothing is sent and the app says so; everything else works.
+
+```sh
+# .env
+JERP_SMTP_HOST=smtp.example.com
+JERP_SMTP_PORT=587                 # default: 587 (starttls), 465 (tls), 25 (none)
+JERP_SMTP_USER=billing@example.com
+JERP_SMTP_PASSWORD=app-password
+JERP_SMTP_FROM=Acme Ltd <billing@example.com>
+JERP_SMTP_TLS=starttls             # starttls, tls, or none (a relay in your own network only)
+```
+
+Then `docker compose --profile https up -d` again. A wrong `JERP_SMTP_TLS` or `JERP_SMTP_FROM` stops the server at start with a message saying what to fix.
+
+- **The document** is attached as a page (`Invoice INV-2026-0042.html`), the same as the printout. The recipient opens it in any browser and can print it or save it as PDF.
+- **Subject and text** come from templates (**Company settings → E-mail**), one per kind of document, with placeholders such as `{number}`, `{total}`, `{due_date}`, `{customer}`, `{contact}` and `{company}`; the sender can change both before sending. A signature, a copy to the sender and an address for answers are settings too.
+- **Every e-mail goes through a queue** (table `mail_queue`). If the mail server does not answer, it is tried again after 1 minute, 5, 30, 2 and 6 hours, then marked failed. **Server console → E-mail** lists the queue with its state and errors, sends a failed e-mail again, deletes one, and sends a test e-mail.
+- **On the record**: sending notes it on the document, and for customers adds a done *E-mail* activity, so the customer's history shows it.
+- Only people allowed to work with the document send it (sales for quotes and orders, finance for invoices and reminders, purchasing for purchase orders). The desktop app and the browser-only edition do not send e-mail: print the document and attach it in your e-mail program.
+
+---
+
+## ⏰ Daily jobs
+
+**Company settings → Daily jobs** switches each job on (all are off at first) and sets the time they run (`06:00` by default, in the server's time zone `JERP_TIMEZONE`). If the server was not running then, the jobs run as soon as it starts later the same day.
+
+| Job | What it does |
+|---|---|
+| Bill contracts | Invoices the contracts that are due (drafts, like the button) |
+| Depreciation (first day of the month) | On the first day of a month, books depreciation for the month before |
+| Payment reminder proposals | Lists the overdue invoices due for a reminder; finance sees them as notifications. Nothing goes to customers by itself |
+| Anonymize old candidates | Anonymizes rejected candidates after the retention period of the settings |
+| Material planning (MRP) | Proposes purchases and production for what is short |
+| Plan preventive maintenance | Plans the maintenance due in the next 14 days |
+| Daily notification e-mails | Sends everybody who chose it a daily e-mail of what waits for them (needs [E-mail](#-e-mail)) |
+| Recurring journal entries and deferred revenue | Posts the recurring journal entries that are due (and the reversal of accruals) and releases deferred revenue of the months that have started (Company settings → Finance) |
+
+The changes are made by the user `system` and are in the audit log under that name. **Server console → Daily jobs** shows the last run of each job with its result, and **Run now** starts one by hand. A job that fails is also a server event.
+
+---
+
+## 🔌 Connecting other systems
+
+Other programs (a web shop, a BI tool, a script) use **API tokens** and **webhooks**. Both are managed in **Server console** by administrators.
+
+### API tokens
+
+**Server console → API tokens → New token**: a name (what uses it), the user it acts as, and whether it may only read. The token (`jerp_…`) is shown **once**; the server keeps only its fingerprint. A token sees and does exactly what its user may (the user's role), its use is shown (*last used*), and **Revoke** stops it at once. Read-only tokens cannot change anything; no token can manage the server, set passwords or replace the company data. Create a separate user (for example `shop`, role Sales) for each system, so the audit log names it.
+
+Read records (what the user may see; hidden fields stay hidden):
+
+```sh
+TOKEN=jerp_0123...   # from the Server console
+curl -H "Authorization: Bearer $TOKEN" "https://jerp.example.com/api/v1/Customer?limit=100&offset=0"
+curl -H "Authorization: Bearer $TOKEN" https://jerp.example.com/api/v1/invoice/42
+```
+
+The list answers `{"kind": "Customer", "total": 812, "offset": 0, "records": [...]}`; kinds are named like `Customer`, `customer`, `SalesOrder` or `sales_order`. `POST /api/load` with the token returns everything the user may see, like the web app.
+
+Change data with the same commands as the web app (`POST /api/execute`). A command on an existing record needs the revision your copy is from (`x-jerp-rev` of the read), and money or stock commands need a request id (any unique text: sending the same id again never books twice):
+
+```sh
+# The revision of your copy: the x-jerp-rev header of a read
+REV=$(curl -s -o /dev/null -D - -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
+      -d '{}' https://jerp.example.com/api/load | tr -d '\r' | awk 'tolower($1) == "x-jerp-rev:" {print $2}')
+# The command is JSON text inside the request ("req")
+CMD='{"user":"","now":"","cmd":{"type":"Save","kind":"Lead","record":{"first_name":"Ada","company":"Example Ltd"}}}'
+jq -n --arg req "$CMD" --arg rev "$REV" --arg id "$(uuidgen)" '{req: $req, rev: $rev, request_id: $id}' |
+  curl -X POST -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" --data-binary @- \
+       https://jerp.example.com/api/execute
+```
+
+The same in Python, which is easier to read:
+
+```python
+import json, urllib.request, uuid
+BASE, TOKEN = "https://jerp.example.com/api/", "jerp_0123..."
+
+def call(cmd, **args):
+    req = urllib.request.Request(BASE + cmd, json.dumps(args).encode(), method="POST",
+                                 headers={"authorization": f"Bearer {TOKEN}", "content-type": "application/json"})
+    with urllib.request.urlopen(req) as r:
+        return int(r.headers["x-jerp-rev"]), json.loads(r.read() or "null")
+
+rev, data = call("load")
+command = {"type": "Save", "kind": "Lead", "record": {"first_name": "Ada", "company": "Example Ltd"}}
+call("execute", rev=str(rev), request_id=str(uuid.uuid4()),
+     req=json.dumps({"user": "", "now": "", "cmd": command}))
+```
+
+A refused command answers `4xx` with the reason as text: `403` (not allowed, or a read-only token), `409` (someone changed the record since your copy: read again), `422`/`400` (the data is not valid).
+
+### Webhooks
+
+**Server console → Webhooks → Add webhook**: the address of the receiving program (`https://`; plain `http://` only to a host in your own network), the events it wants and a secret (left empty, the server makes one and shows it once). Events are named after records and steps: `invoice.posted`, `order.confirmed`, `order.delivered`, `payment.received`, `customer.created`, `customer.updated`, `lead.converted`, `employee.hired`, `leave.approved`, `document.emailed` … ; `invoice.*` takes all events of invoices and `*` everything.
+
+After each saved change the server sends `POST` with a JSON body:
+
+```json
+{"event": "invoice.posted", "at": "2026-12-21T10:15:02", "by": "emma", "company": "Acme Ltd",
+ "kind": "Invoice", "id": 42, "message": "Invoice INV-2026-0042 posted", "record": { "...": "the record as stored" }}
+```
+
+with the headers `X-JERP-Event`, `X-JERP-Delivery` (a number, the same on every try of one call) and `X-JERP-Signature: sha256=<hex>`, the HMAC-SHA256 of the body with the secret. Check it before trusting the call:
+
+```python
+import hashlib, hmac
+
+def genuine(body: bytes, header: str, secret: str) -> bool:
+    expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, header)
+```
+
+Answer with any `2xx`. Anything else (or no answer within 10 seconds) is tried again after 1 minute, 5, 30, 2 and 6 hours; redirects are not followed. **Server console → Webhooks** shows the latest deliveries with their state, and **Test** sends a `ping` event. The body holds the whole record, including fields some roles may not see: send it only to systems you trust.
 
 ---
 
@@ -355,6 +485,7 @@ You don't need these commands for everyday checks. **Administration → Server c
 - the last integrity check;
 - the backups, with **Create backup now**, **Verify**, **Download** and **Restore** (database dumps are listed with their check result; restore them by hand, see [Restoring a backup](#restoring-a-backup));
 - recent server events (the last 200, also written to the log);
+- the e-mail queue, the daily jobs, API tokens, webhooks and two-factor sign-in (see the sections above);
 - the server's settings, read-only (never passwords, tokens or the database address).
 
 It refreshes every 10 seconds. The console is available on a company server only, to administrators. The [user guide](guide/administration.md#server-console) describes each part.
@@ -478,7 +609,10 @@ whether changes start to wait for each other.
 | No certificate / browser warns about HTTPS | Check DNS points at the server, ports 80 and 443 are open, `JERP_DOMAIN` is right, and read `docker compose logs https` |
 | Sign-in works but people are signed out at once, over plain HTTP | Production cookies need HTTPS. Use HTTPS, or `JERP_SECURE_COOKIE=0` on a trusted network |
 | *"JERP is paused because the company database cannot be reached"* | Check `docker compose ps db` and `docker compose logs db` (disk full? container stopped?). JERP continues by itself when the database is back |
-| Everybody was signed out | Normal after a restart, an update or a restored/imported backup |
+| Everybody was signed out | Normal after a restored/imported backup, or after a restart that took longer than `JERP_SESSION_MINUTES` |
+| E-mails stay *failed* with an error from the mail server | Check `JERP_SMTP_*` (port and `JERP_SMTP_TLS` belong together: 587 with `starttls`, 465 with `tls`), then **Send again** in **Server console → E-mail** |
+| *"E-mail is not set up on this server"* | Set `JERP_SMTP_HOST` and `JERP_SMTP_FROM` and run `docker compose --profile https up -d` again |
+| Someone lost the phone with their authenticator app | They sign in with a recovery code, or an administrator resets it in **Server console → Two-factor sign-in** |
 | Import of a large backup fails | Raise `JERP_MAX_REQUEST_MB` and restart `app`. If behind your own proxy, raise its upload limit too |
 | *"This file was made by a newer version of JERP"* | Update the server first, then import |
 | *"The backup folder ... is not writable for the server"* | Run `sudo chown 10001 backups` next to `docker-compose.yml` (the `backup` service normally does this) and restart `app` |
@@ -514,6 +648,12 @@ Set these in `.env` next to `docker-compose.yml`, then run `docker compose --pro
 | `JERP_MAX_UPLOAD_MB` | All documents of one upload together in MB, e.g. a job application with its certificates. At least `JERP_MAX_FILE_MB` | `25` |
 | `JERP_BACKUP_EXPORT_AT` | Time of the server's daily JERP backup (`.json.gz`), in `JERP_TIMEZONE`. Empty or `off`: none | `02:30` |
 | `JERP_BACKUP_EXPORT_KEEP` | How many automatic JERP backups to keep (manual and safety backups such as *Before restore* are kept) | `14` |
+| `JERP_SMTP_HOST` | The mail server for outgoing e-mail. Empty: no e-mail | |
+| `JERP_SMTP_PORT` | Its port | `587` (`465` with `tls`, `25` with `none`) |
+| `JERP_SMTP_USER`, `JERP_SMTP_PASSWORD` | Sign-in at the mail server (empty: none) | |
+| `JERP_SMTP_FROM` | Sender, e.g. `Acme Ltd <billing@example.com>` | `JERP_SMTP_USER` |
+| `JERP_SMTP_TLS` | `starttls`, `tls` (implicit, port 465) or `none` (a relay in your own network only) | `starttls` |
+| `JERP_PUBLIC_URL` | The address people open JERP at, for links in e-mails | `https://<JERP_DOMAIN>` |
 
 Set inside the container by `docker-compose.yml` and the image; change them only if you run the server without the compose file:
 
@@ -529,7 +669,7 @@ Set inside the container by `docker-compose.yml` and the image; change them only
 ```sh
 docker compose ps                         # what is running, healthy or not
 docker compose logs -f app                # follow the server log
-docker compose restart app                # restart JERP (everyone signs in again)
+docker compose restart app                # restart JERP (people stay signed in)
 docker compose down                       # stop; data and backups are kept
 docker compose down -v --rmi all          # remove everything, INCLUDING THE DATA
 ```
@@ -551,7 +691,7 @@ docker compose -p jerp-test --env-file test.env up -d --build --wait db app
 
 | Script | What it checks | Run |
 |---|---|---|
-| `multi_user.py` | Several people at once: sign-in, permissions, conflicting edits refused, repeated requests, colleagues' changes, the Server console's backups and integrity check | `python3 server/tests/multi_user.py http://localhost:8081` |
+| `multi_user.py` | Several people at once: sign-in, permissions, conflicting edits refused, repeated requests, colleagues' changes, the Server console's backups and integrity check, API tokens, webhooks, two-factor sign-in, e-mail without a mail server, the daily jobs and record history | `python3 server/tests/multi_user.py http://localhost:8081` |
 | `browser.py` | The real web app in Chromium: sign-in, two people editing one record, period closing, Server console, data integrity, idle sign-out, no crashes | in the Playwright image, see below |
 | `upgrade.py` | A database written by an older server still works after updating | `before` on the old server, then `after` on the new one |
 | `load.py` | Many simultaneous users, optionally with a large company | `python3 server/tests/load.py http://localhost:8081 --users 50 --seconds 60` |

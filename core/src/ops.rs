@@ -245,8 +245,14 @@ impl Database {
                     return Err("This inspection already has a result".into());
                 }
                 i.status = s;
-                let n = i.number.clone();
-                Ok(Outcome::new(format!("{n}: {}", humanize(s.as_str()).to_lowercase()), Some(kind), Some(id)))
+                let (n, held) = (i.number.clone(), i.receipt_id.is_some());
+                // Goods in quarantine go to their bin once their inspection passes.
+                let note = match s {
+                    InspectionStatus::Passed => self.release_quarantine(id)?,
+                    InspectionStatus::Failed if held => " · the goods stay in quarantine: send them back with Return to vendor on the goods receipt".into(),
+                    _ => String::new(),
+                };
+                Ok(Outcome::new(format!("{n}: {}{note}", humanize(s.as_str()).to_lowercase()), Some(kind), Some(id)))
             }
             EntityKind::MaintenanceOrder => match stage {
                 "Done" => self.complete_maintenance(ctx, id),
@@ -388,13 +394,18 @@ impl Database {
         Ok(Outcome::new(msg, Some(EntityKind::BankTransaction), None))
     }
 
-    /// Payment ids already confirmed by a statement line.
-    fn matched_payments(&self) -> HashSet<Id> {
-        self.bank_transactions.iter().filter_map(|t| t.payment_id).collect()
+    /// Payment ids already confirmed by a statement line (a line can settle several).
+    pub(crate) fn matched_payments(&self) -> HashSet<Id> {
+        self.bank_transactions.iter().flat_map(|t| t.payment_id.into_iter().chain(t.payment_ids.iter().copied())).collect()
+    }
+
+    /// Whether two bank account codes name the same account (empty: the default one).
+    pub(crate) fn same_bank(&self, a: &str, b: &str) -> bool {
+        a.trim().eq_ignore_ascii_case(b.trim()) || self.bank_account(a).code == self.bank_account(b).code
     }
 
     /// Match every unmatched line that has exactly one plausible payment.
-    fn reconcile_all(&mut self) -> usize {
+    pub(crate) fn reconcile_all(&mut self) -> usize {
         let mut taken = self.matched_payments();
         let mut n = 0;
         let open: Vec<BankTransaction> =
@@ -407,6 +418,8 @@ impl Database {
                 .iter()
                 .filter(|p| {
                     !taken.contains(&p.id)
+                        && p.is_bank()
+                        && self.same_bank(&p.bank_account, &t.bank_account)
                         && (p.direction == PaymentDirection::Incoming) == incoming
                         && same_amount(p.amount, t.amount.abs())
                         && days_between(&p.date, &t.date).abs() <= 10
@@ -467,6 +480,12 @@ impl Database {
         if self.matched_payments().contains(&payment_id) {
             return Err(format!("{} is already matched to another statement line", p.number));
         }
+        if !p.is_bank() {
+            return Err(format!("{} is a settlement without money ({}), not a bank payment", p.number, humanize(p.kind.as_str()).to_lowercase()));
+        }
+        if !self.same_bank(&p.bank_account, &t.bank_account) {
+            return Err(format!("{} was paid through {}, but this statement is of {}", p.number, self.bank_account(&p.bank_account).label(), self.bank_account(&t.bank_account).label()));
+        }
         if (p.direction == PaymentDirection::Incoming) != (t.amount > 0.0) {
             return Err("Money in can only match incoming payments, and money out outgoing ones".into());
         }
@@ -485,12 +504,12 @@ impl Database {
         if t.status != BankStatus::Unmatched {
             return Err("This line is already reconciled".into());
         }
-        let bank = self.acct("1000")?;
+        let bank = self.bank_ledger(&t.bank_account)?;
         let acc = self.get::<Account>(account_id).cloned().ok_or("Account not found")?;
         if acc.id == bank {
             return Err("Choose the counter account, not the bank account itself".into());
         }
-        if let Some(why) = crate::finance::control_account_refusal(&acc) {
+        if let Some(why) = self.manual_posting_refusal(&acc, false) {
             return Err(format!("{why} Money for an invoice or bill is matched to its payment (Match), not booked."));
         }
         let a = t.amount.abs();
@@ -508,18 +527,20 @@ impl Database {
         let t = self.get::<BankTransaction>(id).cloned().ok_or("Statement line not found")?;
         match t.status {
             BankStatus::Unmatched => return Err("This line is not reconciled".into()),
-            BankStatus::Booked => {
+            // A booked line, or the rest of a settled line (fees, an account).
+            BankStatus::Booked | BankStatus::Matched if t.journal_id.is_some() => {
                 // Reversed on the statement date, so the period nets to zero.
                 self.reverse_je(t.journal_id, &t.date, &format!("Undo bank booking {}", t.description))?;
                 if let Some(j) = t.journal_id.and_then(|j| self.get_mut::<JournalEntry>(j)) {
                     j.status = DocStatus::Cancelled;
                 }
             }
-            BankStatus::Matched => {}
+            BankStatus::Booked | BankStatus::Matched => {}
         }
         if let Some(x) = self.get_mut::<BankTransaction>(id) {
             x.status = BankStatus::Unmatched;
             x.payment_id = None;
+            x.payment_ids.clear();
             x.account_id = None;
             x.journal_id = None;
         }
@@ -530,12 +551,12 @@ impl Database {
         let taken = self.matched_payments();
         let open: Vec<&BankTransaction> = self.bank_transactions.iter().filter(|t| t.status == BankStatus::Unmatched).collect();
         BankSummary {
-            book_balance: self.balance_of_code("1000", None),
+            book_balance: self.cash_balance(),
             lines: self.bank_transactions.len(),
             unmatched: open.len(),
             unmatched_in: round2(open.iter().filter(|t| t.amount > 0.0).map(|t| t.amount).sum_exact()),
             unmatched_out: round2(open.iter().filter(|t| t.amount < 0.0).map(|t| -t.amount).sum_exact()),
-            open_payments: self.payments.iter().filter(|p| !taken.contains(&p.id)).count(),
+            open_payments: self.payments.iter().filter(|p| p.is_bank() && !taken.contains(&p.id)).count(),
         }
     }
 
@@ -547,7 +568,7 @@ impl Database {
         let mut v: Vec<(Id, String, bool, i64)> = self
             .payments
             .iter()
-            .filter(|p| !taken.contains(&p.id) && (p.direction == PaymentDirection::Incoming) == incoming)
+            .filter(|p| !taken.contains(&p.id) && p.is_bank() && self.same_bank(&p.bank_account, &t.bank_account) && (p.direction == PaymentDirection::Incoming) == incoming)
             .map(|p| {
                 let exact = same_amount(p.amount, t.amount.abs());
                 let gap = days_between(&p.date, &t.date).abs();
@@ -571,11 +592,14 @@ impl Database {
         if inv.last_reminder == ctx.today {
             return Err("A reminder was already sent today".into());
         }
-        let level = (inv.reminder_level + 1).min(3);
+        // As many levels as the company set up (Company settings → Finance).
+        let levels = self.dunning_levels();
+        let level = (inv.reminder_level + 1).min(levels.len().max(1) as u32);
         if let Some(i) = self.get_mut::<Invoice>(id) {
             i.reminder_level = level;
             i.last_reminder = ctx.today.clone();
         }
+        let charges = self.reminder_charges(id, &ctx.today)?;
         // keep the CRM timeline complete
         let owner = self.user_by_name(&ctx.user).map(|u| u.id);
         self.add(Activity {
@@ -588,12 +612,13 @@ impl Database {
             notes: format!("Open amount {:.2}, due since {}", inv.open_amount(), inv.due_date),
             ..Default::default()
         });
-        let what = match level {
-            1 => "Friendly reminder",
-            2 => "Second reminder",
-            _ => "Final notice",
+        let what = match (self.settings.finance.dunning_levels.is_empty(), level) {
+            (true, 1) => "Friendly reminder".to_string(),
+            (true, 2) => "Second reminder".to_string(),
+            (true, _) => "Final notice".to_string(),
+            (false, l) => levels.get(l as usize - 1).map(|x| x.title.clone()).unwrap_or_else(|| format!("Reminder {l}")),
         };
-        Ok(Outcome::new(format!("{what} recorded for {}. Print it to send.", inv.number), Some(EntityKind::Invoice), Some(id)))
+        Ok(Outcome::new(format!("{what} recorded for {}{charges}. Print it to send.", inv.number), Some(EntityKind::Invoice), Some(id)))
     }
 
     // ───────────────────────── returns ─────────────────────────
@@ -631,7 +656,7 @@ impl Database {
     /// What the customer actually paid on an invoice, and what of it is not refunded yet.
     fn refundable_on_invoice(&self, inv: &Invoice) -> (f64, f64) {
         let received = crate::money::sum(
-            self.payments.iter().filter(|p| p.direction == PaymentDirection::Incoming && p.invoice_id == Some(inv.id)).map(|p| p.amount),
+            self.payments.iter().filter(|p| p.direction == PaymentDirection::Incoming && p.received() && p.invoice_id == Some(inv.id)).map(|p| p.amount),
         );
         let refunded = crate::money::sum(self.return_orders.iter().filter(|o| o.invoice_id == Some(inv.id)).map(|o| o.refunded));
         (received, round2(received - refunded).max(0.0))
@@ -660,12 +685,13 @@ impl Database {
                 if p.kind == ProductKind::Service {
                     continue;
                 }
-                value += p.cost_price * l.quantity;
+                let quantity = l.stock_quantity();
+                value += p.cost_price * quantity;
                 self.add(StockMove {
                     date: ctx.today.clone(),
                     product_id: Some(p.id),
                     warehouse_id: Some(wh),
-                    quantity: l.quantity,
+                    quantity,
                     unit_cost: p.cost_price,
                     kind: MoveKind::Return,
                     reference: r.number.clone(),
@@ -717,12 +743,17 @@ impl Database {
         // Never more than the credit or what is open (`max`/`min`: no panic on odd numbers).
         let applied = round2(invoice.as_ref().map_or(0.0, |i| i.open_amount().min(total).max(0.0)));
         let kept = round2(total - applied);
-        let mut lines = vec![(self.acct("4000")?, sub, 0.0), (self.acct("2100")?, tax, 0.0)];
+        // The invoice's postings in reverse: revenue per line, VAT per code,
+        // exactly the amounts credited.
+        use crate::tax::Part;
+        let project = invoice.as_ref().and_then(|i| i.project_id);
+        let mut lines: Vec<Part> = self.sale_parts(&r.lines, project)?.into_iter().map(Part::negated).collect();
+        crate::tax::adjust_parts(&mut lines, sub, tax, self.acct("2100")?);
         if applied > 0.0 {
-            lines.push((self.acct("1100")?, 0.0, applied));
+            lines.push(Part::plain(self.acct("1100")?, -applied));
         }
         if kept > 0.0 {
-            lines.push((self.standard_acct(crate::seed::CUSTOMER_CREDITS)?, 0.0, kept));
+            lines.push(Part::plain(self.standard_acct(crate::seed::CUSTOMER_CREDITS)?, -kept));
         }
         // The credit note gets its number now, from the company's sequence.
         self.check_open(&ctx.today)?;
@@ -730,7 +761,7 @@ impl Database {
             "" => self.next_doc_number(crate::numbering::DocSeq::CreditNote, &ctx.today),
             n => n.to_string(),
         };
-        let je = self.post_je(&ctx.today, &format!("Credit note {credit_number} ({})", r.number), "Sales", &credit_number, lines)?;
+        let je = self.post_parts(&ctx.today, &format!("Credit note {credit_number} ({})", r.number), "Sales", &credit_number, lines)?;
         let mut msg = format!("Credit note {credit_number} of {total:.2} issued for {}", r.number);
         if applied > 0.0 {
             if let Some(inv) = r.invoice_id.and_then(|i| self.get_mut::<Invoice>(i)) {
@@ -797,6 +828,14 @@ impl Database {
     /// amounts of its journal entry, which can differ by cents from its lines.
     pub fn credited_amounts(&self, r: &ReturnOrder) -> (f64, f64, f64) {
         let booked = r.journal_id.and_then(|j| self.get::<JournalEntry>(j)).and_then(|je| {
+            // Posted with tax codes: the net amounts and the VAT by their role.
+            if je.lines.iter().any(|l| l.tax.is_some()) {
+                use crate::tax::TaxRole;
+                let on = |role: TaxRole| {
+                    je.lines.iter().filter(|l| l.tax.as_ref().is_some_and(|t| t.role == role)).map(|l| crate::money::add(l.debit, -l.credit)).sum_exact()
+                };
+                return Some((on(TaxRole::SaleBase), on(TaxRole::SaleTax)));
+            }
             let (sales, vat) = (self.acct("4000").ok()?, self.acct("2100").ok()?);
             let on = |a: Id| je.lines.iter().filter(|l| l.account_id == Some(a)).map(|l| l.debit).sum_exact();
             Some((on(sales), on(vat)))
@@ -1048,8 +1087,10 @@ impl Database {
         for l in lines.iter_mut() {
             let Some(pid) = l.product_id else { continue };
             if l.unit_price == 0.0 && l.discount_pct == 0.0 {
-                if let Some((price, disc)) = self.price_for(customer_id, pid, l.quantity, date) {
-                    l.unit_price = price;
+                // Prices are per stock unit; a line in another unit (a box of
+                // 12) costs that many.
+                if let Some((price, disc)) = self.price_for(customer_id, pid, l.stock_quantity(), date) {
+                    l.unit_price = if l.factor() == 1.0 { price } else { (price * l.factor() * 1_000_000.0).round() / 1_000_000.0 };
                     l.discount_pct = disc;
                 }
             }
@@ -1167,25 +1208,36 @@ impl Database {
     // ───────────────────────── MRP ─────────────────────────
 
     /// Material requirements: what to buy or make so stock covers demand and
-    /// stays at the reorder level.
+    /// stays at the reorder level (and the safety stock).
     pub fn mrp(&self, today: &str) -> Vec<MrpRow> {
+        self.mrp_for(today, None)
+    }
+
+    /// [`mrp`](Self::mrp) of one warehouse (`None`: all). Demand is what is
+    /// left to deliver of confirmed orders, supply what is left to receive;
+    /// quantities to buy respect the minimum order quantity and multiple of
+    /// the product and the vendor's price list, and the due date the
+    /// vendor's lead time.
+    pub fn mrp_for(&self, today: &str, warehouse: Option<Id>) -> Vec<MrpRow> {
+        let first = self.warehouses.first().map(|w| w.id);
+        let here = |w: Option<Id>| warehouse.is_none() || w.or(first) == warehouse;
         let mut demand: BTreeMap<Id, f64> = BTreeMap::new();
         let mut supply: BTreeMap<Id, f64> = BTreeMap::new();
-        for so in self.sales_orders.iter().filter(|o| o.status == OrderStatus::Confirmed) {
-            for l in &so.lines {
-                if let Some(p) = l.product_id {
-                    *demand.entry(p).or_default() += l.quantity;
+        for so in self.sales_orders.iter().filter(|o| o.status == OrderStatus::Confirmed && !o.back_order_closed && here(o.warehouse_id)) {
+            for (l, p) in so.lines.iter().zip(self.so_progress(so)) {
+                if let Some(pid) = l.product_id {
+                    *demand.entry(pid).or_default() += p.open() * l.factor();
                 }
             }
         }
-        for po in self.purchase_orders.iter().filter(|o| matches!(o.status, PoStatus::Draft | PoStatus::Ordered)) {
-            for l in &po.lines {
-                if let Some(p) = l.product_id {
-                    *supply.entry(p).or_default() += l.quantity;
+        for po in self.purchase_orders.iter().filter(|o| matches!(o.status, PoStatus::Draft | PoStatus::Ordered) && !o.back_order_closed && here(o.warehouse_id)) {
+            for (l, p) in po.lines.iter().zip(self.po_progress(po)) {
+                if let Some(pid) = l.product_id {
+                    *supply.entry(pid).or_default() += p.open() * l.factor();
                 }
             }
         }
-        for wo in self.work_orders.iter().filter(|w| matches!(w.status, WoStatus::Planned | WoStatus::InProgress)) {
+        for wo in self.work_orders.iter().filter(|w| matches!(w.status, WoStatus::Planned | WoStatus::InProgress) && here(w.warehouse_id)) {
             let Some(bom) = wo.bom_id.and_then(|b| self.get::<Bom>(b)) else { continue };
             let factor = wo.quantity / bom.quantity.max(0.0001);
             if let Some(p) = bom.product_id {
@@ -1205,7 +1257,10 @@ impl Database {
             }
         }
         let bom_of = |pid: Id| boms.get(&pid).copied();
-        let levels = self.on_hand_all();
+        let levels = match warehouse {
+            None => self.on_hand_all(),
+            Some(w) => self.products.iter().map(|p| (p.id, self.on_hand(p.id, Some(w)))).collect(),
+        };
         let products: Vec<&Product> =
             self.products.iter().filter(|p| p.active && p.kind != ProductKind::Service).collect();
         // A product comes before its components, so that planned production
@@ -1226,13 +1281,24 @@ impl Database {
             let d = round2(*demand.get(&p.id).unwrap_or(&0.0));
             let s = round2(*supply.get(&p.id).unwrap_or(&0.0));
             let projected = round2(on_hand + s - d);
-            let suggested = if projected < p.reorder_level {
+            let bom = bom_of(p.id);
+            let mut suggested = if projected < p.reorder_level.max(p.safety_stock) {
                 let target = if p.reorder_level > 0.0 { p.reorder_level * 2.0 } else { 0.0 };
-                (target - projected).ceil().max(0.0)
+                (target.max(p.safety_stock) - projected).ceil().max(0.0)
             } else {
                 0.0
             };
-            let bom = bom_of(p.id);
+            // Bought: from the vendor with the best price for the quantity.
+            let price = if bom.is_none() && suggested > 0.0 { self.best_vendor_price(p.id, None, suggested, today) } else { None };
+            if suggested > 0.0 {
+                let vendor_min = price.map_or(0.0, |v| v.min_qty * self.unit_factor(p.id, &v.unit).unwrap_or(1.0));
+                suggested = suggested.max(p.min_order_qty).max(vendor_min);
+                if p.order_multiple > 0.0 {
+                    suggested = ((suggested / p.order_multiple) - 1e-9).ceil() * p.order_multiple;
+                }
+                suggested = (suggested * 10_000.0).round() / 10_000.0;
+            }
+            let lead = price.map(|v| v.lead_time_days).filter(|d| *d > 0).unwrap_or(p.lead_time_days);
             if suggested > 0.0 {
                 if let Some(b) = bom {
                     let factor = suggested / b.quantity.max(0.0001);
@@ -1259,9 +1325,9 @@ impl Database {
                     (true, true) => "Make".into(),
                     (true, false) => "Buy".into(),
                 },
-                vendor_id: if bom.is_none() { self.usual_vendor(p.id) } else { None },
+                vendor_id: if bom.is_none() { price.and_then(|v| v.vendor_id).or_else(|| self.usual_vendor(p.id)) } else { None },
                 bom_id: bom.map(|b| b.id),
-                due: add_days(today, p.lead_time_days.max(if bom.is_some() { 3 } else { 7 }) as i64),
+                due: add_days(today, lead.max(if bom.is_some() { 3 } else { 7 }) as i64),
             });
         }
         rows.sort_by(|a, b| (a.action.is_empty(), a.sku.as_str()).cmp(&(b.action.is_empty(), b.sku.as_str())));
@@ -1269,7 +1335,19 @@ impl Database {
     }
 
     pub(crate) fn run_mrp(&mut self, ctx: &Ctx) -> Result<Outcome, String> {
-        let rows: Vec<MrpRow> = self.mrp(&ctx.today).into_iter().filter(|r| r.suggested > 0.0).collect();
+        self.run_mrp_in(ctx, None)
+    }
+
+    /// Material planning for one warehouse: its orders are for it.
+    pub(crate) fn run_mrp_for(&mut self, ctx: &Ctx, warehouse: Id) -> Result<Outcome, String> {
+        if self.get::<Warehouse>(warehouse).is_none() {
+            return Err("Warehouse not found".into());
+        }
+        self.run_mrp_in(ctx, Some(warehouse))
+    }
+
+    fn run_mrp_in(&mut self, ctx: &Ctx, warehouse: Option<Id>) -> Result<Outcome, String> {
+        let rows: Vec<MrpRow> = self.mrp_for(&ctx.today, warehouse).into_iter().filter(|r| r.suggested > 0.0).collect();
         if rows.is_empty() {
             return Err("Nothing to plan: stock and open orders cover all demand".into());
         }
@@ -1287,7 +1365,7 @@ impl Database {
                 .iter()
                 .map(|r| {
                     let p = self.get::<Product>(r.product_id);
-                    DocLine {
+                    let mut l = DocLine {
                         source_line: None,
                         product_id: Some(r.product_id),
                         description: r.name.clone(),
@@ -1296,7 +1374,11 @@ impl Database {
                         discount_pct: 0.0,
                         tax_rate: p.map(|p| p.tax_rate).unwrap_or(self.settings.default_tax_rate),
                         ..Default::default()
+                    };
+                    if let Some(price) = self.vendor_line_price(Some(vendor), &l, &ctx.today) {
+                        l.unit_price = price;
                     }
+                    l
                 })
                 .collect();
             let due = items.iter().map(|r| r.due.clone()).max().unwrap_or_else(|| add_days(&ctx.today, 7));
@@ -1304,6 +1386,7 @@ impl Database {
                 vendor_id: Some(vendor),
                 date: ctx.today.clone(),
                 expected_date: due,
+                warehouse_id: warehouse,
                 lines,
                 notes: "Suggested by material planning (MRP)".into(),
                 ..Default::default()
@@ -1315,6 +1398,7 @@ impl Database {
                 bom_id: r.bom_id,
                 quantity: r.suggested,
                 planned_date: r.due.clone(),
+                warehouse_id: warehouse,
                 notes: "Suggested by material planning (MRP)".into(),
                 ..Default::default()
             })?;
@@ -1566,25 +1650,36 @@ impl Database {
     }
 
     pub fn vat_return(&self, from: &str, to: &str) -> VatReturn {
-        let tb = self.trial_balance(Some(from), Some(to));
         let (from, to) = (&range_bound(from)[..], &range_bound(to)[..]);
-        let get = |code: &str| tb.iter().find(|r| r.code == code).map(|r| r.balance()).unwrap_or(0.0);
         // VAT on documents (invoices, credit notes, bills, expenses, entries
         // by hand against sales or costs). Paying the tax office or settling
         // the VAT accounts against each other is not a taxable event: an
         // entry only on the VAT accounts and the bank is left out.
-        let (vat_out, vat_in) = (self.acct("2100").ok(), self.acct("1400").ok());
-        let settling = [vat_out, vat_in, self.acct("1000").ok()];
-        let settlement = |je: &JournalEntry| je.lines.iter().all(|l| l.account_id.is_some() && settling.contains(&l.account_id));
-        let (mut output, mut input) = (crate::money::Total::default(), crate::money::Total::default());
-        for je in self.journal_entries.iter().filter(|j| j.counts() && j.date.as_str() >= from && j.date.as_str() <= to && !settlement(j)) {
-            for l in je.lines.iter().filter(|l| l.account_id.is_some()) {
-                if l.account_id == vat_out {
+        // The VAT accounts: the standard ones and those of the tax codes.
+        let vat = self.vat_accounts();
+        let revenue = self.acct("4000").ok();
+        let (mut output, mut input, mut sales) = (crate::money::Total::default(), crate::money::Total::default(), crate::money::Total::default());
+        // Deferred revenue moving between months and year-end closing are no sales.
+        let not_sales = |j: &JournalEntry| matches!(j.source.as_str(), crate::ledger::DEFERRAL_SOURCE | crate::ledger::YEAR_END_SOURCE);
+        for je in self.journal_entries.iter().filter(|j| j.counts() && j.date.as_str() >= from && j.date.as_str() <= to && !not_sales(j) && !self.is_vat_settlement(j, &vat)) {
+            for l in je.lines.iter() {
+                let Some(a) = l.account_id else { continue };
+                if vat.0.contains(&a) {
                     output.push(l.credit);
                     output.push(-l.debit);
-                } else if l.account_id == vat_in {
+                } else if vat.1.contains(&a) {
                     input.push(l.debit);
                     input.push(-l.credit);
+                }
+                // Net sales: the net amounts of sales by tax code, and what
+                // else was booked to sales revenue (before tax codes, by hand).
+                let sale = match &l.tax {
+                    Some(t) => t.role == crate::tax::TaxRole::SaleBase,
+                    None => Some(a) == revenue,
+                };
+                if sale {
+                    sales.push(l.credit);
+                    sales.push(-l.debit);
                 }
             }
         }
@@ -1601,7 +1696,7 @@ impl Database {
         VatReturn {
             from: from.to_string(),
             to: to.to_string(),
-            sales_net: get("4000"),
+            sales_net: round2(sales.value()),
             output_vat,
             purchases_net: round2(purchases_net),
             input_vat,

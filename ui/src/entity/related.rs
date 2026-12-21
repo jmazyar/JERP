@@ -85,6 +85,7 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
                 {mini_list("Open cases", cases, panel)}
                 {partner_docs(true, d, panel)}
                 {timeline_view(d, panel)}
+                {merge_view(d, panel)}
             }
             .into_any()
         }
@@ -112,6 +113,8 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
             view! {
                 {mini_list("Opportunities and cases", rows, panel)}
                 {timeline_view(d, panel)}
+                {privacy_view(d, panel)}
+                {merge_view(d, panel)}
             }
             .into_any()
         }
@@ -121,7 +124,7 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
             let tone = if score >= 70 { "good" } else if score >= 40 { "mid" } else { "low" };
             let mut links: Vec<MiniRow> = Vec::new();
             if let Some(c) = lead.customer_id {
-                links.push(MiniRow { kind: EntityKind::Customer, id: c, text: d.title_of(EntityKind::Customer, c), meta: "Account".into(), status: String::new() });
+                links.push(MiniRow { kind: EntityKind::Customer, id: c, text: d.title_of(EntityKind::Customer, c), meta: "Customer".into(), status: String::new() });
             }
             if let Some(c) = lead.contact_id {
                 links.push(MiniRow { kind: EntityKind::Contact, id: c, text: d.title_of(EntityKind::Contact, c), meta: "Contact".into(), status: String::new() });
@@ -137,6 +140,8 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
                 </section>
                 {mini_list("Converted into", links, panel)}
                 {timeline_view(d, panel)}
+                {privacy_view(d, panel)}
+                {merge_view(d, panel)}
             }
             .into_any()
         }
@@ -229,21 +234,24 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
                 .into_iter()
                 .map(|(n, q)| view! { <div class="mini-row"><span>{n}</span><strong>{fmt::num(q)}</strong></div> })
                 .collect_view();
-            view! { <section class="extra"><h4>"Stock by warehouse"</h4>{list}</section> }.into_any()
+            view! {
+                <section class="extra"><h4>"Stock by warehouse"</h4>{list}</section>
+                {availability_view(d, id)}
+                {bins_view(d, id)}
+            }
+            .into_any()
         }
-        EntityKind::Vendor => partner_docs(false, d, panel),
+        EntityKind::PurchaseOrder => order_view(d, panel),
+        EntityKind::Delivery | EntityKind::Receipt | EntityKind::StockCount => scan_view(d, panel),
+        EntityKind::Vendor => view! { {partner_docs(false, d, panel)} {merge_view(d, panel)} }.into_any(),
+        EntityKind::Activity => meeting_view(d, panel),
+        EntityKind::SalesOrder => view! { {order_view(d, panel)} {versions_view(d, panel)} }.into_any(),
         EntityKind::Employee => {
-            let year = api::today()[..4].to_string();
-            let entitled = d.get::<jerp_core::Employee>(id).map(|e| e.annual_leave_days).unwrap_or(0.0);
-            let taken = d.leave_taken(id, &year);
-            let pct = if entitled > 0.0 { (taken / entitled * 100.0).min(100.0) } else { 0.0 };
             let slips = d.payslips.iter().filter(|p| p.employee_id == Some(id)).count();
             let reports = d.employees.iter().filter(|e| e.manager_id == Some(id)).count();
             view! {
+                {crate::pages::people::employee_extras(d, id)}
                 <section class="extra">
-                    <h4>"Time off " {year}</h4>
-                    <div class="progress"><span style={format!("width:{pct:.0}%")}></span></div>
-                    <p class="muted">{format!("{} of {} vacation days used · {} left", fmt::num(taken), fmt::num(entitled), fmt::num(entitled - taken))}</p>
                     <p class="muted">{format!("{slips} payslips · {reports} direct reports")}</p>
                 </section>
             }
@@ -955,6 +963,398 @@ fn timeline_view(d: &Database, panel: Panel) -> AnyView {
                 </div>
             </div>
             <div class="tl-list">{rows}</div>
+        </section>
+    }
+    .into_any()
+}
+
+// ───────────────────────────── sales and CRM ─────────────────────────────
+
+/// Merge a duplicate into this record: everything of the other one moves
+/// here, and the other one is removed.
+fn merge_view(d: &Database, panel: Panel) -> AnyView {
+    let Panel { st, kind, id, .. } = panel;
+    if !jerp_core::MERGEABLE.contains(&kind) || !st.can_edit(kind) {
+        return view! { <span></span> }.into_any();
+    }
+    let others: Vec<(Id, String)> = d.options(kind).into_iter().filter(|(o, _)| *o != id).collect();
+    if others.is_empty() {
+        return view! { <span></span> }.into_any();
+    }
+    let other = RwSignal::new(None::<Id>);
+    let fill = RwSignal::new(true);
+    let what = jerp_core::meta(kind).singular.to_lowercase();
+    let merge = move |_| {
+        let Some(o) = other.get_untracked() else {
+            st.toast(false, "Choose the duplicate first");
+            return;
+        };
+        let name = st.db.with_untracked(|d| d.title_of(kind, o));
+        st.modal.set(Some(Modal::Confirm {
+            title: format!("Merge {name} into this record?"),
+            message: format!(
+                "Everything of {name} (documents, activities, comments and files) moves to this record and {name} is removed. This is noted in the audit log and cannot be undone."
+            ),
+            confirm: "Merge".into(),
+            cmd: Command::MergeRecords { kind, keep: id, other: o, fill_empty: fill.get_untracked() },
+            base: api::rev(),
+            danger: true,
+            then: Some(Arc::new(move || panel.reload(id))),
+        }));
+    };
+    view! {
+        <section class="extra">
+            <h4>"Merge a duplicate"</h4>
+            <p class="muted small">{format!("Entered the same {what} twice? Choose the other record: it is merged into this one, which is kept.")}</p>
+            <div class="row-inline">
+                {ref_select(Some("Duplicate".into()), others, None, false, move |v| other.set(v.as_u64()))}
+                <button class="btn ghost sm" on:click=merge disabled=move || st.busy.get()><Icon name="link"/><span>"Merge"</span></button>
+            </div>
+            <label class="check small">
+                <input type="checkbox" prop:checked=move || fill.get() on:change=move |ev| fill.set(event_target_checked(&ev))/>
+                <span>"Fill empty fields of this record from the duplicate"</span>
+            </label>
+        </section>
+    }
+    .into_any()
+}
+
+/// Data protection for a contact or lead: export what is stored, or remove it.
+fn privacy_view(d: &Database, panel: Panel) -> AnyView {
+    let Panel { st, kind, id, .. } = panel;
+    let removed = match kind {
+        EntityKind::Contact => d.get::<jerp_core::Contact>(id).map(|c| c.anonymized_on.clone()),
+        EntityKind::Lead => d.get::<jerp_core::Lead>(id).map(|l| l.anonymized_on.clone()),
+        _ => None,
+    };
+    let Some(removed) = removed else { return view! { <span></span> }.into_any() };
+    let export = move |csv: bool| {
+        let file = st.db.with_untracked(|d| {
+            let name = format!("personal-data-{}-{id}", kind.as_str().to_lowercase());
+            if csv {
+                d.personal_data_csv(kind, id, d.settings.csv_semicolon).map(|c| (format!("{name}.csv"), c, "text/csv"))
+            } else {
+                d.personal_data(kind, id).map(|v| (format!("{name}.json"), serde_json::to_string_pretty(&v).unwrap_or_default(), "application/json"))
+            }
+        });
+        match file {
+            Ok((name, content, mime)) => st.save_file(name, content, mime),
+            Err(e) => st.toast(false, e),
+        }
+    };
+    let anonymize = move |_| {
+        st.modal.set(Some(Modal::Confirm {
+            title: "Remove this person's personal data?".into(),
+            message: "Name, e-mail, phone and notes are removed from the record and its activities; deals, cases and accounting documents stay. This is noted in the audit log and cannot be undone.".into(),
+            confirm: "Anonymize".into(),
+            cmd: Command::AnonymizePerson { kind, id },
+            base: api::rev(),
+            danger: true,
+            then: Some(Arc::new(move || panel.reload(id))),
+        }))
+    };
+    let editable = st.can_edit(kind) && removed.is_empty();
+    view! {
+        <section class="extra">
+            <h4>"Personal data"</h4>
+            {if removed.is_empty() {
+                view! { <p class="muted small">"Give the person a copy of what is stored about them, or remove it when they ask or the consent ends."</p> }.into_any()
+            } else {
+                view! { <p class="muted small">{format!("Personal data was removed on {}.", fmt::date(&removed))}</p> }.into_any()
+            }}
+            <div class="row-inline">
+                <button class="btn ghost sm" on:click=move |_| export(false)><Icon name="download"/><span>"Export (JSON)"</span></button>
+                <button class="btn ghost sm" on:click=move |_| export(true)><Icon name="download"/><span>"Export (CSV)"</span></button>
+                {editable.then(|| view! {
+                    <button class="btn ghost sm danger" on:click=anonymize disabled=move || st.busy.get()><Icon name="trash"/><span>"Anonymize"</span></button>
+                })}
+            </div>
+        </section>
+    }
+    .into_any()
+}
+
+/// A change of the attendees of an activity.
+type AttendeeChange = Arc<dyn Fn(&mut jerp_core::Activity) + Send + Sync>;
+
+/// A meeting's attendees and its calendar file.
+fn meeting_view(d: &Database, panel: Panel) -> AnyView {
+    let Panel { st, id, .. } = panel;
+    let Some(a) = d.get::<jerp_core::Activity>(id).cloned() else { return view! { <span></span> }.into_any() };
+    let editable = st.can_edit(EntityKind::Activity);
+    // Saves the activity with other attendees.
+    let change = move |f: AttendeeChange| {
+        let Some(mut rec) = st.db.with_untracked(|d| d.get::<jerp_core::Activity>(id).cloned()) else { return };
+        f(&mut rec);
+        match serde_json::to_value(&rec) {
+            Ok(record) => panel.run(Command::Save { kind: EntityKind::Activity, record }),
+            Err(e) => st.toast(false, e.to_string()),
+        }
+    };
+    let people: Vec<(String, String, AttendeeChange)> = a
+        .attendee_ids
+        .iter()
+        .map(|&c| {
+            let f: AttendeeChange = Arc::new(move |r: &mut jerp_core::Activity| r.attendee_ids.retain(|x| *x != c));
+            (d.title_of(EntityKind::Contact, c), "Contact".to_string(), f)
+        })
+        .chain(a.attendee_user_ids.iter().map(|&u| {
+            let name = d.users.iter().find(|x| x.id == u).map(|x| if x.full_name.is_empty() { x.username.clone() } else { x.full_name.clone() }).unwrap_or_default();
+            let f: AttendeeChange = Arc::new(move |r: &mut jerp_core::Activity| r.attendee_user_ids.retain(|x| *x != u));
+            (name, "Colleague".to_string(), f)
+        }))
+        .collect();
+    let rows = people
+        .into_iter()
+        .map(|(name, what, f)| {
+            view! {
+                <div class="mini-row">
+                    <span>{name}</span>
+                    <span class="muted">{what}</span>
+                    {editable.then(|| {
+                        let f = f.clone();
+                        view! { <button class="icon-btn sm" title="Remove" aria-label="Remove attendee" on:click=move |_| change(f.clone())><Icon name="x"/></button> }
+                    })}
+                </div>
+            }
+        })
+        .collect_view();
+    let contacts: Vec<(Id, String)> = d
+        .contacts
+        .iter()
+        .filter(|c| !a.attendee_ids.contains(&c.id) && (a.customer_id.is_none() || c.customer_id == a.customer_id))
+        .map(|c| (c.id, c.full_name()))
+        .collect();
+    let users: Vec<(Id, String)> = d
+        .users
+        .iter()
+        .filter(|u| !a.attendee_user_ids.contains(&u.id))
+        .map(|u| (u.id, if u.full_name.is_empty() { u.username.clone() } else { u.full_name.clone() }))
+        .collect();
+    let add_contact = move |v: serde_json::Value| {
+        if let Some(c) = v.as_u64() {
+            change(Arc::new(move |r: &mut jerp_core::Activity| r.attendee_ids.push(c)));
+        }
+    };
+    let add_user = move |v: serde_json::Value| {
+        if let Some(u) = v.as_u64() {
+            change(Arc::new(move |r: &mut jerp_core::Activity| r.attendee_user_ids.push(u)));
+        }
+    };
+    let download = move |_| match st.db.with_untracked(|d| d.activity_ics(id, &api::now())) {
+        Ok((name, content)) => st.save_file(name, content, "text/calendar"),
+        Err(e) => st.toast(false, e),
+    };
+    let reminder = (!a.remind_at.is_empty()).then(|| {
+        let when = format!("{} {}", fmt::date(a.remind_at.get(..10).unwrap_or("")), a.remind_at.get(11..16).unwrap_or(""));
+        view! { <p class="muted small"><Icon name="bell"/>{format!(" Reminder on {when}")}</p> }
+    });
+    view! {
+        <section class="extra">
+            <h4>"Attendees"</h4>
+            {reminder}
+            {rows}
+            {editable.then(|| view! {
+                <div class="row-inline">
+                    {ref_select(Some("Add a contact".into()), contacts, None, false, add_contact)}
+                    {ref_select(Some("Add a colleague".into()), users, None, false, add_user)}
+                </div>
+            })}
+            <button class="btn ghost sm" on:click=download><Icon name="calendar"/><span>"Add to calendar (.ics)"</span></button>
+        </section>
+    }
+    .into_any()
+}
+
+/// The versions of a quotation.
+fn versions_view(d: &Database, panel: Panel) -> AnyView {
+    let cur = d.settings.currency.clone();
+    let Some(q) = d.get::<jerp_core::SalesOrder>(panel.id) else { return view! { <span></span> }.into_any() };
+    let mut chain: Vec<&jerp_core::SalesOrder> = Vec::new();
+    let mut back = q.supersedes_id;
+    while let Some(o) = back.and_then(|b| d.get::<jerp_core::SalesOrder>(b)) {
+        if chain.len() > 50 {
+            break;
+        }
+        chain.push(o);
+        back = o.supersedes_id;
+    }
+    let mut next = q.superseded_by_id;
+    while let Some(o) = next.and_then(|n| d.get::<jerp_core::SalesOrder>(n)) {
+        if chain.len() > 100 {
+            break;
+        }
+        chain.push(o);
+        next = o.superseded_by_id;
+    }
+    chain.sort_by_key(|o| o.version);
+    let rows = chain
+        .into_iter()
+        .map(|o| MiniRow {
+            kind: EntityKind::SalesOrder,
+            id: o.id,
+            text: format!("{} · version {}", o.number, o.version),
+            meta: format!("{} · {}", fmt::date(&o.date), fmt::money(totals(&o.lines).2, &cur)),
+            status: o.status.to_string(),
+        })
+        .collect();
+    mini_list("Other versions", rows, panel)
+}
+
+/// On hand, reserved by confirmed orders, in quarantine and available.
+fn availability_view(d: &Database, product: Id) -> AnyView {
+    if !d.is_stocked(Some(product)) {
+        return view! { <span></span> }.into_any();
+    }
+    let unit = d.get::<jerp_core::Product>(product).map(|p| p.unit.clone()).unwrap_or_default();
+    let on = d.on_hand(product, None);
+    let reserved = d.reserved(product, None);
+    let quarantine = d.quarantined(product, None);
+    let available = d.available(product, None);
+    view! {
+        <section class="extra stats-row">
+            <div><span class="muted small">"On hand"</span><strong>{format!("{} {unit}", fmt::num(on))}</strong></div>
+            <div><span class="muted small">"Reserved"</span><strong>{fmt::num(reserved)}</strong></div>
+            {(quarantine != 0.0).then(|| view! { <div><span class="muted small">"In quarantine"</span><strong>{fmt::num(quarantine)}</strong></div> })}
+            <div><span class="muted small">"Available"</span><strong class={if available < 0.0 { "neg" } else { "" }}>{fmt::num(available)}</strong></div>
+        </section>
+    }
+    .into_any()
+}
+
+/// Stock of a product by bin and by lot or serial number.
+fn bins_view(d: &Database, product: Id) -> AnyView {
+    let lots: Vec<jerp_core::LotRow> = d.lots(Some(product), None).into_iter().filter(|r| !r.lot.is_empty() || !r.bin.is_empty()).collect();
+    if lots.is_empty() {
+        return view! { <span></span> }.into_any();
+    }
+    let list = lots
+        .into_iter()
+        .map(|r| {
+            let wh = r.warehouse_id.map(|w| d.title_of(EntityKind::Warehouse, w)).unwrap_or_default();
+            let place = [wh.as_str(), r.bin.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+            let lot = if r.expiry_date.is_empty() { r.lot.clone() } else { format!("{} (expires {})", r.lot, fmt::date(&r.expiry_date)) };
+            view! { <div class="mini-row"><span>{place}</span><span class="muted">{lot}</span><strong>{fmt::num(r.quantity)}</strong></div> }
+        })
+        .collect_view();
+    view! { <section class="extra"><h4>"By bin and lot"</h4>{list}</section> }.into_any()
+}
+
+/// What each line of an order delivered (received) and invoiced (billed),
+/// with its deliveries (goods receipts) and invoices (bills).
+fn order_view(d: &Database, panel: Panel) -> AnyView {
+    let Panel { kind, id, .. } = panel;
+    let sales = kind == EntityKind::SalesOrder;
+    let (lines, progress) = if sales {
+        match d.get::<jerp_core::SalesOrder>(id) {
+            Some(o) if !matches!(o.status, jerp_core::OrderStatus::Quotation | jerp_core::OrderStatus::Expired | jerp_core::OrderStatus::Superseded) => (o.lines.clone(), d.so_progress(o)),
+            _ => return view! { <span></span> }.into_any(),
+        }
+    } else {
+        match d.get::<jerp_core::PurchaseOrder>(id) {
+            Some(o) if o.status != jerp_core::PoStatus::Draft => (o.lines.clone(), d.po_progress(o)),
+            _ => return view! { <span></span> }.into_any(),
+        }
+    };
+    let rows = lines
+        .iter()
+        .zip(&progress)
+        .map(|(l, p)| {
+            let unit = l.unit.clone();
+            view! {
+                <tr>
+                    <td>{l.description.clone()}</td>
+                    <td class="num">{format!("{} {unit}", fmt::num(p.ordered))}</td>
+                    <td class="num">{fmt::num(p.done)}</td>
+                    <td class="num">{fmt::num(p.invoiced)}</td>
+                    <td class="num">{fmt::num(p.open())}</td>
+                </tr>
+            }
+        })
+        .collect_view();
+    let docs: Vec<MiniRow> = if sales {
+        d.deliveries
+            .iter()
+            .filter(|x| x.sales_order_id == Some(id))
+            .map(|x| MiniRow { kind: EntityKind::Delivery, id: x.id, text: x.number.clone(), meta: fmt::date(&x.date), status: x.status.to_string() })
+            .chain(d.invoices.iter().filter(|i| i.sales_order_id == Some(id)).map(|i| MiniRow {
+                kind: EntityKind::Invoice,
+                id: i.id,
+                text: i.title(),
+                meta: fmt::date(&i.date),
+                status: i.status.to_string(),
+            }))
+            .collect()
+    } else {
+        d.receipts
+            .iter()
+            .filter(|x| x.purchase_order_id == Some(id))
+            .map(|x| MiniRow { kind: EntityKind::Receipt, id: x.id, text: x.number.clone(), meta: fmt::date(&x.date), status: x.status.to_string() })
+            .chain(d.bills.iter().filter(|b| b.purchase_order_id == Some(id) || (b.credit_note && x_credits(d, b, id))).map(|b| MiniRow {
+                kind: EntityKind::Bill,
+                id: b.id,
+                text: b.title(),
+                meta: if b.credit_note { "Credit note".to_string() } else { fmt::date(&b.date) },
+                status: b.status.to_string(),
+            }))
+            .collect()
+    };
+    let (done, invoiced) = if sales { ("Delivered", "Invoiced") } else { ("Received", "Billed") };
+    view! {
+        <section class="extra">
+            <h4>{if sales { "Delivery and invoicing" } else { "Receipts and billing" }}</h4>
+            <div class="table-wrap">
+                <table class="table compact">
+                    <thead><tr><th>"Line"</th><th class="num">"Ordered"</th><th class="num">{done}</th><th class="num">{invoiced}</th><th class="num">"Back order"</th></tr></thead>
+                    <tbody>{rows}</tbody>
+                </table>
+            </div>
+        </section>
+        {mini_list(if sales { "Deliveries and invoices" } else { "Goods receipts and bills" }, docs, panel)}
+    }
+    .into_any()
+}
+
+/// Does vendor credit note `b` credit a bill of purchase order `po`?
+fn x_credits(d: &Database, b: &jerp_core::Bill, po: Id) -> bool {
+    b.credits_bill_id.and_then(|c| d.get::<jerp_core::Bill>(c)).is_some_and(|c| c.purchase_order_id == Some(po))
+}
+
+/// A scan box for a delivery, goods receipt or stock count being prepared:
+/// each scanned barcode (or typed SKU) adds the quantity to its line.
+fn scan_view(d: &Database, panel: Panel) -> AnyView {
+    let Panel { st, kind, id, .. } = panel;
+    let open = match kind {
+        EntityKind::Delivery => d.get::<jerp_core::Delivery>(id).is_some_and(|x| x.status == jerp_core::ShipStatus::Draft),
+        EntityKind::Receipt => d.get::<jerp_core::Receipt>(id).is_some_and(|x| x.status == jerp_core::ShipStatus::Draft),
+        _ => d.get::<jerp_core::StockCount>(id).is_some_and(|x| x.status == jerp_core::CountStatus::Counting),
+    };
+    if !open {
+        return view! { <span></span> }.into_any();
+    }
+    let code = RwSignal::new(String::new());
+    let qty = RwSignal::new(1.0f64);
+    let scan = move || {
+        let c = code.get_untracked();
+        if c.trim().is_empty() {
+            return;
+        }
+        panel.run(Command::ScanItem { kind, id, code: c, quantity: qty.get_untracked() });
+        code.set(String::new());
+    };
+    view! {
+        <section class="extra">
+            <h4>"Scan"</h4>
+            <p class="muted small">"Scan a barcode (or type a SKU) and press Enter: the quantity is added to its line. A barcode of a package unit counts the whole package."</p>
+            <div class="row-inline">
+                <input type="search" class="grow" aria-label="Barcode or SKU" placeholder="Barcode or SKU…" autocomplete="off"
+                    prop:value=move || code.get()
+                    on:input=move |ev| code.set(event_target_value(&ev))
+                    on:keydown=move |ev| if ev.key() == "Enter" { ev.prevent_default(); scan() }/>
+                <input type="number" step="any" min="0" class="narrow" aria-label="Quantity" prop:value=move || qty.get().to_string()
+                    on:input=move |ev| qty.set(event_target_value(&ev).parse().unwrap_or(1.0))/>
+                <button class="btn primary sm" disabled=move || st.busy.get() on:click=move |_| scan()><Icon name="plus"/><span>"Add"</span></button>
+            </div>
         </section>
     }
     .into_any()

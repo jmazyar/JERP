@@ -108,6 +108,10 @@ pub fn SettingsPage() -> impl IntoView {
                 {toggle("A payroll provider calculates the payroll", "Export each month's data for the provider and import its results. Otherwise JERP calculates it: by the payroll rules of your country, or with the two flat rates above if there are none.",
                     |x| x.payroll_by_provider, |x, v| x.payroll_by_provider = v)}
             </div>
+            <super::tax_settings::TaxSettingsCard settings=s/>
+            <super::tax_settings::LegalSettingsCard settings=s/>
+            <super::sales_settings::SalesSettingsCard settings=s/>
+            <super::finance_settings::FinanceSettingsCard settings=s/>
             <div class="card">
                 <div class="card-head"><h3>"Document numbers"</h3></div>
                 <p class="muted pad">"Invoices, credit notes and bills get their number when they are posted (drafts show Draft), one after the other without gaps. Use {YYYY}, {YY} and {MM} for the document's year and month, and {seq} or {seq:5} (00001) for the running number. Documents that already have a number keep it."</p>
@@ -191,11 +195,8 @@ pub fn SettingsPage() -> impl IntoView {
                     |x| x.employees_can_invoice_projects, |x, v| x.employees_can_invoice_projects = v)}
             </div>
             <ApprovalLimits settings=s/>
-            <div class="card">
-                <div class="card-head"><h3>"Inventory"</h3></div>
-                {toggle("Transfers are shipped and received", "Two steps: the goods leave one warehouse when shipped and show as in transit until the other warehouse receives them. Off: a transfer moves the goods at once.",
-                    |x| x.transfers_in_transit, |x, v| x.transfers_in_transit = v)}
-            </div>
+            <super::people::PeopleSettings settings=s/>
+            <super::stock::InventorySettingsCard settings=s/>
             <super::automation::MailSettingsCard settings=s/>
             <super::automation::SecuritySettingsCard settings=s/>
             <super::automation::JobSettingsCard settings=s/>

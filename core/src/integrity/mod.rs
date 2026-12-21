@@ -43,6 +43,10 @@ pub struct Finding {
     pub actual: Option<String>,
     /// How to correct it.
     pub suggestion: String,
+    /// A suspected duplicate: the earlier record it can be merged into
+    /// (same kind as `record`).
+    #[serde(default)]
+    pub duplicate_of: Option<Id>,
 }
 
 /// The result of one area's checks.
@@ -138,6 +142,7 @@ impl Finding {
             expected: None,
             actual: None,
             suggestion: String::new(),
+            duplicate_of: None,
         }
     }
 
@@ -225,7 +230,18 @@ impl Ledger {
                 }
             }
         }
-        let codes = db.accounts.iter().map(|a| (a.code.clone(), a.id)).collect();
+        let mut codes: HashMap<String, Id> = db.accounts.iter().map(|a| (a.code.clone(), a.id)).collect();
+        // A standard code stands for the account of its role (Company
+        // settings → Finance), when the company mapped it to its own.
+        for info in crate::accounting::ROLES {
+            let mapped = db.mapped_code(info.standard);
+            if mapped != info.standard {
+                match db.accounts.iter().find(|a| a.code == mapped) {
+                    Some(a) => codes.insert(info.standard.to_string(), a.id),
+                    None => codes.remove(info.standard),
+                };
+            }
+        }
         Ledger { sums, codes }
     }
 

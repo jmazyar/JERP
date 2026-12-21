@@ -32,6 +32,33 @@ pub(super) fn field_view(f: Field, rec: RwSignal<Value>, st: AppState, kind: Ent
     let required = f.required && !disabled;
 
     let input: AnyView = match f.kind.clone() {
+        FieldKind::Text if matches!(key, "sales_tax_code" | "purchase_tax_code") => {
+            let cur = initial.as_str().unwrap_or("").to_string();
+            let codes: Vec<(String, String)> = st.db.with_untracked(|d| {
+                d.settings.tax.codes.iter().filter(|c| c.active || c.code == cur).map(|c| (c.code.clone(), c.label())).collect()
+            });
+            let known = cur.is_empty() || codes.iter().any(|(c, _)| *c == cur);
+            let extra = (!known).then(|| {
+                let c = cur.clone();
+                view! { <option value=c.clone() prop:selected=true>{c}</option> }
+            });
+            let none = cur.is_empty();
+            let options = codes
+                .into_iter()
+                .map(|(c, l)| {
+                    let selected = c == cur;
+                    view! { <option value=c prop:selected=selected>{l}</option> }
+                })
+                .collect_view();
+            view! {
+                <select disabled=disabled on:change=move |ev| set(rec, key, Value::String(event_target_value(&ev)))>
+                    <option value="" prop:selected=none>"By the product's tax rate"</option>
+                    {extra}
+                    {options}
+                </select>
+            }
+            .into_any()
+        }
         FieldKind::Text | FieldKind::Email | FieldKind::Phone | FieldKind::Url => {
             let ty = match f.kind {
                 FieldKind::Email => "email",
@@ -339,6 +366,64 @@ fn reprice(st: AppState, customer: Option<Id>, date: &str, before: &Value, qty: 
     (!same(new.0, price) || (has_disc && !same(new.1, disc))).then_some(new)
 }
 
+/// The tax code of a document line: choosing one sets the line's rate.
+#[allow(clippy::too_many_arguments)]
+fn tax_code_select(
+    label: String,
+    cur: String,
+    rec: RwSignal<Value>,
+    key: &'static str,
+    i: usize,
+    st: AppState,
+    disabled: bool,
+    rev: RwSignal<u32>,
+) -> AnyView {
+    let codes: Vec<(String, String, f64)> = st.db.with_untracked(|d| {
+        d.settings
+            .tax
+            .codes
+            .iter()
+            .filter(|c| c.active || c.code == cur)
+            .map(|c| (c.code.clone(), c.label(), c.charged_rate()))
+            .collect()
+    });
+    let known = cur.is_empty() || codes.iter().any(|(c, _, _)| *c == cur);
+    let extra = (!known).then(|| {
+        let c = cur.clone();
+        view! { <option value=c.clone() prop:selected=true>{c}</option> }
+    });
+    let rates = StoredValue::new(codes.iter().map(|(c, _, r)| (c.clone(), *r)).collect::<HashMap<String, f64>>());
+    let options = codes
+        .into_iter()
+        .map(|(c, l, _)| {
+            let selected = c == cur;
+            view! { <option value=c prop:selected=selected>{l}</option> }
+        })
+        .collect_view();
+    let none = cur.is_empty();
+    view! {
+        <select aria-label=label disabled=disabled title="Tax code (empty: the domestic code of the rate)" on:change=move |ev| {
+            let v = event_target_value(&ev);
+            let rate = rates.with_value(|m| m.get(&v).copied());
+            rec.update(|r| {
+                let line = &mut r[key][i];
+                line["tax_code"] = Value::String(v);
+                if let Some(rate) = rate {
+                    if line.get("tax_rate").is_some() {
+                        line["tax_rate"] = json!(rate);
+                    }
+                }
+            });
+            rev.update(|x| *x += 1);
+        }>
+            <option value="" prop:selected=none>"By rate"</option>
+            {extra}
+            {options}
+        </select>
+    }
+    .into_any()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn line_row(
     i: usize,
@@ -355,6 +440,10 @@ fn line_row(
 ) -> impl IntoView {
     // Bumped when quantity re-prices the line, so price and discount show it.
     let repriced = RwSignal::new(0u32);
+    let has_code = sub.iter().any(|f| f.key == "tax_code");
+    // Order lines in a unit of their own (a box of 12): the product's purchase
+    // or sales unit, priced per that unit.
+    let has_unit = is_doc && sub.iter().any(|f| f.key == "unit");
     let cells = sub
         .into_iter()
         .map(|f| {
@@ -363,6 +452,7 @@ fn line_row(
             let integer = matches!(f.kind, FieldKind::Integer);
             let label = format!("{}, line {}", f.label, i + 1);
             let cell: AnyView = match f.kind {
+                _ if k == "tax_code" => tax_code_select(label, init.as_str().unwrap_or("").to_string(), rec, key, i, st, disabled, rev),
                 FieldKind::Ref(rk) => {
                     let opts = choices.with_value(|c| c.get(&rk).cloned()).unwrap_or_default();
                     let autofill = rk == EntityKind::Product && k == "product_id";
@@ -379,6 +469,16 @@ fn line_row(
                         });
                         if autofill {
                             if let Some(p) = pid.and_then(|p| st.db.with_untracked(|d| d.get::<jerp_core::Product>(p).cloned())) {
+                                // The product's tax code for this partner's tax position.
+                                let code = if has_code {
+                                    let (cust, vend) = rec.with_untracked(|r| (vid(r, "customer_id"), vid(r, "vendor_id")));
+                                    st.db.with_untracked(|d| {
+                                        let pos = if purchase { d.vendor_position(vend) } else { d.customer_position(cust) };
+                                        d.suggested_tax_code(Some(p.id), p.tax_rate, pos, purchase).map(|c| (c.code.clone(), c.charged_rate()))
+                                    })
+                                } else {
+                                    None
+                                };
                                 rec.update(|r| {
                                     let line = &mut r[key][i];
                                     if line.get("description").is_some() {
@@ -392,6 +492,14 @@ fn line_row(
                                     }
                                     if line.get("tax_rate").is_some() {
                                         line["tax_rate"] = json!(p.tax_rate);
+                                    }
+                                    if has_code {
+                                        if let Some((c, rate)) = &code {
+                                            line["tax_code"] = json!(c);
+                                            line["tax_rate"] = json!(rate);
+                                        } else {
+                                            line["tax_code"] = json!("");
+                                        }
                                     }
                                 });
                                 // Customer price list (sales documents only).
@@ -411,6 +519,31 @@ fn line_row(
                                             }
                                         });
                                     }
+                                }
+                                if has_unit {
+                                    let unit = if purchase { p.purchase_unit.clone() } else { p.sales_unit.clone() };
+                                    let factor = st.db.with_untracked(|d| d.unit_factor(p.id, &unit)).unwrap_or(1.0);
+                                    let (vendor, date, qty) = rec.with_untracked(|r| (vid(r, "vendor_id"), vstr(r, "date"), vnum(&r[key][i], "quantity")));
+                                    let date = if date.is_empty() { api::today() } else { date };
+                                    let line = jerp_core::DocLine {
+                                        product_id: Some(p.id),
+                                        quantity: qty.max(1.0),
+                                        unit: unit.clone(),
+                                        unit_factor: if factor == 1.0 { 0.0 } else { factor },
+                                        ..Default::default()
+                                    };
+                                    // Purchases: the vendor's price for the quantity, if it has one.
+                                    let vendor_price = if purchase { st.db.with_untracked(|d| d.vendor_line_price(vendor, &line, &date)) } else { None };
+                                    rec.update(|r| {
+                                        let l = &mut r[key][i];
+                                        l["unit"] = json!(unit);
+                                        if let Some(price) = vendor_price {
+                                            l["unit_price"] = json!(price);
+                                        } else if factor != 1.0 {
+                                            let per_unit = vnum(l, "unit_price");
+                                            l["unit_price"] = json!((per_unit * factor * 1_000_000.0).round() / 1_000_000.0);
+                                        }
+                                    });
                                 }
                                 rev.update(|x| *x += 1);
                             }

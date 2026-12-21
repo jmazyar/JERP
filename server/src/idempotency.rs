@@ -32,6 +32,9 @@ fn money_or_stock(kind: EntityKind) -> bool {
             | K::ExpenseClaim
             | K::StockMove
             | K::Transfer
+            | K::Delivery
+            | K::Receipt
+            | K::StockCount
             | K::Product
             | K::SalesOrder
             | K::PurchaseOrder
@@ -56,6 +59,13 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::OrderPurchase { .. }
         | C::ReceivePurchase { .. }
         | C::BillPurchase { .. }
+        | C::ShipDelivery { .. }
+        | C::ValidateReceipt { .. }
+        | C::ReverseReceipt { .. }
+        | C::DraftVendorBill { .. }
+        | C::PostCount { .. }
+        | C::ScanItem { .. }
+        | C::RunMrpFor { .. }
         | C::PostInvoice { .. }
         | C::PostBill { .. }
         | C::SettleVendorCredit { .. }
@@ -94,7 +104,13 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::SendDocument { .. } => true,
         // Opening stock and balances, open invoices and bills; a dry run changes nothing.
         C::ImportRecords { dry_run, .. } => !*dry_run,
-        C::ConvertLead { .. }
+        C::Finance { action } => action.books_money(),
+        // Prepared documents and an approval: nothing is booked yet.
+        C::CreateDelivery { .. }
+        | C::CreateReceipt { .. }
+        | C::ReturnToVendor { .. }
+        | C::ApproveBillVariance { .. }
+        | C::ConvertLead { .. }
         | C::QuoteOpportunity { .. }
         | C::RemindInvoice { .. }
         | C::SubmitRequisition { .. }
@@ -119,6 +135,11 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::Attach { .. }
         | C::SetPassword { .. }
         | C::SetNotifyPrefs { .. }
+        | C::MergeRecords { .. }
+        | C::ReviseQuote { .. }
+        | C::ExpireQuotes { .. }
+        | C::AnonymizePerson { .. }
+        | C::PurgePersonalData { .. }
         | C::UpdateSettings { .. } => false,
     }
 }

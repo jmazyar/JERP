@@ -65,6 +65,10 @@ pub struct Database {
     pub warehouses: Table<Warehouse>,
     pub stock_moves: Table<StockMove>,
     pub transfers: Table<Transfer>,
+    pub deliveries: Table<Delivery>,
+    pub receipts: Table<Receipt>,
+    pub stock_counts: Table<StockCount>,
+    pub vendor_prices: Table<VendorPrice>,
     pub boms: Table<Bom>,
     pub work_orders: Table<WorkOrder>,
     pub inspections: Table<Inspection>,
@@ -178,6 +182,42 @@ pub enum Command {
     OrderPurchase { id: Id },
     ReceivePurchase { id: Id },
     BillPurchase { id: Id },
+    // deliveries, receipts and stock
+    /// Prepare a delivery note of what is left to deliver on a sales order.
+    CreateDelivery { id: Id },
+    /// Ship a prepared delivery: stock out, cost of goods sold booked.
+    ShipDelivery { id: Id },
+    /// Prepare a goods receipt of what is left to receive on a purchase order.
+    CreateReceipt { id: Id },
+    /// Book a prepared goods receipt (or a prepared return to the vendor).
+    ValidateReceipt { id: Id },
+    /// Prepare a return to the vendor of goods of a goods receipt.
+    ReturnToVendor { id: Id },
+    /// Take back a goods receipt nothing of which has been billed.
+    ReverseReceipt { id: Id },
+    /// A draft bill of what was received on a purchase order (or one
+    /// receipt of it) and not billed yet.
+    DraftVendorBill {
+        id: Id,
+        #[serde(default)]
+        receipt_id: Option<Id>,
+    },
+    /// Approve prices of a draft bill that differ from its order by more
+    /// than the company's tolerance.
+    ApproveBillVariance { id: Id },
+    /// Post the differences of a stock count.
+    PostCount { id: Id },
+    /// A scanned barcode (or SKU) on a delivery, receipt or stock count:
+    /// adds `quantity` of the product to it.
+    ScanItem {
+        kind: EntityKind,
+        id: Id,
+        #[serde(default)]
+        code: String,
+        quantity: f64,
+    },
+    /// Material planning for one warehouse.
+    RunMrpFor { warehouse_id: Id },
     // finance
     PostInvoice { id: Id },
     PostBill { id: Id },
@@ -344,6 +384,28 @@ pub enum Command {
         #[serde(default)]
         prefs: crate::automation::NotifyPrefs,
     },
+    /// Merge a duplicate customer, vendor, contact or lead (`other`) into
+    /// `keep`: everything that refers to it moves over and it is removed.
+    /// `fill_empty`: empty fields of `keep` take the values of `other`.
+    MergeRecords {
+        kind: EntityKind,
+        keep: Id,
+        other: Id,
+        #[serde(default)]
+        fill_empty: bool,
+    },
+    /// A new version of a quotation; the old one is kept as superseded.
+    ReviseQuote { id: Id },
+    /// Quotations whose validity ended before `date` (empty: today) expire.
+    ExpireQuotes {
+        #[serde(default)]
+        date: String,
+    },
+    /// Remove the personal data of a contact or lead (the right to be
+    /// forgotten); documents of the books are kept.
+    AnonymizePerson { kind: EntityKind, id: Id },
+    /// Anonymize contacts and leads nothing was done with for `months`.
+    PurgePersonalData { months: u32 },
     /// Records or opening balances from a previous system: a table read with
     /// [`crate::import::read_csv`]. A dry run checks every row and changes
     /// nothing; otherwise all rows are imported, or none when one is wrong.
@@ -360,6 +422,9 @@ pub enum Command {
         #[serde(default)]
         dry_run: bool,
     },
+    /// Banking, payment terms, dunning, year-end and fixed assets (see
+    /// [`crate::accounting::FinanceAction`]).
+    Finance { action: crate::accounting::FinanceAction },
     // admin
     SetPassword { user_id: Id, password: String },
     UpdateSettings { settings: Settings },
@@ -418,6 +483,13 @@ impl Command {
             C::ConvertLead { id } => (K::Lead, *id),
             C::QuoteOpportunity { id } => (K::Opportunity, *id),
             C::OrderPurchase { id } | C::ReceivePurchase { id } | C::BillPurchase { id } => (K::PurchaseOrder, *id),
+            C::CreateDelivery { id } => (K::SalesOrder, *id),
+            C::ShipDelivery { id } => (K::Delivery, *id),
+            C::CreateReceipt { id } | C::DraftVendorBill { id, .. } => (K::PurchaseOrder, *id),
+            C::ValidateReceipt { id } | C::ReturnToVendor { id } | C::ReverseReceipt { id } => (K::Receipt, *id),
+            C::ApproveBillVariance { id } => (K::Bill, *id),
+            C::PostCount { id } => (K::StockCount, *id),
+            C::ScanItem { kind, id, .. } => (*kind, *id),
             C::PostInvoice { id } | C::RemindInvoice { id } => (K::Invoice, *id),
             C::PostBill { id } | C::SettleVendorCredit { id, .. } => (K::Bill, *id),
             C::PostJournal { id } => (K::JournalEntry, *id),
@@ -430,6 +502,9 @@ impl Command {
             C::CompleteMaintenance { id } => (K::MaintenanceOrder, *id),
             C::InvoiceProject { id } | C::ApproveProjectTime { id, .. } => (K::Project, *id),
             C::DecideTime { id, .. } => (K::TimeEntry, *id),
+            C::MergeRecords { kind, keep, .. } => (*kind, *keep),
+            C::AnonymizePerson { kind, id } => (*kind, *id),
+            C::ReviseQuote { id } => (K::SalesOrder, *id),
             C::RejectCandidate { id, .. }
             | C::EmailCandidate { id, .. }
             | C::AnonymizeCandidate { id }
@@ -441,14 +516,18 @@ impl Command {
             C::DecideLeave { id, .. } => (K::LeaveRequest, *id),
             C::DecideExpense { id, .. } => (K::ExpenseClaim, *id),
             C::SetPassword { user_id, .. } => (K::User, *user_id),
+            C::Finance { action } => return action.target(),
             C::RunDepreciation { .. }
             | C::CloseBooks { .. }
             | C::ImportBank { .. }
             | C::AutoReconcile
             | C::BillContracts { .. }
             | C::RunMrp
+            | C::RunMrpFor { .. }
             | C::PlanMaintenance { .. }
             | C::PurgeCandidates { .. }
+            | C::ExpireQuotes { .. }
+            | C::PurgePersonalData { .. }
             | C::RunPayroll { .. }
             | C::ImportPayroll { .. }
             | C::PayPayroll { .. }
@@ -487,6 +566,17 @@ impl Command {
             C::OrderPurchase { .. } => "Send purchase order".into(),
             C::ReceivePurchase { .. } => "Receive goods".into(),
             C::BillPurchase { .. } => "Bill purchase order".into(),
+            C::CreateDelivery { .. } => "Prepare delivery".into(),
+            C::ShipDelivery { .. } => "Ship delivery".into(),
+            C::CreateReceipt { .. } => "Prepare goods receipt".into(),
+            C::ValidateReceipt { .. } => "Validate goods receipt".into(),
+            C::ReturnToVendor { .. } => "Return to vendor".into(),
+            C::ReverseReceipt { .. } => "Reverse goods receipt".into(),
+            C::DraftVendorBill { .. } => "Enter vendor bill".into(),
+            C::ApproveBillVariance { .. } => "Approve price difference".into(),
+            C::PostCount { .. } => "Post stock count".into(),
+            C::ScanItem { .. } => "Scan item".into(),
+            C::RunMrpFor { .. } => "Run material planning for a warehouse".into(),
             C::PostInvoice { .. } => "Post invoice".into(),
             C::PostBill { .. } => "Post bill".into(),
             C::SettleVendorCredit { refund: false, .. } => "Use vendor credit".into(),
@@ -542,9 +632,15 @@ impl Command {
             C::Attach { .. } => "Attach document".into(),
             C::SendDocument { doc, .. } => format!("E-mail {}", doc.label().to_lowercase()),
             C::SetNotifyPrefs { .. } => "Change notifications".into(),
+            C::MergeRecords { kind, .. } => format!("Merge {}", crate::schema::meta(*kind).plural.to_lowercase()),
+            C::ReviseQuote { .. } => "Revise quotation".into(),
+            C::ExpireQuotes { .. } => "Expire quotations".into(),
+            C::AnonymizePerson { kind, .. } => format!("Anonymize {}", crate::schema::meta(*kind).singular.to_lowercase()),
+            C::PurgePersonalData { .. } => "Remove old personal data".into(),
             C::ImportRecords { kind, dry_run: true, .. } => format!("Check {} to import", kind.label().to_lowercase()),
             C::ImportRecords { kind, .. } => format!("Import {}", kind.label().to_lowercase()),
             C::SetPassword { .. } => "Set password".into(),
+            C::Finance { action } => action.label(),
             C::UpdateSettings { .. } => "Update settings".into(),
             C::ResetDemo => "Reset demo data".into(),
             C::ClearAll { .. } => "Clear all data".into(),
@@ -577,6 +673,15 @@ impl Command {
             | C::ConvertLead { .. }
             | C::QuoteOpportunity { .. } => Module::Sales,
             C::OrderPurchase { .. } | C::ReceivePurchase { .. } | C::BillPurchase { .. } => Module::Purchasing,
+            C::CreateDelivery { .. } | C::ShipDelivery { .. } | C::PostCount { .. } => Module::Inventory,
+            C::CreateReceipt { .. }
+            | C::ValidateReceipt { .. }
+            | C::ReturnToVendor { .. }
+            | C::ReverseReceipt { .. }
+            | C::DraftVendorBill { .. } => Module::Purchasing,
+            C::ApproveBillVariance { .. } => Module::Finance,
+            C::ScanItem { kind, .. } => kind.module(),
+            C::RunMrpFor { .. } => Module::Manufacturing,
             C::PostInvoice { .. }
             | C::PostBill { .. }
             | C::SettleVendorCredit { .. }
@@ -586,6 +691,7 @@ impl Command {
                 Module::Finance
             }
             C::RunDepreciation { .. } => Module::Assets,
+            C::Finance { action } => action.module(),
             C::CloseBooks { .. } => Module::Finance,
             C::ImportBank { .. }
             | C::AutoReconcile
@@ -621,6 +727,9 @@ impl Command {
             C::SendDocument { doc, .. } => doc.module(),
             // Everybody keeps their own notifications.
             C::SetNotifyPrefs { .. } => return None,
+            C::MergeRecords { kind, .. } | C::AnonymizePerson { kind, .. } => kind.module(),
+            C::ReviseQuote { .. } | C::ExpireQuotes { .. } => Module::Sales,
+            C::PurgePersonalData { .. } => Module::Admin,
             C::SetPassword { .. } | C::Apply { .. } | C::RecordFeedback { .. } => return None,
         })
     }
@@ -885,6 +994,11 @@ impl Database {
                 v["tax_rate"] = tax.into();
             }
             E::Customer | E::Vendor => v["payment_terms_days"] = terms.into(),
+            E::StockCount => {
+                v["date"] = today.into();
+                v["warehouse_id"] = json!(wh);
+            }
+            E::VendorPrice => v["min_qty"] = 1.0.into(),
             E::Article => v["category"] = "General".into(),
             E::Employee => {
                 v["hire_date"] = today.into();
@@ -1039,15 +1153,37 @@ Probation period: 6 months. Vacation: 30 days per year."
 
     /// The account with `code` from the standard chart, added first if this
     /// company's chart (from an imported file) lacks it.
+    /// A standard code stands for the account of its role (Company settings →
+    /// Finance → Accounts by role), which is added under the company's code.
     pub(crate) fn standard_acct(&mut self, code: &str) -> Result<Id, String> {
         if let Ok(id) = self.acct(code) {
             return Ok(id);
         }
-        let a = crate::seed::default_accounts().into_iter().find(|a| a.code == code).ok_or_else(|| format!("Unknown account {code}"))?;
+        let mapped = self.mapped_code(code).to_string();
+        let mut a = crate::seed::default_accounts()
+            .into_iter()
+            .find(|a| a.code == code)
+            .or_else(|| {
+                crate::accounting::ROLES.iter().find(|r| r.standard == code).map(|r| Account {
+                    code: code.to_string(),
+                    name: r.label.to_string(),
+                    kind: r.kind,
+                    ..Default::default()
+                })
+            })
+            .ok_or_else(|| format!("Unknown account {code}"))?;
+        a.code = mapped;
         Ok(self.add(a))
     }
 
+    /// The account JERP posts to for a standard code: the account of its
+    /// role, when the company mapped the role to an account of its own.
     pub fn acct(&self, code: &str) -> Result<Id, String> {
+        self.code_acct(self.mapped_code(code))
+    }
+
+    /// The account with exactly this code (codes the user entered).
+    pub fn code_acct(&self, code: &str) -> Result<Id, String> {
         self.accounts
             .iter()
             .find(|a| a.code == code)
@@ -1437,6 +1573,7 @@ Probation period: 6 months. Vacation: 30 days per year."
             entity: out.entity.map(|k| k.to_string()).unwrap_or_default(),
             entity_id: out.id,
             details: out.message.clone(),
+            ..Default::default()
         });
         let len = self.audit_log.len();
         if len > AUDIT_KEPT {
@@ -1504,8 +1641,19 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::OrderPurchase { id } => self.order_po(id),
             C::ReceivePurchase { id } => self.receive_po(ctx, id),
             C::BillPurchase { id } => self.bill_po(ctx, id),
+            C::CreateDelivery { id } => self.cmd_create_delivery(ctx, id),
+            C::ShipDelivery { id } => self.ship_delivery(id),
+            C::CreateReceipt { id } => self.cmd_create_receipt(ctx, id),
+            C::ValidateReceipt { id } => self.validate_receipt(ctx, id),
+            C::ReturnToVendor { id } => self.cmd_return_to_vendor(ctx, id),
+            C::ReverseReceipt { id } => self.reverse_receipt(ctx, id),
+            C::DraftVendorBill { id, receipt_id } => self.cmd_draft_vendor_bill(ctx, id, receipt_id),
+            C::ApproveBillVariance { id } => self.approve_bill_variance(ctx, id),
+            C::PostCount { id } => self.post_count(ctx, id),
+            C::ScanItem { kind, id, code, quantity } => self.scan_item(kind, id, &code, quantity),
+            C::RunMrpFor { warehouse_id } => self.run_mrp_for(ctx, warehouse_id),
             C::PostInvoice { id } => self.post_invoice(id),
-            C::PostBill { id } => self.post_bill(id),
+            C::PostBill { id } => self.post_bill_checked(id, true),
             C::SettleVendorCredit { id, refund } => self.settle_vendor_credit(ctx, id, refund),
             C::PostJournal { id } => self.post_journal(id),
             C::RegisterPayment { direction, doc_id, amount, method, date, reference } => {
@@ -1513,6 +1661,7 @@ Probation period: 6 months. Vacation: 30 days per year."
             }
             C::RunDepreciation { period } => self.run_depreciation(ctx, &period),
             C::CloseBooks { until } => self.close_books(ctx, &until),
+            C::Finance { action } => self.apply_finance(ctx, action),
             C::ImportBank { csv } => self.import_bank(ctx, &csv),
             C::AutoReconcile => self.auto_reconcile(),
             C::MatchBank { id, payment_id } => self.match_bank(id, payment_id),
@@ -1600,6 +1749,11 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::SendDocument { doc, id, to, cc, subject, body, attachment } => {
                 self.send_document(ctx, doc, id, &to, &cc, &subject, &body, &attachment)
             }
+            C::MergeRecords { kind, keep, other, fill_empty } => self.merge_records(ctx, kind, keep, other, fill_empty),
+            C::ReviseQuote { id } => self.revise_quote(ctx, id),
+            C::ExpireQuotes { date } => self.expire_quotes(ctx, &date),
+            C::AnonymizePerson { kind, id } => self.anonymize_person(ctx, kind, id),
+            C::PurgePersonalData { months } => self.purge_personal_data(ctx, months),
             C::SetNotifyPrefs { prefs } => {
                 let me = self.user_by_name(&ctx.user).map(|u| u.id).ok_or("Please sign in again")?;
                 if let Some(u) = self.get_mut::<User>(me) {
@@ -1618,6 +1772,9 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::UpdateSettings { settings } => {
                 crate::automation::check_settings(&settings)?;
                 crate::hr::check_hr_settings(&settings.hr)?;
+                crate::tax::check_tax_settings(&settings.tax, self)?;
+                crate::customers::check_sales_settings(&settings.sales)?;
+                crate::accounting::check_finance_settings(&settings.finance, self)?;
                 if settings.company_name.trim().is_empty() {
                     return Err("Company name is required".into());
                 }
@@ -1638,6 +1795,7 @@ Probation period: 6 months. Vacation: 30 days per year."
                 s.currency = s.currency.trim().to_uppercase();
                 // Only "Close books" moves the closing date.
                 s.books_closed_until = self.settings.books_closed_until.clone();
+                crate::accounting::keep_command_fields(&mut s.finance, &self.settings.finance);
                 s.setup_pending = false;
                 self.settings = s;
                 Ok(Outcome::new("Settings saved", None, None))
@@ -1734,7 +1892,17 @@ Probation period: 6 months. Vacation: 30 days per year."
         use EntityKind as E;
         let done = |s: &str| -> Result<Outcome, String> { Ok(Outcome::new(format!("{s} cancelled"), Some(kind), Some(id))) };
         match kind {
+            // Partly delivered or invoiced: the rest will not be delivered.
+            E::SalesOrder if self.get::<SalesOrder>(id).is_some_and(|o| o.status == OrderStatus::Confirmed) && self.so_started(id) => {
+                self.close_back_order(kind, id)
+            }
+            E::PurchaseOrder if self.get::<PurchaseOrder>(id).is_some_and(|o| o.status == PoStatus::Ordered) && self.po_started(id) => {
+                self.close_back_order(kind, id)
+            }
             E::SalesOrder => {
+                for d in self.deliveries.iter_mut().filter(|d| d.sales_order_id == Some(id) && d.status == ShipStatus::Draft) {
+                    d.status = ShipStatus::Cancelled;
+                }
                 let o = self.get_mut::<SalesOrder>(id).ok_or("Order not found")?;
                 if !matches!(o.status, OrderStatus::Quotation | OrderStatus::Confirmed) {
                     return Err("Delivered or invoiced orders cannot be cancelled".into());
@@ -1746,6 +1914,9 @@ Probation period: 6 months. Vacation: 30 days per year."
                 done(&n).map(|o| Outcome { message: o.message + &note, ..o })
             }
             E::PurchaseOrder => {
+                for r in self.receipts.iter_mut().filter(|r| r.purchase_order_id == Some(id) && r.status == ShipStatus::Draft) {
+                    r.status = ShipStatus::Cancelled;
+                }
                 let o = self.get_mut::<PurchaseOrder>(id).ok_or("Order not found")?;
                 if !matches!(o.status, PoStatus::Draft | PoStatus::Ordered) {
                     return Err("Received purchase orders cannot be cancelled".into());
@@ -1765,7 +1936,8 @@ Probation period: 6 months. Vacation: 30 days per year."
                     InvoiceStatus::Posted => {
                         self.check_open(&ctx.today)?;
                         credit_note = self.next_doc_number(crate::numbering::DocSeq::CreditNote, &ctx.today);
-                        self.reverse_je(inv.journal_id, &ctx.today, &format!("Credit note {credit_note} for invoice {}", inv.number))?
+                        self.reverse_je(inv.journal_id, &ctx.today, &format!("Credit note {credit_note} for invoice {}", inv.number))?;
+                        self.undo_deferrals(id, &ctx.today)?
                     }
                     _ => {
                         return Err(
@@ -1783,14 +1955,7 @@ Probation period: 6 months. Vacation: 30 days per year."
                 }
                 self.release_time(id);
                 // What was billed can be billed again.
-                let orders: Vec<Id> = self.sales_orders.iter().filter(|o| o.invoice_id == Some(id)).map(|o| o.id).collect();
-                for so in orders {
-                    let goods = self.get::<SalesOrder>(so).is_some_and(|o| !self.stock_needs(&o.lines).is_empty());
-                    if let Some(o) = self.get_mut::<SalesOrder>(so) {
-                        o.status = if goods { OrderStatus::Delivered } else { OrderStatus::Confirmed };
-                        o.invoice_id = None;
-                    }
-                }
+                self.release_order_invoice(&inv);
                 let mut note = self.release_contract_period(&inv);
                 if !credit_note.is_empty() {
                     note = format!(": credit note {credit_note} issued. Print it from the invoice{note}");
@@ -1799,10 +1964,12 @@ Probation period: 6 months. Vacation: 30 days per year."
             }
             E::Bill => {
                 let bill = self.get::<Bill>(id).cloned().ok_or("Bill not found")?;
+                self.before_cancel_bill(&bill)?;
                 match bill.status {
                     InvoiceStatus::Draft => {}
                     InvoiceStatus::Posted => {
-                        self.reverse_je(bill.journal_id, &ctx.today, &format!("Reversal of {}", bill.number))?
+                        self.reverse_je(bill.journal_id, &ctx.today, &format!("Reversal of {}", bill.number))?;
+                        self.reverse_je(bill.match_journal_id, &ctx.today, &format!("Reversal of {}: price differences and other charges", bill.number))?
                     }
                     _ if bill.credit_note => return Err("A vendor credit note that was used cannot be cancelled".into()),
                     _ => return Err("Bills with payments or vendor credits cannot be cancelled. Enter the vendor's credit note instead".into()),
@@ -1811,12 +1978,20 @@ Probation period: 6 months. Vacation: 30 days per year."
                     b.status = InvoiceStatus::Cancelled;
                 }
                 // The goods are still received: the order can be billed again.
-                let orders: Vec<Id> = self.purchase_orders.iter().filter(|o| o.bill_id == Some(id)).map(|o| o.id).collect();
+                let tracked = bill.lines.iter().any(|l| l.source_line.is_some());
+                let credited = bill.credits_bill_id.filter(|_| bill.credit_note).and_then(|b| self.get::<Bill>(b)).and_then(|b| b.purchase_order_id);
+                let orders: Vec<Id> = self
+                    .purchase_orders
+                    .iter()
+                    .filter(|o| o.bill_id == Some(id) || (!bill.credit_note && bill.purchase_order_id == Some(o.id)) || credited == Some(o.id))
+                    .map(|o| o.id)
+                    .collect();
                 for po in orders {
-                    if let Some(o) = self.get_mut::<PurchaseOrder>(po) {
+                    if let Some(o) = self.get_mut::<PurchaseOrder>(po).filter(|o| !tracked && o.status == PoStatus::Billed) {
                         o.status = PoStatus::Received;
                         o.bill_id = None;
                     }
+                    self.refresh_po(po);
                 }
                 done(&bill.title())
             }
@@ -1845,6 +2020,33 @@ Probation period: 6 months. Vacation: 30 days per year."
                 }
                 w.status = WoStatus::Cancelled;
                 let n = w.number.clone();
+                done(&n)
+            }
+            E::Delivery => {
+                let d = self.get_mut::<Delivery>(id).ok_or("Delivery not found")?;
+                if d.status != ShipStatus::Draft {
+                    return Err("A shipped delivery cannot be cancelled: goods the customer sends back come in with a return order".into());
+                }
+                d.status = ShipStatus::Cancelled;
+                let n = d.number.clone();
+                done(&n)
+            }
+            E::Receipt => {
+                let r = self.get_mut::<Receipt>(id).ok_or("Goods receipt not found")?;
+                if r.status != ShipStatus::Draft {
+                    return Err("A done goods receipt cannot be cancelled: use Reverse (nothing billed yet) or Return to vendor".into());
+                }
+                r.status = ShipStatus::Cancelled;
+                let n = r.number.clone();
+                done(&n)
+            }
+            E::StockCount => {
+                let c = self.get_mut::<StockCount>(id).ok_or("Stock count not found")?;
+                if c.status != CountStatus::Counting {
+                    return Err("A posted stock count cannot be cancelled: count again to correct it".into());
+                }
+                c.status = CountStatus::Cancelled;
+                let n = c.number.clone();
                 done(&n)
             }
             _ => self.cancel_ops(kind, id),

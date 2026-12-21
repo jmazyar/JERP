@@ -104,6 +104,9 @@ pub struct DocTemplate {
     pub doc: DocMail,
     pub subject: String,
     pub body: String,
+    /// The language the template is for (`de`; empty: English, also used
+    /// when a customer's language has no template).
+    pub language: String,
 }
 
 /// Company settings for e-mail. Where e-mail is sent from (the mail server)
@@ -128,7 +131,7 @@ impl Default for MailSettings {
                 .iter()
                 .map(|d| {
                     let (subject, body) = d.default_template();
-                    DocTemplate { doc: *d, subject: subject.into(), body: body.into() }
+                    DocTemplate { doc: *d, subject: subject.into(), body: body.into(), language: String::new() }
                 })
                 .collect(),
             signature: String::new(),
@@ -173,7 +176,23 @@ pub fn mail_addresses(field: &str) -> Result<Vec<String>, String> {
 impl Database {
     /// The template of a kind of document (the company's, or the default).
     pub fn mail_template(&self, doc: DocMail) -> (String, String) {
-        match self.settings.mail.templates.iter().find(|t| t.doc == doc && !t.subject.trim().is_empty()) {
+        self.mail_template_in(doc, "en")
+    }
+
+    /// The template of a kind of document in a language: the company's in
+    /// that language, else JERP's standard text in it, else the English one.
+    pub fn mail_template_in(&self, doc: DocMail, lang: &str) -> (String, String) {
+        let lang = crate::lang::code(lang);
+        let of = |l: &str| {
+            self.settings.mail.templates.iter().find(|t| t.doc == doc && crate::lang::code(&t.language) == l && !t.subject.trim().is_empty())
+        };
+        if let Some(t) = of(lang) {
+            return (t.subject.clone(), t.body.clone());
+        }
+        if let Some((s, b)) = crate::lang::default_mail_template(doc, lang) {
+            return (s.into(), b.into());
+        }
+        match of("en") {
             Some(t) => (t.subject.clone(), t.body.clone()),
             None => {
                 let (s, b) = doc.default_template();
@@ -190,15 +209,25 @@ impl Database {
     /// contact's) or the vendor's address.
     pub fn document_mail(&self, doc: DocMail, id: Id, sender: &str) -> Result<MailDraft, String> {
         let cur = self.settings.currency.clone();
-        let money = |x: f64| format!("{cur} {x:.2}");
+        // The customer's language; vendors get the company's.
+        let lang = match doc.kind() {
+            EntityKind::SalesOrder => self.document_language(self.get::<SalesOrder>(id).and_then(|o| o.customer_id)),
+            EntityKind::Invoice => self.document_language(self.get::<Invoice>(id).and_then(|i| i.customer_id)),
+            _ => crate::lang::code(&self.settings.sales.default_language),
+        };
+        // English keeps the plain forms (`EUR 12.00`, `2026-12-03`).
+        let money = |x: f64| if lang == "en" { format!("{cur} {x:.2}") } else { crate::lang::money(lang, x, &cur) };
+        let day = |d: &str| if lang == "en" { d.to_string() } else { crate::lang::date(lang, d) };
         let mut fields: Vec<(&str, String)> = Vec::new();
         let (to, name, contact) = match doc.kind() {
             EntityKind::SalesOrder => {
                 let o = self.get::<SalesOrder>(id).ok_or("Order not found")?;
                 fields.extend([
                     ("number", o.number.clone()),
-                    ("date", o.date.clone()),
-                    ("delivery_date", o.delivery_date.clone()),
+                    ("date", day(&o.date)),
+                    ("delivery_date", day(&o.delivery_date)),
+                    ("valid_until", day(&o.valid_until)),
+                    ("reference", o.customer_reference.clone()),
                     ("total", money(totals(&o.lines).2)),
                 ]);
                 self.customer_address(o.customer_id)
@@ -207,8 +236,9 @@ impl Database {
                 let i = self.get::<Invoice>(id).ok_or("Invoice not found")?;
                 fields.extend([
                     ("number", i.number.clone()),
-                    ("date", i.date.clone()),
-                    ("due_date", i.due_date.clone()),
+                    ("date", day(&i.date)),
+                    ("due_date", day(&i.due_date)),
+                    ("reference", i.customer_reference.clone()),
                     ("total", money(i.total())),
                     ("open_amount", money(i.open_amount())),
                     ("credit_note", i.credit_note.clone()),
@@ -220,8 +250,8 @@ impl Database {
                 let o = self.get::<PurchaseOrder>(id).ok_or("Purchase order not found")?;
                 fields.extend([
                     ("number", o.number.clone()),
-                    ("date", o.date.clone()),
-                    ("delivery_date", o.expected_date.clone()),
+                    ("date", day(&o.date)),
+                    ("delivery_date", day(&o.expected_date)),
                     ("total", money(totals(&o.lines).2)),
                 ]);
                 let v = o.vendor_id.and_then(|v| self.get::<Vendor>(v));
@@ -244,7 +274,7 @@ impl Database {
             ("currency", cur.clone()),
         ]);
         let fill = |text: &str| fields.iter().fold(text.to_string(), |t, (k, v)| t.replace(&format!("{{{k}}}"), v));
-        let (subject, body) = self.mail_template(doc);
+        let (subject, body) = self.mail_template_in(doc, lang);
         let mut body = fill(&body);
         let signature = self.settings.mail.signature.trim();
         if !signature.is_empty() {
@@ -370,11 +400,20 @@ pub enum NoticeKind {
     Expiring,
     /// The user holds an interview.
     Interview,
+    /// An activity the user owns or attends has a reminder that is due.
+    Reminder,
 }
 
 impl NoticeKind {
-    pub const ALL: [NoticeKind; 6] =
-        [NoticeKind::Approval, NoticeKind::Decided, NoticeKind::Assigned, NoticeKind::Overdue, NoticeKind::Expiring, NoticeKind::Interview];
+    pub const ALL: [NoticeKind; 7] = [
+        NoticeKind::Approval,
+        NoticeKind::Decided,
+        NoticeKind::Assigned,
+        NoticeKind::Overdue,
+        NoticeKind::Expiring,
+        NoticeKind::Interview,
+        NoticeKind::Reminder,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -384,6 +423,7 @@ impl NoticeKind {
             NoticeKind::Overdue => "Overdue invoices and reminders",
             NoticeKind::Expiring => "Contracts and offers running out",
             NoticeKind::Interview => "Your interviews",
+            NoticeKind::Reminder => "Reminders of calls and meetings",
         }
     }
 }
@@ -434,6 +474,7 @@ pub struct NotifyPrefs {
     pub overdue: NotifyMode,
     pub expiring: NotifyMode,
     pub interview: NotifyMode,
+    pub reminder: NotifyMode,
 }
 
 impl NotifyPrefs {
@@ -445,6 +486,7 @@ impl NotifyPrefs {
             NoticeKind::Overdue => self.overdue,
             NoticeKind::Expiring => self.expiring,
             NoticeKind::Interview => self.interview,
+            NoticeKind::Reminder => self.reminder,
         }
     }
 
@@ -456,6 +498,7 @@ impl NotifyPrefs {
             NoticeKind::Overdue => &mut self.overdue,
             NoticeKind::Expiring => &mut self.expiring,
             NoticeKind::Interview => &mut self.interview,
+            NoticeKind::Reminder => &mut self.reminder,
         };
         *slot = mode;
     }
@@ -662,6 +705,29 @@ impl Database {
             }
             out.extend(newest(list));
         }
+
+        if on(NoticeKind::Reminder) {
+            let mut list = Vec::new();
+            for a in self.activities.iter().filter(|a| a.status == ActivityStatus::Open && a.remind_at.get(..10).is_some_and(|d| d <= today)) {
+                let owner = a.owner_id == Some(user.id);
+                // The owner of a to-do that is due already sees it as assigned.
+                let listed = owner && !a.date.is_empty() && a.date.as_str() <= today;
+                if (owner || a.attendee_user_ids.contains(&user.id)) && !listed {
+                    let when = format!("{} {}", a.date, a.time).trim().to_string();
+                    let detail = if a.location.trim().is_empty() { when } else { format!("{when} · {}", a.location.trim()) };
+                    push(&mut list, NoticeKind::Reminder, format!("Reminder: {}", a.subject), detail, &a.date, Some((EntityKind::Activity, a.id)));
+                }
+            }
+            if user.role.can(Module::Sales) {
+                let soon = add_days(today, 3);
+                let quotes = self.sales_orders.iter().filter(|q| q.status == OrderStatus::Quotation && q.owner_id == Some(user.id) && !q.valid_until.is_empty());
+                for q in quotes.filter(|q| q.valid_until.as_str() >= today && q.valid_until.as_str() <= soon.as_str()) {
+                    let customer = q.customer_id.and_then(|c| self.get::<Customer>(c)).map(|c| c.name.clone()).unwrap_or_default();
+                    push(&mut list, NoticeKind::Reminder, format!("Quotation {} runs out on {}", q.number, q.valid_until), customer, &q.valid_until, Some((EntityKind::SalesOrder, q.id)));
+                }
+            }
+            out.extend(newest(list));
+        }
         out
     }
 
@@ -724,6 +790,14 @@ pub struct JobSettings {
     pub maintenance: bool,
     /// Send the daily e-mail of notifications to whoever chose it.
     pub digests: bool,
+    /// Mark quotations whose validity ended as expired.
+    pub expire_quotes: bool,
+    /// Anonymize contacts and leads untouched for the retention period of
+    /// the sales settings (off as long as no period is set).
+    pub purge_personal_data: bool,
+    /// Post the recurring journal entries that are due and release deferred
+    /// revenue (Company settings → Finance).
+    pub recurring_entries: bool,
 }
 
 impl Default for JobSettings {
@@ -737,6 +811,9 @@ impl Default for JobSettings {
             mrp: false,
             maintenance: false,
             digests: false,
+            expire_quotes: false,
+            purge_personal_data: false,
+            recurring_entries: false,
         }
     }
 }
@@ -751,10 +828,24 @@ pub enum DailyJob {
     Mrp,
     Maintenance,
     Digests,
+    ExpireQuotes,
+    PurgePersonalData,
+    RecurringEntries,
 }
 
 impl DailyJob {
-    pub const ALL: [DailyJob; 7] = [DailyJob::BillContracts, DailyJob::Depreciation, DailyJob::DunningProposals, DailyJob::PurgeCandidates, DailyJob::Mrp, DailyJob::Maintenance, DailyJob::Digests];
+    pub const ALL: [DailyJob; 10] = [
+        DailyJob::BillContracts,
+        DailyJob::Depreciation,
+        DailyJob::DunningProposals,
+        DailyJob::PurgeCandidates,
+        DailyJob::Mrp,
+        DailyJob::Maintenance,
+        DailyJob::Digests,
+        DailyJob::ExpireQuotes,
+        DailyJob::PurgePersonalData,
+        DailyJob::RecurringEntries,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -765,6 +856,9 @@ impl DailyJob {
             DailyJob::Mrp => "mrp",
             DailyJob::Maintenance => "maintenance",
             DailyJob::Digests => "digests",
+            DailyJob::ExpireQuotes => "expire_quotes",
+            DailyJob::PurgePersonalData => "purge_personal_data",
+            DailyJob::RecurringEntries => "recurring_entries",
         }
     }
 
@@ -781,6 +875,9 @@ impl DailyJob {
             DailyJob::Mrp => "Material planning (MRP)",
             DailyJob::Maintenance => "Plan preventive maintenance",
             DailyJob::Digests => "Daily notification e-mails",
+            DailyJob::ExpireQuotes => "Expire old quotations",
+            DailyJob::PurgePersonalData => "Anonymize inactive contacts and leads",
+            DailyJob::RecurringEntries => "Recurring journal entries and deferred revenue",
         }
     }
 
@@ -793,6 +890,9 @@ impl DailyJob {
             DailyJob::Mrp => s.mrp,
             DailyJob::Maintenance => s.maintenance,
             DailyJob::Digests => s.digests,
+            DailyJob::ExpireQuotes => s.expire_quotes,
+            DailyJob::PurgePersonalData => s.purge_personal_data,
+            DailyJob::RecurringEntries => s.recurring_entries,
         }
     }
 
@@ -805,6 +905,9 @@ impl DailyJob {
             DailyJob::Mrp => &mut s.mrp,
             DailyJob::Maintenance => &mut s.maintenance,
             DailyJob::Digests => &mut s.digests,
+            DailyJob::ExpireQuotes => &mut s.expire_quotes,
+            DailyJob::PurgePersonalData => &mut s.purge_personal_data,
+            DailyJob::RecurringEntries => &mut s.recurring_entries,
         };
         *slot = on;
     }
@@ -828,6 +931,17 @@ impl DailyJob {
             }
             DailyJob::Mrp => Some(Command::RunMrp),
             DailyJob::Maintenance => Some(Command::PlanMaintenance { days: 14 }),
+            DailyJob::ExpireQuotes => Some(Command::ExpireQuotes { date: today.to_string() }),
+            DailyJob::PurgePersonalData => {
+                let months = db.settings.sales.personal_data_retention_months;
+                (months > 0).then_some(Command::PurgePersonalData { months })
+            }
+            DailyJob::RecurringEntries => {
+                let f = &db.settings.finance;
+                let due = f.recurring.iter().any(|r| r.active && !r.next_date.is_empty() && r.next_date.as_str() <= today)
+                    || db.invoices.iter().any(|i| i.deferrals.iter().any(|d| d.journal_id.is_none() && format!("{}-01", d.period).as_str() <= today));
+                due.then(|| Command::Finance { action: crate::accounting::FinanceAction::RunRecurring { date: today.to_string() } })
+            }
             DailyJob::DunningProposals | DailyJob::Digests => None,
         }
     }

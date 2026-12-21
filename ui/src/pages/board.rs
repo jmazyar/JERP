@@ -47,7 +47,23 @@ struct CardData {
 pub fn Board(kind: EntityKind) -> impl IntoView {
     let st = use_app();
     let m = meta(kind);
-    let (field, cols) = stages(kind);
+    let (field, all_cols) = stages(kind);
+    // Deals: the stages the company uses (and any that still has deals),
+    // named as in the sales settings.
+    let cols: Vec<&'static str> = st.db.with_untracked(|d| {
+        all_cols
+            .iter()
+            .copied()
+            .filter(|s| match OppStage::parse(s).filter(|_| kind == EntityKind::Opportunity) {
+                Some(x) => d.stage_used(x) || d.opportunities.iter().any(|o| o.stage == x),
+                None => true,
+            })
+            .collect()
+    });
+    let title = move |s: &str| match OppStage::parse(s).filter(|_| kind == EntityKind::Opportunity) {
+        Some(x) => st.db.with_untracked(|d| d.stage_label(x)),
+        None => fmt::humanize(s),
+    };
     let filter: RwSignal<Option<Id>> = RwSignal::new(None);
     let list_view = RwSignal::new(false);
     let dragging: RwSignal<Option<Id>> = RwSignal::new(None);
@@ -210,7 +226,7 @@ pub fn Board(kind: EntityKind) -> impl IntoView {
                         }
                     >
                         <header class={format!("column-head s-{}", stage.to_lowercase())}>
-                            <span class="col-title">{fmt::humanize(stage)}</span>
+                            <span class="col-title">{title(stage)}</span>
                             <span class="col-count">{count}</span>
                             <span class="col-sum muted">{sum}</span>
                         </header>
@@ -260,13 +276,13 @@ pub fn Board(kind: EntityKind) -> impl IntoView {
                                         </div>
                                         <div class="kcard-move">
                                             {prev.map(|p| view! {
-                                                <button class="icon-btn sm" title={format!("Move to {}", fmt::humanize(p))}
+                                                <button class="icon-btn sm" title={format!("Move to {}", title(p))}
                                                     on:click=move |ev| { ev.stop_propagation(); move_to(id, p); }>
                                                     <Icon name="chevron-left"/>
                                                 </button>
                                             })}
                                             {next.map(|n| view! {
-                                                <button class="icon-btn sm" title={format!("Move to {}", fmt::humanize(n))}
+                                                <button class="icon-btn sm" title={format!("Move to {}", title(n))}
                                                     on:click=move |ev| { ev.stop_propagation(); move_to(id, n); }>
                                                     <Icon name="chevron-right"/>
                                                 </button>

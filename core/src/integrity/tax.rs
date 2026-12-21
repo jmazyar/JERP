@@ -1,30 +1,98 @@
 //! VAT: tax on documents against the VAT accounts.
 
-use super::{amount, dsum, AreaReport, Finding, Ledger, Severity};
+use std::collections::BTreeMap;
+
+use rust_decimal::Decimal;
+
+use super::{amount, AreaReport, Finding, Ledger, Severity};
 use crate::db::Database;
 use crate::model::*;
 use crate::money;
+use crate::tax::{TaxCode, TaxKind};
 
 pub(super) const AREA: &str = "Tax (VAT)";
 
 pub(super) fn check(db: &Database, ledger: &Ledger) -> AreaReport {
     let mut r = AreaReport::new(AREA);
     let counts = |s: InvoiceStatus| !matches!(s, InvoiceStatus::Draft | InvoiceStatus::Cancelled);
-
+    // What the documents put on each VAT account (by account code): VAT owed
+    // (credits) and input VAT (debits), by the tax codes of their lines.
+    let mut owed: BTreeMap<String, Decimal> = BTreeMap::new();
+    let mut input: BTreeMap<String, Decimal> = BTreeMap::new();
+    for standard in ["2100", "1400"] {
+        let map = if standard == "2100" { &mut owed } else { &mut input };
+        map.entry(standard.to_string()).or_default();
+    }
+    let account = |c: &TaxCode, output: bool| {
+        let (a, standard) = if output { (&c.output_account, "2100") } else { (&c.input_account, "1400") };
+        if a.trim().is_empty() { standard.to_string() } else { a.trim().to_string() }
+    };
+    let add = |map: &mut BTreeMap<String, Decimal>, acc: String, x: f64| *map.entry(acc).or_default() += money::dec(x);
     // Output VAT: posted invoices minus credit notes.
-    let mut output = dsum(db.invoices.iter().filter(|i| counts(i.status)).map(|i| totals(&i.lines).1));
-    output -= dsum(db.return_orders.iter().filter(|x| x.status == ReturnStatus::Credited).map(|x| db.credited_amounts(x).1));
+    for i in db.invoices.iter().filter(|i| counts(i.status)) {
+        for l in &i.lines {
+            add(&mut owed, account(&db.line_tax(l), true), l.tax());
+        }
+    }
+    for x in db.return_orders.iter().filter(|x| x.status == ReturnStatus::Credited) {
+        // What was booked, which can differ by cents from the lines: the
+        // difference is on the account of the largest VAT.
+        let booked = db.credited_amounts(x).1;
+        let mut largest: Option<(String, f64)> = None;
+        let mut lines_tax = 0.0;
+        for l in &x.lines {
+            let acc = account(&db.line_tax(l), true);
+            add(&mut owed, acc.clone(), -l.tax());
+            lines_tax = money::add(lines_tax, l.tax());
+            if largest.as_ref().is_none_or(|(_, t)| l.tax().abs() > t.abs()) {
+                largest = Some((acc, l.tax()));
+            }
+        }
+        let acc = largest.map_or_else(|| "2100".to_string(), |(a, _)| a);
+        add(&mut owed, acc, -money::add(booked, -lines_tax));
+    }
     r.checked += db.invoices.len() + db.return_orders.len();
-    // Input VAT: posted bills minus vendor credit notes.
-    let mut input = dsum(db.bills.iter().filter(|b| counts(b.status)).map(|b| if b.credit_note { -totals(&b.lines).1 } else { totals(&b.lines).1 }));
+    // Input VAT: posted bills minus vendor credit notes, and the VAT owed on
+    // intra-EU acquisitions and reverse charge.
+    let deductible = db.settings.tax.input_tax_deductible;
+    for b in db.bills.iter().filter(|b| counts(b.status)) {
+        let sign = if b.credit_note { -1.0 } else { 1.0 };
+        for l in &b.lines {
+            let c = db.line_tax(l);
+            let mut reclaim = l.tax();
+            if c.kind == TaxKind::ImportVat {
+                reclaim = money::add(reclaim, l.subtotal());
+            }
+            if c.kind.self_assessed() {
+                let due = money::percent_of(l.subtotal(), c.rate);
+                add(&mut owed, account(&c, true), sign * due);
+                reclaim = money::add(reclaim, due);
+            }
+            if deductible {
+                add(&mut input, account(&c, false), sign * reclaim);
+            }
+        }
+    }
     // VAT on expense receipts booked as input tax (Company settings → People).
-    input += dsum(db.expense_claims.iter().filter(|c| c.journal_id.is_some()).map(|c| c.vat_reclaimed));
+    for c in db.expense_claims.iter().filter(|c| c.journal_id.is_some()) {
+        add(&mut input, "1400".to_string(), c.vat_reclaimed);
+    }
     r.checked += db.bills.len();
 
-    for (code, name, docs, expected, balance) in [
-        ("2100", "Output VAT", "posted invoices minus credit notes", money::num(output), ledger.net_credit("2100")),
-        ("1400", "Input VAT", "posted vendor bills and expense receipts minus vendor credit notes", money::num(input), ledger.net_debit("1400")),
-    ] {
+    // An account that holds both is checked once, for what is owed.
+    let both: Vec<String> = owed.keys().filter(|k| input.contains_key(*k)).cloned().collect();
+    for k in &both {
+        let i = input.remove(k).unwrap_or_default();
+        if let Some(o) = owed.get_mut(k) {
+            *o -= i;
+        }
+    }
+    let rows = owed
+        .into_iter()
+        .map(|(code, x)| (code, "Output VAT", "posted invoices minus credit notes, and VAT owed on purchases", money::num(x), true))
+        .chain(input.into_iter().map(|(code, x)| (code, "Input VAT", "posted vendor bills and expense receipts minus vendor credit notes", money::num(x), false)));
+    for (code, name, docs, expected, owed_side) in rows {
+        let balance = if owed_side { ledger.net_credit(&code) } else { ledger.net_debit(&code) };
         let Some(balance) = balance else { continue };
         if (balance - expected).abs() > 0.01 {
             r.add(

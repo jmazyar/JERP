@@ -13,7 +13,7 @@ use crate::modals::ModalHost;
 use crate::pages::{
     admin, board::Board, builder::ReportBuilder, calendar::CalendarPage, careers::Careers,
     crm::{ActivitiesPage, ForecastPage}, dashboard::Dashboard,
-    hiring::RecruitingReports, integrity::IntegrityPage, ops::{pending, ApprovalsPage, BankPage, ContractsPage, MaintenancePage, PlanningPage},
+    hiring::RecruitingReports, integrity::IntegrityPage, ops::{pending, ApprovalsPage, BankPage, ContractsPage, MaintenancePage, PlanningPage}, people,
     payroll::{Payroll, PayrollRulesPage}, reports::Reports, server::ServerConsole,
     stock::StockPage,
 };
@@ -404,6 +404,17 @@ fn page_view(page: Page) -> AnyView {
         Page::RecruitingReports => view! { <RecruitingReports/> }.into_any(),
         Page::Integrity => view! { <IntegrityPage/> }.into_any(),
         Page::ServerConsole => view! { <ServerConsole/> }.into_any(),
+        Page::EmploymentHistory => view! { <EntityPage kind=E::Employment/> }.into_any(),
+        Page::Holidays => view! { <people::HolidaysPage/> }.into_any(),
+        Page::WorkingTime => view! { <people::WorkingTimePage/> }.into_any(),
+        Page::Trainings => view! { <people::TrainingsPage/> }.into_any(),
+        Page::Leavers => view! { <EntityPage kind=E::Termination/> }.into_any(),
+        Page::OrgChart => view! { <people::OrgChart/> }.into_any(),
+        Page::Deliveries => view! { <EntityPage kind=E::Delivery/> }.into_any(),
+        Page::Receipts => view! { <EntityPage kind=E::Receipt/> }.into_any(),
+        Page::StockCounts => view! { <EntityPage kind=E::StockCount/> }.into_any(),
+        Page::VendorPrices => view! { <EntityPage kind=E::VendorPrice/> }.into_any(),
+        Page::InventoryReports => view! { <crate::pages::stock::InventoryReports/> }.into_any(),
     }
 }
 
@@ -427,6 +438,9 @@ fn nav_badge(d: &jerp_core::Database, page: Page, today: &str, user: Option<&jer
             d.expense_claims.iter().filter(|e| e.status == Approval::Pending && d.may_reject(u, EntityKind::ExpenseClaim, e.id)).count()
         }),
         Page::Transfers => d.transfers.iter().filter(|t| t.status == jerp_core::TransferStatus::InTransit).count(),
+        Page::Deliveries => d.deliveries.iter().filter(|x| x.status == jerp_core::ShipStatus::Draft).count(),
+        Page::Receipts => d.receipts.iter().filter(|x| x.status == jerp_core::ShipStatus::Draft).count(),
+        Page::StockCounts => d.stock_counts.iter().filter(|x| x.status == jerp_core::CountStatus::Counting).count(),
         Page::Pipeline => d.candidates.iter().filter(|c| c.stage == Stage::Applied).count(),
         Page::Invoices => d
             .invoices
@@ -582,6 +596,62 @@ fn display_name(u: &jerp_core::User) -> String {
     }
 }
 
+/// A result of the global search: a page, or a record.
+#[derive(Clone, PartialEq)]
+struct Hit {
+    page: Option<Page>,
+    kind: EntityKind,
+    id: Id,
+    title: String,
+    label: String,
+    icon: &'static str,
+}
+
+/// Other words people use for what a page holds, from other ERP, CRM and
+/// HR systems, so that the search finds the page by them too.
+fn page_synonyms(page: Page) -> &'static str {
+    match page {
+        Page::Customers => "accounts business partners debtors clients kunden debitoren geschäftspartner",
+        Page::Vendors => "suppliers business partners creditors lieferanten kreditoren",
+        Page::Contacts => "people persons ansprechpartner kontakte",
+        Page::Leads => "prospects interessenten",
+        Page::Opportunities => "deals pipeline chancen verkaufschancen",
+        Page::SalesOrders => "quotes quotations offers sales orders angebote aufträge auftragsbestätigung",
+        Page::PurchaseOrders => "purchase orders procurement bestellungen einkauf",
+        Page::Requisitions => "purchase requisitions purchase requests banf bedarfsanforderung",
+        Page::Products => "materials items articles material artikel",
+        Page::Stock => "inventory stock levels bestand lager",
+        Page::StockMoves => "goods issue goods receipt material movements warenausgang wareneingang lagerbewegungen",
+        Page::Deliveries => "delivery notes shipments outbound picking packing slips back orders lieferscheine lieferungen warenausgang rückstand",
+        Page::Receipts => "goods receipts inbound receiving grn returns to vendor wareneingang rücksendung lieferant",
+        Page::StockCounts => "physical inventory stock taking cycle count inventur zählung",
+        Page::VendorPrices => "supplier price lists purchasing info records source list einkaufspreise lieferantenpreise",
+        Page::InventoryReports => "stock valuation movement summary stock aging lot traceability batch serial lagerbewertung chargen seriennummern",
+        Page::Warehouses => "plants storage locations lagerorte werke",
+        Page::Invoices => "billing customer invoices ar accounts receivable rechnungen ausgangsrechnungen",
+        Page::Bills => "vendor invoices ap accounts payable eingangsrechnungen",
+        Page::Journal => "general ledger gl postings journal entries buchungen hauptbuch",
+        Page::Accounts => "chart of accounts gl accounts kontenplan sachkonten",
+        Page::CostCenters => "cost centres profit centers kostenstellen",
+        Page::Reports => "profit and loss balance sheet trial balance sales analysis bwa bilanz guv",
+        Page::Payments => "incoming payments outgoing payments zahlungen",
+        Page::Bank => "bank statements reconciliation kontoauszüge",
+        Page::Assets => "fixed assets depreciation anlagen abschreibung",
+        Page::Employees => "staff personnel workers personal mitarbeiter",
+        Page::Payroll => "salaries wages lohn gehalt abrechnung",
+        Page::Leave => "absences vacation holidays time off urlaub abwesenheit",
+        Page::Expenses => "travel expenses reisekosten spesen",
+        Page::Settings => "company code company settings configuration firma einstellungen",
+        Page::Data => "import export migration datenübernahme",
+        Page::Contracts => "subscriptions service contracts verträge abos",
+        Page::Returns => "rma returns credit notes retouren gutschriften",
+        Page::Cases => "tickets support service requests helpdesk",
+        Page::WorkOrders => "production orders manufacturing orders fertigungsaufträge",
+        Page::Boms => "bill of materials stücklisten",
+        _ => "",
+    }
+}
+
 #[component]
 fn GlobalSearch() -> impl IntoView {
     let st = use_app();
@@ -597,7 +667,7 @@ fn GlobalSearch() -> impl IntoView {
     let results = Memo::new(move |_| {
         let query = q.get().trim().to_lowercase();
         if query.chars().count() < 2 {
-            return Vec::<(EntityKind, Id, String, String)>::new();
+            return Vec::<Hit>::new();
         }
         let kinds = [
             EntityKind::Customer,
@@ -623,7 +693,19 @@ fn GlobalSearch() -> impl IntoView {
             EntityKind::ReturnOrder,
             EntityKind::Offer,
         ];
-        let mut out = Vec::new();
+        let mut out: Vec<Hit> = Page::ALL
+            .into_iter()
+            .filter(|p| p.available() && st.allows(*p))
+            .filter(|p| {
+                let info = p.info();
+                info.title.to_lowercase().contains(&query) || page_synonyms(*p).contains(&query)
+            })
+            .take(4)
+            .map(|p| {
+                let info = p.info();
+                Hit { page: Some(p), kind: EntityKind::Customer, id: 0, title: info.title.to_string(), label: "Page".into(), icon: info.icon }
+            })
+            .collect();
         st.db.with(|d| {
             for k in kinds {
                 let allowed = st.user.with_untracked(|u| u.as_ref().is_some_and(|u| u.role.sees(k)));
@@ -632,7 +714,8 @@ fn GlobalSearch() -> impl IntoView {
                 }
                 for (id, title) in d.options(k) {
                     if title.to_lowercase().contains(&query) {
-                        out.push((k, id, title, jerp_core::meta(k).singular.to_string()));
+                        let meta = jerp_core::meta(k);
+                        out.push(Hit { page: None, kind: k, id, title, label: meta.singular.to_string(), icon: meta.icon });
                         if out.len() >= 12 {
                             return;
                         }
@@ -660,9 +743,12 @@ fn GlobalSearch() -> impl IntoView {
             "ArrowUp" => (cur + n - 1) % n,
             "Enter" => {
                 e.prevent_default();
-                if let Some((k, id, _, _)) = results.with_untracked(|r| r.get(cur).cloned()) {
+                if let Some(h) = results.with_untracked(|r| r.get(cur).cloned()) {
                     q.set(String::new());
-                    st.open(k, id);
+                    match h.page {
+                        Some(p) => st.go(p),
+                        None => st.open(h.kind, h.id),
+                    }
                 }
                 return;
             }
@@ -686,7 +772,7 @@ fn GlobalSearch() -> impl IntoView {
                 aria-controls="global-search-list"
                 aria-expanded=move || if showing() { "true" } else { "false" }
                 aria-activedescendant=move || active().map(|i| format!("gs-item-{i}"))
-                placeholder="Search accounts, contacts, deals, people…  (Ctrl K)"
+                placeholder="Search customers, contacts, deals, people, pages…  (Ctrl K)"
                 prop:value=move || q.get()
                 on:input=move |ev| { hi.set(0); q.set(event_target_value(&ev)) }
                 on:keydown=on_key
@@ -700,8 +786,7 @@ fn GlobalSearch() -> impl IntoView {
                         let items = r
                             .into_iter()
                             .enumerate()
-                            .map(|(i, (k, id, title, label))| {
-                                let icon = jerp_core::meta(k).icon;
+                            .map(|(i, Hit { page, kind: k, id, title, label, icon })| {
                                 view! {
                                     <button
                                         class="search-item"
@@ -711,7 +796,13 @@ fn GlobalSearch() -> impl IntoView {
                                         aria-selected=move || if active() == Some(i) { "true" } else { "false" }
                                         tabindex="-1"
                                         on:mousemove=move |_| if hi.get_untracked() != i { hi.set(i) }
-                                        on:click=move |_| { q.set(String::new()); st.open(k, id); }
+                                        on:click=move |_| {
+                                            q.set(String::new());
+                                            match page {
+                                                Some(p) => st.go(p),
+                                                None => st.open(k, id),
+                                            }
+                                        }
                                     >
                                         <Icon name=icon/>
                                         <span>{title}</span>

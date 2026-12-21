@@ -528,7 +528,7 @@ pub fn iban(s: &str) -> Option<String> {
     (rest == 1).then_some(s)
 }
 
-fn checked_bic<'a>(bic: &'a str, whose: &str) -> Result<&'a str, String> {
+pub(crate) fn checked_bic<'a>(bic: &'a str, whose: &str) -> Result<&'a str, String> {
     let b: String = bic.split_whitespace().collect();
     match matches!(b.len(), 0 | 8 | 11) && b.bytes().all(|c| c.is_ascii_alphanumeric()) {
         true => Ok(bic),
@@ -537,7 +537,7 @@ fn checked_bic<'a>(bic: &'a str, whose: &str) -> Result<&'a str, String> {
 }
 
 /// A text in the characters that every SEPA bank accepts, up to 70 of them.
-fn sepa_text(s: &str) -> String {
+pub(crate) fn sepa_text(s: &str) -> String {
     let mut out = String::new();
     for c in s.trim().chars() {
         match c {

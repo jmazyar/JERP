@@ -32,6 +32,9 @@ pub(super) fn has_documents(kind: EntityKind) -> bool {
             | E::LeaveRequest
             | E::Offer
             | E::Asset
+            | E::Employment
+            | E::Termination
+            | E::Training
     )
 }
 
@@ -39,7 +42,8 @@ pub(super) fn has_documents(kind: EntityKind) -> bool {
 fn usual_category(kind: EntityKind) -> DocCategory {
     match kind {
         EntityKind::Candidate => DocCategory::Resume,
-        EntityKind::Contract | EntityKind::Offer => DocCategory::Contract,
+        EntityKind::Contract | EntityKind::Offer | EntityKind::Employment | EntityKind::Termination => DocCategory::Contract,
+        EntityKind::Training => DocCategory::Certificate,
         EntityKind::Bill | EntityKind::ExpenseClaim => DocCategory::Receipt,
         _ => DocCategory::Other,
     }

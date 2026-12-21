@@ -52,9 +52,9 @@ pub const DEMO_COMPANY: &str = "Aurora Lighting GmbH";
 
 /// The accounts JERP itself posts to or checks, found by their code. Their
 /// code and type cannot be changed.
-pub(crate) const ENGINE_ACCOUNTS: [&str; 26] = [
+pub(crate) const ENGINE_ACCOUNTS: [&str; 27] = [
     "1000", "1100", "1200", "1400", VENDOR_CREDITS, "1500", "1590", "2000", "2050", "2100", CUSTOMER_CREDITS, "2200", "2210", "2220", "2300", "2400",
-    "4000", "5000", "5100", "6000", "6050", "6300", "6400", "6700", "6800", "6900",
+    "4000", "5000", "5100", "5200", "6000", "6050", "6300", "6400", "6700", "6800", "6900",
 ];
 
 /// The standard chart of accounts. Codes are referenced by the posting logic.
@@ -84,6 +84,7 @@ pub fn default_accounts() -> Vec<Account> {
         acc("4900", "Other income", Income, ""),
         acc("5000", "Cost of goods sold", Expense, "Inventory cost of delivered goods"),
         acc("5100", "Inventory adjustments", Expense, "Shrinkage, write-offs and count differences"),
+        acc("5200", "Purchase price variances", Expense, "Billed prices that differ from the purchase order, and returns at a different cost"),
         acc("6000", "Salaries and wages", Expense, "Gross payroll"),
         acc("6050", "Employer payroll costs", Expense, "Social contributions and taxes paid by the employer"),
         acc("6100", "Rent", Expense, ""),
@@ -541,6 +542,7 @@ impl Seeder {
             .map(|(i, (name, contact, city, country, terms))| {
                 let slug: String = name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
                 self.db.add(Customer {
+                    number: format!("C-{:05}", i + 1),
                     name: name.to_string(),
                     contact_person: contact.to_string(),
                     email: format!("purchasing@{}.example", &slug[..slug.len().min(12)]),
@@ -570,6 +572,7 @@ impl Seeder {
             .enumerate()
             .map(|(i, (name, contact, city, country, terms))| {
                 self.db.add(Vendor {
+                    number: format!("V-{:05}", i + 1),
                     name: name.to_string(),
                     contact_person: contact.to_string(),
                     email: format!("orders{}@vendor.example", i + 1),

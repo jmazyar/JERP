@@ -56,6 +56,17 @@ services:
       JERP_BACKUP_DIR: /app/backups
       JERP_BACKUP_EXPORT_AT: ${JERP_BACKUP_EXPORT_AT-02:30}
       JERP_BACKUP_EXPORT_KEEP: ${JERP_BACKUP_EXPORT_KEEP:-14}
+      # Outgoing e-mail (documents, daily notifications, password links).
+      # Empty JERP_SMTP_HOST: no e-mail.
+      JERP_SMTP_HOST: ${JERP_SMTP_HOST:-}
+      JERP_SMTP_PORT: ${JERP_SMTP_PORT:-}
+      JERP_SMTP_USER: ${JERP_SMTP_USER:-}
+      JERP_SMTP_PASSWORD: ${JERP_SMTP_PASSWORD:-}
+      JERP_SMTP_FROM: ${JERP_SMTP_FROM:-}
+      JERP_SMTP_TLS: ${JERP_SMTP_TLS:-starttls}
+      # The address people open (links in e-mails); default https://JERP_DOMAIN.
+      JERP_PUBLIC_URL: ${JERP_PUBLIC_URL:-}
+      JERP_DOMAIN: ${JERP_DOMAIN:-}
     volumes:
       # Must be writable for the server's user (id 10001): the backup service
       # sets this up; otherwise run `sudo chown 10001 backups`.

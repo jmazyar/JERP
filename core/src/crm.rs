@@ -106,7 +106,25 @@ impl Database {
             };
         }
         match kind {
-            EntityKind::Customer => owner!(Customer),
+            EntityKind::Customer => {
+                owner!(Customer);
+                if self.get::<Customer>(id).is_some_and(|c| c.number.is_empty()) {
+                    let number = self.partner_number(false, &today);
+                    if let Some(c) = self.get_mut::<Customer>(id) {
+                        c.number = number;
+                    }
+                }
+            }
+            EntityKind::Vendor => {
+                if self.get::<Vendor>(id).is_some_and(|v| v.number.is_empty()) {
+                    let number = self.partner_number(true, &today);
+                    if let Some(v) = self.get_mut::<Vendor>(id) {
+                        v.number = number;
+                    }
+                }
+            }
+            EntityKind::SalesOrder => owner!(SalesOrder),
+            EntityKind::Invoice => owner!(Invoice),
             EntityKind::Contact => owner!(Contact),
             EntityKind::Lead => owner!(Lead),
             EntityKind::Opportunity => {
@@ -142,7 +160,10 @@ impl Database {
         let s = Some(id);
         match kind {
             EntityKind::Lead => self.activities.retain(|a| a.lead_id != s),
-            EntityKind::Contact => self.activities.retain(|a| a.contact_id != s),
+            EntityKind::Contact => {
+                self.activities.retain(|a| a.contact_id != s);
+                self.activities.update_where(|a| a.attendee_ids.contains(&id), |a| a.attendee_ids.retain(|x| *x != id));
+            }
             EntityKind::Opportunity => self.activities.retain(|a| a.opportunity_id != s),
             EntityKind::Case => self.activities.retain(|a| a.case_id != s),
             EntityKind::Customer => self.activities.retain(|a| a.customer_id != s),
@@ -267,7 +288,7 @@ impl Database {
             return Err("This opportunity is closed".into());
         }
         if let Some(q) = o.quote_id.and_then(|q| self.get::<SalesOrder>(q)) {
-            if q.status != OrderStatus::Cancelled {
+            if !matches!(q.status, OrderStatus::Cancelled | OrderStatus::Expired) {
                 return Err(format!("Quote {} already exists for this opportunity", q.number));
             }
         }
@@ -294,15 +315,18 @@ impl Database {
             warehouse_id: self.warehouses.first().map(|w| w.id),
             lines,
             opportunity_id: Some(id),
+            contact_id: o.contact_id,
+            owner_id: o.owner_id,
             notes: format!("Quote for opportunity {} · {}", o.number, o.name),
             ..Default::default()
         })?;
         let number = self.get::<SalesOrder>(quote).map(|q| q.number.clone()).unwrap_or_default();
+        let proposal = self.stage_probability(OppStage::Proposal);
         if let Some(op) = self.get_mut::<Opportunity>(id) {
             op.quote_id = Some(quote);
             if op.stage < OppStage::Proposal {
                 op.stage = OppStage::Proposal;
-                op.probability = op.probability.max(OppStage::Proposal.probability());
+                op.probability = op.probability.max(proposal);
             }
         }
         Ok(Outcome::new(format!("Quote {number} created"), Some(EntityKind::SalesOrder), Some(quote)))
@@ -381,10 +405,11 @@ impl Database {
             EntityKind::Opportunity => {
                 let s = OppStage::parse(stage).ok_or("Unknown stage")?;
                 let confirmed = self.confirmed_value(id);
+                let probability = self.stage_probability(s);
                 let o = self.get_mut::<Opportunity>(id).ok_or("Opportunity not found")?;
                 o.stage = s;
                 o.won_amount = confirmed.filter(|_| s == OppStage::ClosedWon);
-                o.probability = s.probability();
+                o.probability = probability;
                 if s.is_closed() {
                     o.close_date = today;
                 }

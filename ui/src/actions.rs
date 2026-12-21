@@ -78,6 +78,103 @@ fn allowed(act: &ActKind, user: &User) -> bool {
     }
 }
 
+/// Labels for capitalizing the lines of a bill.
+const CAPITALIZE: [&str; 9] = [
+    "Capitalize line 1",
+    "Capitalize line 2",
+    "Capitalize line 3",
+    "Capitalize line 4",
+    "Capitalize line 5",
+    "Capitalize line 6",
+    "Capitalize line 7",
+    "Capitalize line 8",
+    "Capitalize line 9",
+];
+
+/// Payments with the early-payment discount, write-offs, reversed payments,
+/// fixed assets from bills and their disposal.
+fn finance_actions(kind: EntityKind, v: &Value, d: &Database, status: &str, id: Id, a: &mut Vec<Act>) {
+    use jerp_core::FinanceAction as F;
+    use EntityKind as E;
+    let today = crate::api::today();
+    let finance = |action: F| Command::Finance { action };
+    match kind {
+        E::Invoice | E::Bill if matches!(status, "Posted" | "Partial") => {
+            let incoming = kind == E::Invoice;
+            let (open, discount) = if incoming {
+                d.get::<jerp_core::Invoice>(id).map(|i| (i.open_amount(), Database::invoice_discount(i, &today))).unwrap_or_default()
+            } else {
+                d.get::<jerp_core::Bill>(id).map(|b| (b.open_amount(), Database::bill_discount(b, &today))).unwrap_or_default()
+            };
+            if discount > 0.0 && discount < open {
+                let pay = ((open - discount) * 100.0).round() / 100.0;
+                let (invoice_id, bill_id) = if incoming { (Some(id), None) } else { (None, Some(id)) };
+                a.push(confirm(
+                    "Pay less discount",
+                    "wallet",
+                    finance(F::PayDocument { invoice_id, bill_id, amount: pay, date: today.clone(), bank_account: String::new(), reference: String::new(), rest: jerp_core::ItemRest::Discount }),
+                    &format!("{} is paid today from the default bank account, and the early-payment discount of {} is booked with its VAT corrected.", fmt::num(pay), fmt::num(discount)),
+                ));
+            }
+            let partly_paid = incoming && d.get::<jerp_core::Invoice>(id).is_some_and(|i| open < i.total() - 0.005);
+            if partly_paid {
+                a.push(confirm(
+                    "Write off the rest",
+                    "ban",
+                    finance(F::WriteOffInvoice { id, date: today.clone(), bad_debt: false }),
+                    &format!("The open {} is written off today, with its VAT corrected. Finance staff may write off up to {}; above that only managers and administrators.", fmt::num(open), fmt::num(d.settings.finance.max_write_off)),
+                ));
+            }
+            if incoming {
+                a.push(confirm(
+                    "Bad debt",
+                    "alert",
+                    finance(F::WriteOffInvoice { id, date: today.clone(), bad_debt: true }),
+                    "The customer will never pay: the open amount is written off as bad debt today and the VAT on it corrected.",
+                ));
+            }
+        }
+        _ => {}
+    }
+    match kind {
+        E::Bill if matches!(status, "Posted" | "Partial" | "Paid") && vid(v, "purchase_order_id").is_none() && !v["credit_note"].as_bool().unwrap_or(false) => {
+            let lines = v["lines"].as_array().map(|l| l.len()).unwrap_or(0);
+            for (line, label) in CAPITALIZE.iter().copied().enumerate().take(lines) {
+                let done = d.assets.iter().any(|x| x.bill_id == Some(id) && x.bill_line == Some(line as u32));
+                if !done {
+                    a.push(confirm(
+                        label,
+                        "building",
+                        finance(F::CapitalizeBillLine { bill_id: id, line: line as u32, asset_class: String::new(), name: String::new() }),
+                        "The line becomes a fixed asset: its cost moves from the expense account to the fixed assets, and it is depreciated from then on. Set its class and useful life on the asset afterwards.",
+                    ));
+                }
+            }
+        }
+        E::Payment => {
+            let reversed = vid(v, "reversed_by_payment").is_some() || vid(v, "reverses_payment").is_some();
+            if !reversed && matches!(vstr(v, "kind").as_str(), "Bank" | "") {
+                a.push(confirm(
+                    "Reverse payment",
+                    "undo",
+                    finance(F::ReversePayment { id, date: today.clone() }),
+                    "A mirror payment is posted today and the invoice or bill is open again (money returned by the bank, a payment booked to the wrong document).",
+                ));
+            }
+        }
+        E::Asset if status == "Active" => {
+            let proceeds = vnum(v, "proceeds");
+            let (label, message) = if proceeds > 0.0 {
+                ("Sell asset", format!("The asset is sold today for {} (paid into the default bank account, without VAT): its book value goes out and the gain or loss is booked.", fmt::num(proceeds)))
+            } else {
+                ("Scrap asset", "The asset is scrapped today: its book value is booked as a loss. To sell it, enter the price in Proceeds first.".to_string())
+            };
+            a.push(confirm(label, "trash", finance(F::DisposeAsset { id, date: today.clone(), proceeds, tax_code: String::new(), bank_account: String::new() }), &message));
+        }
+        _ => {}
+    }
+}
+
 /// The total of some hours.
 pub fn hours(entries: &[&jerp_core::TimeEntry]) -> f64 {
     jerp_core::money::round2(entries.iter().map(|t| t.hours).sum_exact())
@@ -99,55 +196,161 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
             "Quotation" => {
                 a.push(run("Confirm order", "check", true, Command::ConfirmSalesOrder { id }));
                 a.push(print());
+                a.push(run("Revise (new version)", "rotate", false, Command::ReviseQuote { id }));
                 a.push(cancel("quotation"));
             }
-            "Confirmed" => {
-                // Services only: nothing to ship, so the order is invoiced straight away.
-                let lines: Vec<jerp_core::DocLine> = serde_json::from_value(v["lines"].clone()).unwrap_or_default();
-                if d.stock_needs(&lines).is_empty() {
-                    a.push(run("Create invoice", "receipt", true, Command::InvoiceSalesOrder { id }));
-                } else {
-                    a.push(run("Deliver", "truck", true, Command::DeliverSalesOrder { id }));
+            "Expired" => {
+                a.push(run("Revise (new version)", "rotate", true, Command::ReviseQuote { id }));
+                a.push(print());
+            }
+            "Superseded" => {
+                if let Some(newer) = vid(v, "superseded_by_id") {
+                    a.push(act("Open newer version", "arrow-right", true, ActKind::Open { kind: E::SalesOrder, id: newer }));
                 }
                 a.push(print());
-                a.push(cancel("order"));
             }
-            "Delivered" => {
-                a.push(run("Create invoice", "receipt", true, Command::InvoiceSalesOrder { id }));
-                a.push(print());
-            }
-            "Invoiced" => {
+            "Confirmed" | "Delivered" | "Invoiced" => {
+                let Some(so) = d.get::<jerp_core::SalesOrder>(id) else { return a };
+                let progress = d.so_progress(so);
+                let goods: Vec<bool> = so.lines.iter().map(|l| d.is_stocked(l.product_id)).collect();
+                let to_ship = !so.back_order_closed && so.lines.iter().zip(&progress).zip(&goods).any(|((_, p), g)| *g && p.open() > 0.0);
+                let on_order = d.settings.stock.invoice_policy == jerp_core::InvoicePolicy::Ordered;
+                let to_invoice = so.lines.iter().zip(&progress).zip(&goods).any(|((l, p), g)| {
+                    let due = if !*g || on_order { if *g && so.back_order_closed { p.done } else { l.quantity.max(p.done) } } else { p.done };
+                    due - p.invoiced > 1e-6
+                });
+                let draft = d.deliveries.iter().find(|x| x.sales_order_id == Some(id) && x.status == jerp_core::ShipStatus::Draft).map(|x| x.id);
+                let started = progress.iter().zip(&goods).any(|(p, g)| *g && p.done > 0.0);
+                match draft {
+                    Some(dn) => a.push(act("Open delivery", "truck", true, ActKind::Open { kind: E::Delivery, id: dn })),
+                    None if to_ship => {
+                        a.push(run("Deliver all", "truck", !started, Command::DeliverSalesOrder { id }));
+                        a.push(run("Deliver in parts", "truck", false, Command::CreateDelivery { id }));
+                    }
+                    None => {}
+                }
+                if to_invoice {
+                    a.push(run("Create invoice", "receipt", !to_ship || started, Command::InvoiceSalesOrder { id }));
+                }
                 if let Some(inv) = vid(v, "invoice_id") {
-                    a.push(act("Open invoice", "arrow-right", true, ActKind::Open { kind: E::Invoice, id: inv }));
+                    a.push(act("Open invoice", "arrow-right", !to_ship && !to_invoice, ActKind::Open { kind: E::Invoice, id: inv }));
                 }
                 a.push(print());
+                if status == "Confirmed" && started && to_ship {
+                    a.push(confirm(
+                        "Close back order",
+                        "ban",
+                        Command::Cancel { kind, id },
+                        "What is left to deliver will not be delivered. What was delivered stays as it is and can still be invoiced.",
+                    ));
+                } else if status == "Confirmed" && !started {
+                    a.push(cancel("order"));
+                }
             }
             _ => {}
         },
+        E::Delivery => {
+            if status == "Draft" {
+                a.push(Act {
+                    primary: true,
+                    ..confirm("Ship", "truck", Command::ShipDelivery { id }, "The goods on this delivery leave stock now, at their average cost. Lower a quantity to ship less; what is left stays on the back order.")
+                });
+                a.push(cancel("delivery"));
+            }
+            a.push(act("Print delivery note", "printer", false, ActKind::Print { kind, id }));
+            if let Some(so) = vid(v, "sales_order_id") {
+                a.push(act("Open order", "arrow-right", false, ActKind::Open { kind: E::SalesOrder, id: so }));
+            }
+        }
+        E::Receipt => {
+            let is_return = vid(v, "receipt_id").is_some();
+            match status.as_str() {
+                "Draft" => {
+                    let note = if is_return {
+                        "The goods leave stock now at what they cost when they came in. If they were billed, a draft credit note of the vendor is made."
+                    } else {
+                        "The goods come into stock now at the order's price (into quarantine when the company inspects goods on arrival)."
+                    };
+                    a.push(Act { primary: true, ..confirm(if is_return { "Send back" } else { "Validate" }, "check", Command::ValidateReceipt { id }, note) });
+                    a.push(cancel(if is_return { "return" } else { "goods receipt" }));
+                }
+                "Done" if !is_return => {
+                    if let Some(po) = vid(v, "purchase_order_id") {
+                        a.push(run("Enter vendor bill", "file", true, Command::DraftVendorBill { id: po, receipt_id: Some(id) }));
+                    }
+                    a.push(run("Return to vendor", "rotate", false, Command::ReturnToVendor { id }));
+                    a.push(confirm("Reverse", "undo", Command::ReverseReceipt { id }, "The goods of this receipt go out of stock again, as if they never came. Only while nothing of it is billed."));
+                    a.push(act("New inspection", "badge-check", false, ActKind::New {
+                        kind: E::Inspection,
+                        prefill: json!({"purchase_order_id": vid(v, "purchase_order_id"), "receipt_id": id, "kind": "Incoming"}),
+                    }));
+                }
+                "Done" => {
+                    if let Some(b) = vid(v, "bill_id") {
+                        a.push(act("Open credit note", "arrow-right", true, ActKind::Open { kind: E::Bill, id: b }));
+                    }
+                }
+                _ => {}
+            }
+            a.push(print());
+            if let Some(po) = vid(v, "purchase_order_id") {
+                a.push(act("Open order", "arrow-right", false, ActKind::Open { kind: E::PurchaseOrder, id: po }));
+            }
+        }
+        E::StockCount if status == "Counting" => {
+            a.push(Act {
+                primary: true,
+                ..confirm("Post count", "check", Command::PostCount { id }, "Every difference between counted and expected is booked now, in one entry against inventory adjustments. Lines not counted are left as they are.")
+            });
+            a.push(print());
+            a.push(cancel("stock count"));
+        }
+        E::StockCount => a.push(print()),
         E::PurchaseOrder => match status.as_str() {
             "Draft" => {
                 a.push(run("Send to vendor", "send", true, Command::OrderPurchase { id }));
                 a.push(print());
                 a.push(cancel("purchase order"));
             }
-            "Ordered" => {
-                a.push(run("Receive goods", "box", true, Command::ReceivePurchase { id }));
-                a.push(print());
-                a.push(cancel("purchase order"));
-            }
-            "Received" => {
-                a.push(run("Create bill", "file", true, Command::BillPurchase { id }));
-                a.push(act("New inspection", "badge-check", false, ActKind::New {
-                    kind: E::Inspection,
-                    prefill: json!({"purchase_order_id": id, "kind": "Incoming"}),
-                }));
-                a.push(print());
-            }
-            "Billed" => {
-                if let Some(b) = vid(v, "bill_id") {
-                    a.push(act("Open bill", "arrow-right", true, ActKind::Open { kind: E::Bill, id: b }));
+            "Ordered" | "Received" | "Billed" => {
+                let Some(po) = d.get::<jerp_core::PurchaseOrder>(id) else { return a };
+                let progress = d.po_progress(po);
+                let to_receive = status == "Ordered" && !po.back_order_closed && progress.iter().any(|p| p.open() > 0.0);
+                let to_bill = progress.iter().any(|p| p.done - p.invoiced > 1e-6);
+                let started = progress.iter().any(|p| p.done > 0.0);
+                let draft = d.receipts.iter().find(|r| r.purchase_order_id == Some(id) && r.status == jerp_core::ShipStatus::Draft && !r.is_return()).map(|r| r.id);
+                let draft_bill = d.bills.iter().find(|b| b.purchase_order_id == Some(id) && b.status == jerp_core::InvoiceStatus::Draft && !b.credit_note).map(|b| b.id);
+                match draft {
+                    Some(r) => a.push(act("Open goods receipt", "box", true, ActKind::Open { kind: E::Receipt, id: r })),
+                    None if to_receive => {
+                        a.push(run("Receive all", "box", !started, Command::ReceivePurchase { id }));
+                        a.push(run("Receive in parts", "box", false, Command::CreateReceipt { id }));
+                    }
+                    None => {}
+                }
+                match draft_bill {
+                    Some(b) => a.push(act("Open draft bill", "file", !to_receive, ActKind::Open { kind: E::Bill, id: b })),
+                    None if to_bill => {
+                        a.push(run("Enter vendor bill", "file", !to_receive || started, Command::DraftVendorBill { id, receipt_id: None }));
+                        a.push(run("Bill at order prices", "file", false, Command::BillPurchase { id }));
+                    }
+                    None => {}
+                }
+                if let Some(b) = vid(v, "bill_id").filter(|_| draft_bill.is_none()) {
+                    a.push(act("Open bill", "arrow-right", !to_receive && !to_bill, ActKind::Open { kind: E::Bill, id: b }));
+                }
+                if started {
+                    a.push(act("New inspection", "badge-check", false, ActKind::New {
+                        kind: E::Inspection,
+                        prefill: json!({"purchase_order_id": id, "kind": "Incoming"}),
+                    }));
                 }
                 a.push(print());
+                if status == "Ordered" && started && to_receive {
+                    a.push(confirm("Close back order", "ban", Command::Cancel { kind, id }, "What is left to receive will not come. What was received stays and can still be billed."));
+                } else if status == "Ordered" && !started {
+                    a.push(cancel("purchase order"));
+                }
             }
             _ => {}
         },
@@ -195,6 +398,14 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
                 "Draft" => {
                     let cmd = if incoming { Command::PostInvoice { id } } else { Command::PostBill { id } };
                     a.push(run("Post", "check", true, cmd));
+                    if !incoming && vid(v, "purchase_order_id").is_some() && vstr(v, "variance_approved_by").is_empty() {
+                        a.push(confirm(
+                            "Approve price difference",
+                            "badge-check",
+                            Command::ApproveBillVariance { id },
+                            "The prices on this bill may differ from the purchase order by more than the company's tolerance. Approve them as they are; the difference goes to purchase price variances.",
+                        ));
+                    }
                     a.push(cancel(if incoming { "invoice" } else { "bill" }));
                 }
                 "Posted" | "Partial" => {
@@ -212,12 +423,16 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
                     let today = crate::api::today();
                     let due = vstr(v, "due_date");
                     if incoming && !due.is_empty() && due < today && vstr(v, "last_reminder") != today {
-                        let level = vnum(v, "reminder_level") as u32;
-                        let label = match level {
-                            0 => "Send reminder",
-                            1 => "Send 2nd reminder",
-                            2 => "Send final notice",
-                            _ => "",
+                        let level = vnum(v, "reminder_level") as usize;
+                        let levels = d.dunning_levels().len();
+                        let label = if level >= levels {
+                            ""
+                        } else if level == 0 {
+                            "Send reminder"
+                        } else if level + 1 == levels {
+                            "Send final notice"
+                        } else {
+                            "Send next reminder"
                         };
                         if !label.is_empty() {
                             a.push(confirm(
@@ -710,6 +925,17 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
             a.push(act("Request time off", "calendar", false, ActKind::New { kind: E::LeaveRequest, prefill: json!({"employee_id": id}) }));
             a.push(act("New review", "award", false, ActKind::New { kind: E::Review, prefill: json!({"employee_id": id, "reviewer_id": vid(v, "manager_id")}) }));
             a.push(act("New pay item", "coins", false, ActKind::New { kind: E::PayItem, prefill: json!({"employee_id": id}) }));
+            // A new entry of the employment history starts from today's terms.
+            let mut terms = json!({"employee_id": id, "valid_from": crate::api::today()});
+            for key in jerp_core::hr::TRACKED {
+                terms[key] = v.get(key).cloned().unwrap_or(serde_json::Value::Null);
+            }
+            a.push(act("Contract change", "history", false, ActKind::New { kind: E::Employment, prefill: terms }));
+            a.push(act("Add certificate", "badge-check", false, ActKind::New { kind: E::Training, prefill: json!({"employee_id": id}) }));
+            a.push(act("Record time", "clock", false, ActKind::New { kind: E::Attendance, prefill: json!({"employee_id": id}) }));
+            if !d.terminations.iter().any(|t| t.employee_id == Some(id)) {
+                a.push(act("Record termination", "logout", false, ActKind::New { kind: E::Termination, prefill: json!({"employee_id": id}) }));
+            }
         }
         E::PayrollRules => {
             // Next year's rates start from this year's.
@@ -728,6 +954,7 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
         }
         _ => {}
     }
+    finance_actions(kind, v, d, &status, id, &mut a);
     // E-mail the document (the dialog explains what to do without a company server).
     let mail = |doc: jerp_core::DocMail| d.check_mailable(doc, id, &crate::api::today()).is_ok();
     let mailable: &[(jerp_core::DocMail, &'static str)] = match kind {

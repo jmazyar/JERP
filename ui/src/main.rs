@@ -8,6 +8,7 @@ mod app;
 mod charts;
 mod components;
 mod data_import;
+mod einvoice;
 mod entity;
 mod fmt;
 mod focus;

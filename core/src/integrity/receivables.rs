@@ -54,7 +54,9 @@ pub(super) fn receivables(db: &Database, ledger: &Ledger) -> AreaReport {
 
     // What settled each invoice: payments and the part of credit notes set against it.
     let mut settled: HashMap<Id, Decimal> = HashMap::new();
-    let payments: Vec<&Payment> = db.payments.iter().filter(|p| p.invoice_id.is_some()).collect();
+    // A reversed payment no longer settles its invoice (its mirror image
+    // takes it back in the books).
+    let payments: Vec<&Payment> = db.payments.iter().filter(|p| p.invoice_id.is_some() && p.settles()).collect();
     for p in &payments {
         if let Some(i) = p.invoice_id {
             *settled.entry(i).or_default() += money::dec(p.amount);
@@ -97,7 +99,7 @@ pub(super) fn payables(db: &Database, ledger: &Ledger) -> AreaReport {
         .collect();
     let jes: HashMap<Id, &JournalEntry> = db.journal_entries.iter().map(|j| (j.id, j)).collect();
     let mut settled: HashMap<Id, Decimal> = HashMap::new();
-    let payments: Vec<&Payment> = db.payments.iter().filter(|p| p.bill_id.is_some() && p.invoice_id.is_none()).collect();
+    let payments: Vec<&Payment> = db.payments.iter().filter(|p| p.bill_id.is_some() && p.invoice_id.is_none() && p.settles()).collect();
     for p in &payments {
         if let Some(b) = p.bill_id {
             *settled.entry(b).or_default() += money::dec(p.amount);
@@ -110,10 +112,11 @@ pub(super) fn payables(db: &Database, ledger: &Ledger) -> AreaReport {
     let mut r = AreaReport::new(AP);
     shared(ledger, &side, &docs, &payments, &settled, &jes, &mut r);
     // Refunds, salaries and repairs are paid without a bill; a vendor pays a
-    // credit back without one.
-    let bank = db.acct("1000").ok();
-    for p in db.payments.iter().filter(|p| p.bill_id.is_none() && p.invoice_id.is_none()) {
+    // credit back without one; money from a customer waits to be set against
+    // invoices. Each through its own bank, cash or card account.
+    for p in db.payments.iter().filter(|p| p.bill_id.is_none() && p.invoice_id.is_none() && p.is_bank()) {
         r.checked += 1;
+        let bank = db.bank_ledger(&p.bank_account).ok();
         let je = p.journal_id.and_then(|j| jes.get(&j)).filter(|je| je.counts());
         let incoming = p.direction == PaymentDirection::Incoming;
         let booked = je.map_or(0.0, |je| if incoming { je_net_debit(je, bank) } else { -je_net_debit(je, bank) });
@@ -123,7 +126,7 @@ pub(super) fn payables(db: &Database, ledger: &Ledger) -> AreaReport {
                 Finding::new(Severity::Critical, AP, format!("Payment {} of {} {way} the bank account {} in the books.", p.number, amount(p.amount), amount(booked)))
                     .on(p)
                     .amounts(p.amount, booked)
-                    .fix("Post a correcting journal entry for the difference (account 1000 against what was paid)."),
+                    .fix("Post a correcting journal entry for the difference (the bank account against what was paid)."),
             );
         }
     }
@@ -452,13 +455,19 @@ fn customer_credits(db: &Database, ledger: &Ledger, jes: &HashMap<Id, &JournalEn
             );
         }
     }
+    // Money from customers not set against invoices yet: what is left of it.
+    for p in db.payments.iter().filter(|p| {
+        p.is_bank() && p.direction == PaymentDirection::Incoming && p.invoice_id.is_none() && p.customer_id.is_some() && p.reverses_payment.is_none() && p.settles()
+    }) {
+        kept += money::dec(p.amount) - money::dec(p.applied);
+    }
     let kept = money::num(kept);
     if !money::same(kept, balance) {
         r.add(
             Finding::new(
                 Severity::Critical,
                 AR,
-                format!("Unused customer credits on credited returns add up to {}, but account {code} shows {}.", amount(kept), amount(balance)),
+                format!("Unused customer credits (credited returns, payments not yet set against invoices) add up to {}, but account {code} shows {}.", amount(kept), amount(balance)),
             )
             .labelled(format!("Account {code}"))
             .amounts(kept, balance)

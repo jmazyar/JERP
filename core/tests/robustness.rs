@@ -163,7 +163,9 @@ const COMMAND_TYPES: &[&str] = &[
     "RejectCandidate", "SubmitOffer", "DecideOffer", "ReviseOffer", "SendOffer", "RespondOffer", "EmailCandidate", "AnonymizeCandidate",
     "PurgeCandidates", "StartWorkOrder", "CompleteWorkOrder", "ShipTransfer", "CompleteTransfer", "ReverseTransfer", "DecideLeave", "DecideExpense", "PayExpenses", "RunPayroll", "PayPayroll",
     "HireCandidate", "Apply", "Attach", "SetPassword", "UpdateSettings", "ClearAll", "RecordFeedback", "ImportRecords",
-    "SendDocument", "SetNotifyPrefs",
+    "SendDocument", "SetNotifyPrefs", "MergeRecords", "ReviseQuote", "ExpireQuotes", "AnonymizePerson", "PurgePersonalData",
+    "CreateDelivery", "ShipDelivery", "CreateReceipt", "ValidateReceipt", "ReturnToVendor", "ReverseReceipt", "DraftVendorBill",
+    "ApproveBillVariance", "PostCount", "ScanItem", "RunMrpFor", "Finance",
 ];
 
 /// Every command that names a record, given ids that do not exist.

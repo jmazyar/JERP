@@ -367,8 +367,8 @@ impl EntityKind {
             // Documents: who may see them depends on their record (see
             // `files::may_see_attachment`).
             E::Activity | E::Requisition | E::Comment | E::Attachment => Module::Dashboard,
-            E::Vendor | E::PurchaseOrder => Module::Purchasing,
-            E::Product | E::Warehouse | E::StockMove | E::Transfer => Module::Inventory,
+            E::Vendor | E::PurchaseOrder | E::VendorPrice | E::Receipt => Module::Purchasing,
+            E::Product | E::Warehouse | E::StockMove | E::Transfer | E::Delivery | E::StockCount => Module::Inventory,
             E::Bom | E::WorkOrder | E::Inspection | E::Equipment | E::MaintenanceOrder => Module::Manufacturing,
             E::Account
             | E::CostCenter

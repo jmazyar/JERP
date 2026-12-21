@@ -4,14 +4,14 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
-use jerp_core::{AreaReport, Finding, IntegrityReport, Severity};
+use jerp_core::{AreaReport, Command, Finding, IntegrityReport, Severity};
 use leptos::prelude::*;
 
 use crate::api;
 use crate::components::{Empty, Kpi, PageHeader};
 use crate::fmt;
 use crate::icons::Icon;
-use crate::state::use_app;
+use crate::state::{use_app, Modal};
 
 thread_local! {
     /// The last report of this sign-in (session generation, when in ms, the
@@ -341,6 +341,24 @@ fn finding_row(f: Finding) -> impl IntoView {
         None => view! { <span>{if f.label.is_empty() { "—".to_string() } else { f.label.clone() }}</span> }.into_any(),
     };
     let dash = |v: Option<String>| v.filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into());
+    // A duplicate can be merged into the earlier record right here.
+    let merge = match (f.record, f.duplicate_of) {
+        (Some((kind, other)), Some(keep)) if st.can_edit(kind) => Some(view! {
+            <button class="btn ghost sm" title="Merge the duplicate into the earlier record" on:click=move |_| {
+                let (a, b) = st.db.with_untracked(|d| (d.title_of(kind, keep), d.title_of(kind, other)));
+                st.modal.set(Some(Modal::Confirm {
+                    title: format!("Merge {b} into {a}?"),
+                    message: format!("Everything of {b} (documents, activities, comments and files) moves to {a}, empty fields of {a} are filled from {b}, and {b} is removed. This is noted in the audit log and cannot be undone."),
+                    confirm: "Merge".into(),
+                    cmd: Command::MergeRecords { kind, keep, other, fill_empty: true },
+                    base: api::rev(),
+                    danger: true,
+                    then: None,
+                }));
+            }><Icon name="link"/><span>"Merge"</span></button>
+        }),
+        _ => None,
+    };
     view! {
         <tr>
             <td><span class=severity_badge(f.severity)>{severity_label(f.severity)}</span></td>
@@ -349,7 +367,7 @@ fn finding_row(f: Finding) -> impl IntoView {
             <td>{f.message}</td>
             <td class="mono small">{dash(f.expected)}</td>
             <td class="mono small">{dash(f.actual)}</td>
-            <td class="muted">{f.suggestion}</td>
+            <td class="muted">{f.suggestion} {merge}</td>
         </tr>
     }
 }
@@ -369,6 +387,7 @@ mod tests {
             expected: Some("100.00".into()),
             actual: Some("90.00".into()),
             suggestion: "Post a correction".into(),
+            duplicate_of: None,
         }
     }
 

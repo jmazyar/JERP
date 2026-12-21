@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
 use crate::model::*;
+use crate::stock::r4;
 use crate::util::*;
 use crate::money::{self, SumExact};
 
@@ -71,6 +72,13 @@ pub struct StockRow {
     pub reorder_level: f64,
     pub unit_cost: f64,
     pub value: f64,
+    /// Reserved by confirmed sales orders not delivered yet.
+    pub reserved: f64,
+    /// Received, waiting in quarantine for its inspection.
+    pub quarantined: f64,
+    /// In the warehouses, out of quarantine and not reserved: what can
+    /// still be promised.
+    pub available: f64,
 }
 
 impl StockRow {
@@ -141,10 +149,13 @@ impl Database {
 
     /// The lines of the entries that count in the books, dated within the
     /// bounds (plain dates, see [`range_bound`]).
+    /// A period's figures (`from` given) leave out the year-end closing
+    /// entries, so that a closed year still shows its result.
     fn ledger_lines<'a>(&'a self, from: Option<&'a str>, to: Option<&'a str>) -> impl Iterator<Item = &'a JournalLine> + 'a {
         self.journal_entries
             .iter()
-            .filter(move |je| je.counts() && from.is_none_or(|f| je.date.as_str() >= f) && to.is_none_or(|t| je.date.as_str() <= t))
+            .filter(move |je| je.counts() && (from.is_none() || je.source != crate::ledger::YEAR_END_SOURCE))
+            .filter(move |je| from.is_none_or(|f| je.date.as_str() >= f) && to.is_none_or(|t| je.date.as_str() <= t))
             .flat_map(|je| &je.lines)
     }
 
@@ -268,6 +279,11 @@ impl Database {
             }
         }
         let q = |pid: Id, w: Option<Id>| (qty.get(&(pid, w)).copied().unwrap_or(0.0) * 10_000.0).round() / 10_000.0;
+        let reservations = self.reservations();
+        let mut reserved: std::collections::HashMap<Id, f64> = std::collections::HashMap::new();
+        for ((pid, _), r) in &reservations {
+            *reserved.entry(*pid).or_default() += r;
+        }
         let mut rows: Vec<StockRow> = self
             .products
             .iter()
@@ -288,6 +304,9 @@ impl Database {
                     reorder_level: p.reorder_level,
                     unit_cost: p.cost_price,
                     value: round2(total * p.cost_price),
+                    reserved: r4(reserved.get(&p.id).copied().unwrap_or(0.0)),
+                    quarantined: self.quarantined(p.id, None),
+                    available: r4(self.usable(p.id, None) - reserved.get(&p.id).copied().unwrap_or(0.0)),
                 }
             })
             .collect();
@@ -331,7 +350,7 @@ impl Database {
             revenue_ytd: ytd.sections.first().map(|s| s.total).unwrap_or(0.0),
             expenses_ytd,
             profit_ytd: ytd.result,
-            cash: self.balance_of_code("1000", None),
+            cash: self.cash_balance(),
             receivables: round2(self.invoices.iter().map(|i| i.open_amount()).sum_exact()),
             overdue_receivables: round2(
                 self.invoices.iter().filter(|i| i.due_date.as_str() < today).map(|i| i.open_amount()).sum_exact(),

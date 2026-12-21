@@ -111,7 +111,7 @@ impl Panel {
 
     /// Show the record as it is stored now (`id`: a new record has just got
     /// one). Not when the user has closed the panel or moved on.
-    fn reload(self, id: Id) {
+    pub(super) fn reload(self, id: Id) {
         let here = |v: &Value| vid(v, "id").unwrap_or(0) == self.id;
         if self.open.try_with_untracked(|o| o.as_ref().is_some_and(here)).unwrap_or(false) {
             self.open.set(self.st.db.with_untracked(|d| d.get_value(self.kind, id)));

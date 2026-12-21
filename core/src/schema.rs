@@ -79,9 +79,9 @@ pub fn meta(kind: EntityKind) -> EntityMeta {
     use EntityKind as E;
     let m = |singular, plural, icon, creatable, description| EntityMeta { singular, plural, icon, creatable, description };
     match kind {
-        E::Customer => m("Account", "Accounts", "building", true, "Customers: the companies and people you sell to."),
-        E::Contact => m("Contact", "Contacts", "user", true, "People at your customer accounts."),
-        E::Lead => m("Lead", "Leads", "target", true, "Prospects to qualify. Convert good ones into an account, contact and opportunity."),
+        E::Customer => m("Customer", "Customers", "building", true, "The companies and people you sell to (accounts in CRM terms)."),
+        E::Contact => m("Contact", "Contacts", "user", true, "People at your customers."),
+        E::Lead => m("Lead", "Leads", "target", true, "Prospects to qualify. Convert good ones into a customer, contact and opportunity."),
         E::Opportunity => m("Opportunity", "Opportunities", "trending-up", true, "Deals you are working on, by stage."),
         E::Activity => m("Activity", "Activities", "activity", true, "Calls, e-mails, meetings, to-dos and notes."),
         E::Case => m("Case", "Cases", "headset", true, "Customer service requests with a deadline per priority."),
@@ -93,6 +93,10 @@ pub fn meta(kind: EntityKind) -> EntityMeta {
         E::Warehouse => m("Warehouse", "Warehouses", "warehouse", true, "Locations that hold stock."),
         E::StockMove => m("Stock move", "Stock moves", "arrows", true, "The append-only stock ledger. New entries here are manual adjustments."),
         E::Transfer => m("Transfer", "Stock transfers", "truck", true, "Goods moved from one warehouse to another, at their average cost and without a posting."),
+        E::Delivery => m("Delivery", "Deliveries", "truck", false, "Goods shipped to customers for their orders: delivery notes, in parts if need be."),
+        E::Receipt => m("Goods receipt", "Goods receipts", "box", false, "Goods received for purchase orders, in parts if need be, and goods sent back to vendors."),
+        E::StockCount => m("Stock count", "Stock counts", "clipboard", true, "Physical counts of a warehouse: the differences are posted together."),
+        E::VendorPrice => m("Vendor price", "Vendor prices", "tag", true, "What vendors charge for products: their item number, price, smallest order and delivery time."),
         E::Bom => m("Bill of materials", "Bills of materials", "layers", true, "Recipes: which components make a finished product."),
         E::WorkOrder => m("Work order", "Work orders", "factory", true, "Production runs that turn components into products."),
         E::Account => m("Account", "Chart of accounts", "book", true, "General ledger accounts."),
@@ -174,10 +178,15 @@ pub fn humanize(s: &str) -> String {
         "TimeInLieu" => return "Time in lieu".into(),
         "PerDiem" => return "Per diem".into(),
         "Hr" => return "HR".into(),
+        "EuBusiness" => return "EU business (with VAT ID)".into(),
+        "EuConsumer" => return "EU consumer (no VAT ID)".into(),
+        "NonEu" => return "Outside the EU".into(),
         "JobBoard" => return "Job board".into(),
         "Todo" => return "To-do".into(),
         "InProcess" => return "In process".into(),
         "YesNo" => return "Yes / No".into(),
+        "en" => return "English".into(),
+        "de" => return "German".into(),
         _ => {}
     }
     let mut out = String::new();
@@ -191,6 +200,9 @@ pub fn humanize(s: &str) -> String {
     }
     out
 }
+
+/// Languages of documents a customer can have (empty: the company's).
+const DOC_LANGUAGES: &[&str] = &["", "en", "de"];
 
 /// Lead statuses a user may pick. `Converted` is set by conversion only.
 const LEAD_STATUSES: &[&str] = &["New", "Working", "Nurturing", "Qualified", "Unqualified"];
@@ -206,11 +218,52 @@ fn doc_lines() -> Vec<Field> {
     ]
 }
 
+/// Lines of quotes, orders and credit notes: with their tax code.
+fn taxed_lines() -> Vec<Field> {
+    let mut v = doc_lines();
+    v.insert(5, f("tax_code", "Tax code", K::Text));
+    v
+}
+
+/// Lines of invoices and bills: with tax code, account, cost center and project.
+fn posting_lines() -> Vec<Field> {
+    let mut v = taxed_lines();
+    v.extend([
+        f("account_id", "Account", K::Ref(EntityKind::Account)),
+        f("cost_center_id", "Cost center", K::Ref(EntityKind::CostCenter)),
+        f("project_id", "Project", K::Ref(EntityKind::Project)),
+    ]);
+    v
+}
+
+/// Lines of quotes and orders: with their unit.
+fn order_lines() -> Vec<Field> {
+    let mut v = taxed_lines();
+    v.insert(3, f("unit", "Unit", K::Text));
+    v
+}
+
+/// Lines of deliveries and goods receipts.
+fn ship_lines() -> Vec<Field> {
+    vec![
+        f("product_id", "Product", K::Ref(EntityKind::Product)),
+        f("quantity", "Qty", K::Number),
+        f("unit", "Unit", K::Text),
+        f("lot", "Lot / serial", K::Text),
+        f("expiry_date", "Expires", K::Date),
+        f("bin", "Bin", K::Text),
+    ]
+}
+
+/// How landed costs are shared ("Default": as the company settings say).
+pub const LANDED_CHOICES: &[&str] = &["Default", "ByValue", "ByQuantity"];
+
 /// The fields of each entity, in form order.
 pub fn schema(kind: EntityKind) -> Vec<Field> {
     use EntityKind as E;
     match kind {
         E::Customer => vec![
+            f("number", "Customer number (empty: given automatically)", K::Text).list(),
             f("name", "Name", K::Text).req().list(),
             f("contact_person", "Contact person", K::Text).list(),
             f("email", "E-mail", K::Email).list(),
@@ -219,16 +272,44 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("country", "Country", K::Text),
             f("address", "Address", K::Text).wide(),
             f("tax_id", "Tax / VAT ID", K::Text),
+            f("tax_position", "Tax position", K::Select(crate::tax::TaxPosition::NAMES)),
+            f("public_sector", "Public authority (e-invoices with buyer reference)", K::Bool),
+            f("buyer_reference", "Buyer reference / routing ID", K::Text),
             f("industry", "Industry", K::Text),
             f("website", "Website", K::Url),
-            f("owner_id", "Account owner", K::Ref(EntityKind::User)),
+            f("owner_id", "Salesperson", K::Ref(EntityKind::User)),
             f("price_list_id", "Price list", K::Ref(EntityKind::PriceList)),
             f("payment_terms_days", "Payment terms (days)", K::Integer),
+            f("payment_term", "Payment term (code from Company settings → Finance)", K::Text),
             f("credit_limit", "Credit limit", K::Money),
+            f("mandate_active", "Pays by SEPA direct debit", K::Bool),
+            f("mandate_reference", "Mandate reference", K::Text),
+            f("mandate_signed_on", "Mandate signed on", K::Date),
+            f("mandate_scheme", "Direct debit scheme", K::Select(MandateScheme::ALL)),
+            f("mandate_sequence", "Next collection", K::Select(MandateSequence::ALL)),
+            f("mandate_iban", "IBAN to collect from", K::Text),
+            f("mandate_bic", "BIC (optional)", K::Text),
+            f("mandate_holder", "Account holder (empty: the customer)", K::Text),
+            f("language", "Language of documents (empty: the company's)", K::Select(DOC_LANGUAGES)),
             f("balance", "Open balance", K::Computed).list(),
+            f(
+                "addresses",
+                "Billing and shipping addresses (the default of each kind goes on new documents)",
+                K::Lines(vec![
+                    f("kind", "Kind", K::Select(AddressKind::ALL)),
+                    f("name", "Name / attention", K::Text),
+                    f("street", "Street", K::Text),
+                    f("postcode", "Postcode", K::Text),
+                    f("city", "City", K::Text),
+                    f("country", "Country", K::Text),
+                    f("is_default", "Default", K::Bool),
+                ]),
+            )
+            .wide(),
             f("notes", "Notes", K::TextArea).wide(),
         ],
         E::Vendor => vec![
+            f("number", "Vendor number (empty: given automatically)", K::Text).list(),
             f("name", "Name", K::Text).req().list(),
             f("contact_person", "Contact person", K::Text).list(),
             f("email", "E-mail", K::Email).list(),
@@ -237,7 +318,12 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("country", "Country", K::Text),
             f("address", "Address", K::Text).wide(),
             f("tax_id", "Tax / VAT ID", K::Text),
+            f("tax_position", "Tax position", K::Select(crate::tax::TaxPosition::NAMES)),
+            f("expense_account_id", "Default expense account", K::Ref(EntityKind::Account)),
             f("payment_terms_days", "Payment terms (days)", K::Integer),
+            f("payment_term", "Payment term (code from Company settings → Finance)", K::Text),
+            f("iban", "IBAN (payment runs)", K::Text),
+            f("bic", "BIC (optional)", K::Text),
             f("balance", "Open balance", K::Computed).list(),
             f("notes", "Notes", K::TextArea).wide(),
         ],
@@ -260,12 +346,16 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("city", "City", K::Text),
             f("country", "Country", K::Text),
             f("converted_on", "Converted on", K::ReadOnly),
+            f("consent_on", "Consent given on", K::Date),
+            f("consent_source", "Consent source (web form, event, phone …)", K::Text),
+            f("consent_purpose", "Consent purpose", K::Text),
+            f("anonymized_on", "Personal data removed on", K::ReadOnly),
             f("description", "Description", K::TextArea).wide(),
         ],
         E::Contact => vec![
             f("first_name", "First name", K::Text).list(),
             f("last_name", "Last name", K::Text).req().list(),
-            f("customer_id", "Account", K::Ref(EntityKind::Customer)).list(),
+            f("customer_id", "Customer", K::Ref(EntityKind::Customer)).list(),
             f("job_title", "Job title", K::Text).list(),
             f("email", "E-mail", K::Email).list(),
             f("phone", "Phone", K::Phone).list(),
@@ -274,12 +364,16 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("owner_id", "Owner", K::Ref(EntityKind::User)),
             f("primary", "Primary contact", K::Bool),
             f("email_opt_out", "No marketing e-mails", K::Bool),
+            f("consent_on", "Consent given on", K::Date),
+            f("consent_source", "Consent source (web form, event, phone …)", K::Text),
+            f("consent_purpose", "Consent purpose", K::Text),
+            f("anonymized_on", "Personal data removed on", K::ReadOnly),
             f("notes", "Notes", K::TextArea).wide(),
         ],
         E::Opportunity => vec![
             f("number", "Number", K::ReadOnly),
             f("name", "Name", K::Text).req().list(),
-            f("customer_id", "Account", K::Ref(EntityKind::Customer)).req().list(),
+            f("customer_id", "Customer", K::Ref(EntityKind::Customer)).req().list(),
             f("contact_id", "Contact", K::Ref(EntityKind::Contact)),
             f("stage", "Stage", K::Select(OppStage::ALL)).list(),
             f("amount", "Amount (net)", K::Money).list(),
@@ -302,8 +396,10 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("date", "Date", K::Date).req().list(),
             f("time", "Time", K::Text),
             f("duration_min", "Duration (min)", K::Integer),
+            f("remind_at", "Remind me (date and time, e.g. 2026-12-03 09:00)", K::Text),
+            f("location", "Location", K::Text),
             f("owner_id", "Assigned to", K::Ref(EntityKind::User)).list(),
-            f("customer_id", "Account", K::Ref(EntityKind::Customer)).list(),
+            f("customer_id", "Customer", K::Ref(EntityKind::Customer)).list(),
             f("contact_id", "Contact", K::Ref(EntityKind::Contact)),
             f("lead_id", "Lead", K::Ref(EntityKind::Lead)),
             f("opportunity_id", "Opportunity", K::Ref(EntityKind::Opportunity)),
@@ -313,7 +409,7 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
         E::Case => vec![
             f("number", "Number", K::ReadOnly).list(),
             f("subject", "Subject", K::Text).req().list(),
-            f("customer_id", "Account", K::Ref(EntityKind::Customer)).list(),
+            f("customer_id", "Customer", K::Ref(EntityKind::Customer)).list(),
             f("contact_id", "Contact", K::Ref(EntityKind::Contact)),
             f("priority", "Priority", K::Select(Priority::ALL)).list(),
             f("status", "Status", K::Select(CaseStatus::ALL)).list(),
@@ -344,13 +440,21 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
         E::SalesOrder => vec![
             f("number", "Number", K::ReadOnly).list(),
             f("customer_id", "Customer", K::Ref(EntityKind::Customer)).req().list(),
+            f("contact_id", "Contact", K::Ref(EntityKind::Contact)),
+            f("customer_reference", "Customer reference (their order number)", K::Text),
+            f("owner_id", "Salesperson", K::Ref(EntityKind::User)),
             f("date", "Order date", K::Date).req().list(),
+            f("valid_until", "Quotation valid until", K::Date),
+            f("version", "Version", K::ReadOnly),
             f("delivery_date", "Delivery date", K::Date),
             f("warehouse_id", "Ship from", K::Ref(EntityKind::Warehouse)),
             f("status", "Status", K::Status).list(),
             f("total", "Total", K::Computed).list(),
             f("opportunity_id", "Opportunity", K::Ref(EntityKind::Opportunity)),
-            f("lines", "Order lines", K::Lines(doc_lines())).wide(),
+            f("progress", "Delivered / invoiced", K::Computed).list(),
+            f("billing_address", "Bill to (empty: the customer's billing address)", K::TextArea).wide(),
+            f("ship_address", "Ship to (empty: the customer's shipping address)", K::TextArea).wide(),
+            f("lines", "Order lines", K::Lines(order_lines())).wide(),
             f("notes", "Notes", K::TextArea).wide(),
         ],
         E::PurchaseOrder => vec![
@@ -361,7 +465,8 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("warehouse_id", "Deliver to", K::Ref(EntityKind::Warehouse)),
             f("status", "Status", K::Status).list(),
             f("total", "Total", K::Computed).list(),
-            f("lines", "Order lines", K::Lines(doc_lines())).wide(),
+            f("progress", "Received / billed", K::Computed).list(),
+            f("lines", "Order lines", K::Lines(order_lines())).wide(),
             f("notes", "Notes", K::TextArea).wide(),
         ],
         E::Product => vec![
@@ -373,11 +478,28 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("sale_price", "Sale price", K::Money).list(),
             f("cost_price", "Cost price", K::Money),
             f("tax_rate", "Tax %", K::Percent),
+            f("sales_tax_code", "Tax code for sales", K::Text),
+            f("purchase_tax_code", "Tax code for purchases", K::Text),
+            f("revenue_account_id", "Revenue account", K::Ref(EntityKind::Account)),
+            f("expense_account_id", "Expense account", K::Ref(EntityKind::Account)),
             f("reorder_level", "Reorder level", K::Number),
             f("vendor_id", "Preferred vendor", K::Ref(EntityKind::Vendor)),
             f("lead_time_days", "Lead time (days)", K::Integer),
+            f("safety_stock", "Safety stock", K::Number),
+            f("min_order_qty", "Minimum order quantity", K::Number),
+            f("order_multiple", "Order in multiples of", K::Number),
             f("on_hand", "On hand", K::Computed).list(),
+            f("available", "Available", K::Computed).list(),
+            f("tracking", "Tracking", K::Select(Tracking::ALL)),
             f("barcode", "Barcode", K::Text),
+            f("purchase_unit", "Purchase unit", K::Text),
+            f("sales_unit", "Sales unit", K::Text),
+            f(
+                "units",
+                "Other units",
+                K::Lines(vec![f("unit", "Unit", K::Text), f("factor", "Stock units in one", K::Number), f("barcode", "Barcode", K::Text)]),
+            )
+            .wide(),
             f("active", "Active", K::Bool),
             f("description", "Description", K::TextArea).wide(),
         ],
@@ -394,6 +516,10 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("unit_cost", "Unit cost", K::Money),
             f("kind", "Type", K::Status).list(),
             f("reference", "Reference / reason", K::Text).list(),
+            f("lot", "Lot / serial", K::Text).list(),
+            f("expiry_date", "Expires", K::Date),
+            f("bin", "Bin", K::Text),
+            f("document", "Document", K::ReadOnly),
         ],
         E::Transfer => vec![
             f("number", "Number", K::ReadOnly).list(),
@@ -412,6 +538,65 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
                 ]),
             )
             .wide(),
+            f("notes", "Notes", K::TextArea).wide(),
+        ],
+        E::Delivery => vec![
+            f("number", "Number", K::ReadOnly).list(),
+            f("sales_order_id", "Sales order", K::Ref(EntityKind::SalesOrder)).req().list(),
+            f("customer_id", "Customer", K::Ref(EntityKind::Customer)).list(),
+            f("date", "Date", K::Date).req().list(),
+            f("warehouse_id", "Ship from", K::Ref(EntityKind::Warehouse)).list(),
+            f("status", "Status", K::Status).list(),
+            f("carrier", "Carrier", K::Text).list(),
+            f("tracking_number", "Tracking number", K::Text),
+            f("ship_address", "Ship to", K::TextArea).wide(),
+            f("lines", "Goods", K::Lines(ship_lines())).wide(),
+            f("notes", "Notes", K::TextArea).wide(),
+        ],
+        E::Receipt => vec![
+            f("number", "Number", K::ReadOnly).list(),
+            f("purchase_order_id", "Purchase order", K::Ref(EntityKind::PurchaseOrder)).req().list(),
+            f("vendor_id", "Vendor", K::Ref(EntityKind::Vendor)).list(),
+            f("date", "Date", K::Date).req().list(),
+            f("warehouse_id", "Warehouse", K::Ref(EntityKind::Warehouse)).list(),
+            f("status", "Status", K::Status).list(),
+            f("vendor_reference", "Vendor delivery note", K::Text).list(),
+            f("receipt_id", "Returns goods of receipt", K::ReadOnly),
+            f("bill_id", "Vendor credit note", K::ReadOnly),
+            f("quarantine", "In quarantine until inspected", K::ReadOnly),
+            f("lines", "Goods", K::Lines(ship_lines())).wide(),
+            f("notes", "Notes", K::TextArea).wide(),
+        ],
+        E::StockCount => vec![
+            f("number", "Number", K::ReadOnly).list(),
+            f("date", "Date", K::Date).req().list(),
+            f("warehouse_id", "Warehouse", K::Ref(EntityKind::Warehouse)).req().list(),
+            f("category", "Only category (empty: all)", K::Text).list(),
+            f("bin", "Only bin (empty: all)", K::Text),
+            f("status", "Status", K::Status).list(),
+            f(
+                "lines",
+                "Counted",
+                K::Lines(vec![
+                    f("product_id", "Product", K::Ref(EntityKind::Product)),
+                    f("lot", "Lot / serial", K::Text),
+                    f("bin", "Bin", K::Text),
+                    f("expected", "Expected", K::Number),
+                    f("counted", "Counted", K::Number),
+                ]),
+            )
+            .wide(),
+            f("notes", "Notes", K::TextArea).wide(),
+        ],
+        E::VendorPrice => vec![
+            f("vendor_id", "Vendor", K::Ref(EntityKind::Vendor)).req().list(),
+            f("product_id", "Product", K::Ref(EntityKind::Product)).req().list(),
+            f("vendor_sku", "Vendor item number", K::Text).list(),
+            f("price", "Price", K::Money).list(),
+            f("unit", "Per unit (empty: stock unit)", K::Text).list(),
+            f("min_qty", "From quantity", K::Number).list(),
+            f("lead_time_days", "Lead time (days)", K::Integer).list(),
+            f("valid_to", "Valid until", K::Date),
             f("notes", "Notes", K::TextArea).wide(),
         ],
         E::Bom => vec![
@@ -456,6 +641,7 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("date", "Date", K::Date).req().list(),
             f("memo", "Memo", K::Text).list(),
             f("reference", "Reference", K::Text).list(),
+            f("auto_reverse", "Accrual: reverse on the first day of the next month", K::Bool),
             f("source", "Source", K::ReadOnly).list(),
             f("status", "Status", K::Status).list(),
             f("total", "Amount", K::Computed).list(),
@@ -475,29 +661,56 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
         E::Invoice => vec![
             f("number", "Number", K::ReadOnly).list(),
             f("customer_id", "Customer", K::Ref(EntityKind::Customer)).req().list(),
+            f("contact_id", "Contact", K::Ref(EntityKind::Contact)),
+            f("customer_reference", "Customer reference (their order number)", K::Text),
+            f("owner_id", "Salesperson", K::Ref(EntityKind::User)),
             f("date", "Invoice date", K::Date).req().list(),
+            f("payment_term", "Payment term (empty: the customer's)", K::Text),
             f("due_date", "Due date", K::Date).list(),
+            f("early_until", "Discount if paid by", K::ReadOnly),
+            f("early_pct", "Discount %", K::ReadOnly),
+            f("direct_debit", "Collect by direct debit", K::Bool),
+            f("collected_on", "Collected on", K::ReadOnly),
             f("status", "Status", K::Status).list(),
             f("total", "Total", K::Computed).list(),
             f("open", "Open", K::Computed).list(),
             f("reminder_level", "Reminders sent", K::ReadOnly),
             f("credit_note", "Cancelled by credit note", K::ReadOnly),
-            f("lines", "Invoice lines", K::Lines(doc_lines())).wide(),
+            f("service_date", "Delivery / service date", K::Date),
+            f("service_from", "Service period from", K::Date),
+            f("service_to", "Service period to", K::Date),
+            f("buyer_reference", "Buyer reference", K::Text),
+            f("billing_address", "Bill to (empty: the customer's billing address)", K::TextArea).wide(),
+            f("ship_address", "Ship to (empty: the customer's shipping address)", K::TextArea).wide(),
+            f("lines", "Invoice lines", K::Lines(posting_lines())).wide(),
             f("notes", "Notes", K::TextArea).wide(),
         ],
         E::Bill => vec![
             f("number", "Number", K::ReadOnly).list(),
             f("vendor_id", "Vendor", K::Ref(EntityKind::Vendor)).req().list(),
             f("vendor_reference", "Vendor invoice #", K::Text).list(),
-            f("date", "Bill date", K::Date).req().list(),
+            f("vendor_invoice_date", "Vendor invoice date", K::Date),
+            f("date", "Bill date (posting)", K::Date).req().list(),
+            f("payment_term", "Payment term (empty: the vendor's)", K::Text),
             f("due_date", "Due date", K::Date).list(),
+            f("early_until", "Discount if paid by", K::ReadOnly),
+            f("early_pct", "Discount %", K::ReadOnly),
+            f("payment_block", "Hold payment (not in payment runs)", K::Bool),
+            f("payment_run", "In payment run", K::ReadOnly),
             f("expense_account_id", "Expense account", K::Ref(EntityKind::Account)),
             f("credit_note", "Vendor credit note", K::Bool),
             f("credits_bill_id", "Credits bill", K::Ref(EntityKind::Bill)),
             f("status", "Status", K::Status).list(),
             f("total", "Total", K::Computed).list(),
             f("open", "Open", K::Computed).list(),
-            f("lines", "Bill lines", K::Lines(doc_lines())).wide(),
+            f("service_date", "Delivery / service date", K::Date),
+            f("service_from", "Service period from", K::Date),
+            f("service_to", "Service period to", K::Date),
+            f("purchase_order_id", "Purchase order", K::ReadOnly),
+            f("variance_approved_by", "Price difference approved by", K::ReadOnly),
+            f("lines", "Bill lines", K::Lines(posting_lines())).wide(),
+            f("landed_split", "Share landed cost", K::Select(LANDED_CHOICES)),
+            f("landed_receipts", "Landed cost: add to the goods of these receipts", K::Lines(vec![f("receipt_id", "Goods receipt", K::Ref(EntityKind::Receipt))])).wide(),
             f("notes", "Notes", K::TextArea).wide(),
         ],
         E::Payment => vec![
@@ -507,12 +720,15 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("invoice_id", "Invoice", K::Ref(EntityKind::Invoice)).list(),
             f("bill_id", "Bill", K::Ref(EntityKind::Bill)).list(),
             f("amount", "Amount", K::Money).list(),
+            f("kind", "Kind", K::ReadOnly).list(),
+            f("bank_account", "Bank account", K::ReadOnly),
             f("method", "Method", K::ReadOnly).list(),
             f("reference", "Reference", K::ReadOnly).list(),
         ],
         E::Asset => vec![
             f("code", "Code", K::Text).list(),
             f("name", "Name", K::Text).req().list(),
+            f("asset_class", "Asset class (code from Company settings → Finance)", K::Text),
             f("category", "Category", K::Text).list(),
             f("purchase_date", "Purchase date", K::Date).req(),
             f("cost", "Cost", K::Money).req().list(),
@@ -524,6 +740,8 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("location", "Location", K::Text),
             f("assigned_to", "Assigned to", K::Ref(EntityKind::Employee)),
             f("status", "Status", K::Select(AssetStatus::ALL)).list(),
+            f("disposed_on", "Disposed of on", K::ReadOnly),
+            f("proceeds", "Sale proceeds (net; enter before selling)", K::Money),
             f("notes", "Notes", K::TextArea).wide(),
         ],
         E::Department => vec![
@@ -766,6 +984,7 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("end_date", "End", K::Date).list(),
             f("budget", "Budget", K::Money).list(),
             f("hourly_rate", "Hourly rate", K::Money),
+            f("cost_center_id", "Cost center", K::Ref(EntityKind::CostCenter)),
             f("progress", "Progress", K::Computed).list(),
             f("unbilled", "Unbilled hours", K::Computed).list(),
             f("status", "Status", K::Select(ProjectStatus::ALL)).list(),
@@ -798,6 +1017,10 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("description", "Description", K::Text).list().wide(),
             f("reference", "Reference", K::Text).list(),
             f("amount", "Amount (+ in / − out)", K::Money).req().list(),
+            f("bank_account", "Bank account (code; empty: the default)", K::Text),
+            f("counterparty", "Counterparty", K::Text).list(),
+            f("counterparty_iban", "Counterparty IBAN", K::Text),
+            f("value_date", "Value date", K::Date),
             f("status", "Status", K::Status).list(),
             f("matched", "Matched to", K::Computed).list(),
             f("notes", "Notes", K::TextArea).wide(),
@@ -849,13 +1072,13 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
                 K::Select(&["Damaged", "Wrong item", "Not as described", "No longer needed", "Defective", "Price reduction", "Service not delivered", "Goodwill", "Not specified"]),
             )
             .list(),
-            f("lines", "Returned items", K::Lines(doc_lines())).wide(),
+            f("lines", "Returned items", K::Lines(taxed_lines())).wide(),
             f("notes", "Notes", K::TextArea).wide(),
         ],
         E::Contract => vec![
             f("number", "Number", K::ReadOnly).list(),
             f("name", "Name", K::Text).req().list(),
-            f("customer_id", "Account", K::Ref(EntityKind::Customer)).req().list(),
+            f("customer_id", "Customer", K::Ref(EntityKind::Customer)).req().list(),
             f("contact_id", "Contact", K::Ref(EntityKind::Contact)),
             f("kind", "Type", K::Select(ContractKind::ALL)).list(),
             f("status", "Status", K::Status).list(),
@@ -907,6 +1130,7 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("kind", "Type", K::Select(InspectionKind::ALL)).list(),
             f("product_id", "Product", K::Ref(EntityKind::Product)).list(),
             f("purchase_order_id", "Purchase order", K::Ref(EntityKind::PurchaseOrder)),
+            f("receipt_id", "Goods receipt", K::Ref(EntityKind::Receipt)),
             f("work_order_id", "Work order", K::Ref(EntityKind::WorkOrder)),
             f("inspector_id", "Inspector", K::Ref(EntityKind::Employee)).list(),
             f("sample_size", "Items checked", K::Number).list(),

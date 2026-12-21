@@ -1,9 +1,8 @@
-//! Purchasing (order, receive, bill), manufacturing (work orders) and
+//! Purchasing (ordering; receipts and bills are in [`crate::logistics`]), manufacturing (work orders) and
 //! stock transfers between warehouses.
 
 use crate::db::{Ctx, Database, Outcome};
 use crate::model::*;
-use crate::money;
 use crate::money::SumExact;
 use crate::records::Hooks;
 
@@ -35,69 +34,7 @@ impl Database {
         }
     }
 
-    pub(crate) fn receive_po(&mut self, ctx: &Ctx, id: Id) -> Result<Outcome, String> {
-        let po = self.get::<PurchaseOrder>(id).cloned().ok_or("Purchase order not found")?;
-        if po.status != PoStatus::Ordered {
-            return Err("Send the order to the vendor before receiving goods".into());
-        }
-        let wh = self.warehouse_or_first(po.warehouse_id)?;
-        let (mut stock_value, mut other) = (0.0, 0.0);
-        for l in &po.lines {
-            let sub = l.subtotal();
-            let product = l.product_id.and_then(|p| self.get::<Product>(p)).cloned();
-            match product {
-                Some(p) if p.kind != ProductKind::Service && l.quantity > 0.0 => {
-                    let unit_cost = sub / l.quantity;
-                    self.add(StockMove {
-                        date: ctx.today.clone(),
-                        product_id: Some(p.id),
-                        warehouse_id: Some(wh),
-                        quantity: l.quantity,
-                        unit_cost,
-                        kind: MoveKind::Receipt,
-                        reference: po.number.clone(),
-                        ..Default::default()
-                    });
-                    self.average_in(p.id, l.quantity, unit_cost);
-                    stock_value = money::add(stock_value, sub);
-                }
-                _ => other = money::add(other, sub),
-            }
-        }
-        let lines = vec![
-            (self.acct("1200")?, stock_value, 0.0),
-            (self.acct("6900")?, other, 0.0),
-            (self.acct("2050")?, 0.0, money::add(stock_value, other)),
-        ];
-        self.post_je(&ctx.today, &format!("Goods receipt {}", po.number), "Purchasing", &po.number, lines)?;
-        if let Some(p) = self.get_mut::<PurchaseOrder>(id) {
-            p.status = PoStatus::Received;
-        }
-        Ok(Outcome::new(format!("Goods for {} received into stock", po.number), Some(EntityKind::PurchaseOrder), Some(id)))
-    }
-
-    pub(crate) fn bill_po(&mut self, ctx: &Ctx, id: Id) -> Result<Outcome, String> {
-        let po = self.get::<PurchaseOrder>(id).cloned().ok_or("Purchase order not found")?;
-        if po.status != PoStatus::Received {
-            return Err("Receive the goods before billing".into());
-        }
-        let bill = Bill {
-            vendor_id: po.vendor_id,
-            purchase_order_id: Some(id),
-            date: ctx.today.clone(),
-            lines: po.lines.clone(),
-            notes: format!("Purchase order {}", po.number),
-            ..Default::default()
-        };
-        let bill_id = self.insert(bill)?;
-        self.post_bill(bill_id)?;
-        if let Some(p) = self.get_mut::<PurchaseOrder>(id) {
-            p.status = PoStatus::Billed;
-            p.bill_id = Some(bill_id);
-        }
-        let number = self.get::<Bill>(bill_id).map(|b| b.number.clone()).unwrap_or_default();
-        Ok(Outcome::new(format!("Vendor bill {number} created and posted"), Some(EntityKind::Bill), Some(bill_id)))
-    }
+    // Receiving and billing purchase orders: see `crate::logistics`.
 
     // ───────────────────────── manufacturing ─────────────────────────
 

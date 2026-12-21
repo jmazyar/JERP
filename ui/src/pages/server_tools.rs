@@ -149,7 +149,7 @@ pub fn MailQueueCard() -> impl IntoView {
         }
         .into_any(),
         Some(Ok(_)) => view! {
-            <div class="notice flush"><Icon name="alert"/><span>"No mail server is set up: e-mails wait in the queue. Set the mail server settings of the company server (see the administration guide) and restart it."</span></div>
+            <div class="notice flush"><Icon name="alert"/><span>"No mail server is set up, so nothing can be sent. Set JERP_SMTP_HOST and JERP_SMTP_FROM on the company server (see the server guide) and restart it."</span></div>
         }
         .into_any(),
         _ => ().into_any(),

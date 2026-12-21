@@ -7,7 +7,8 @@ use jerp_core::{Command, Delta, EntityKind, Envelope, ExecResult, Id, Outcome, S
 
 use crate::api::{failure, Failure};
 use crate::session::clear_cookie;
-use crate::{enter_maintenance, idempotency, now, pg, settings_key, App, Data, MAINTENANCE};
+use crate::side::NewMail;
+use crate::{enter_maintenance, idempotency, now, pg, settings_key, webhooks, App, Data, MAINTENANCE};
 
 const CHANGED_MEANWHILE: &str =
     "The company data changed in the database meanwhile. JERP reads it again; your change was not saved. Try again in a moment.";
@@ -99,6 +100,8 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
     // The user comes from the session and the time from the server, never from the request.
     env.user = user.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     env.now = now();
+    let own_password = matches!(&env.cmd, Command::SetPassword { user_id, .. } if Some(*user_id) == user.as_ref().map(|u| u.id));
+    check_account(app, data, user.as_ref(), token, &env.cmd, own_password)?;
 
     // Acting on an existing record (or the settings) needs the revision the screen showed.
     let key = env.cmd.target().map(|(k, id)| (k.to_string(), id)).or_else(|| {
@@ -115,7 +118,13 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
     }
 
     let everyone_out = matches!(env.cmd, Command::Import { .. } | Command::ResetDemo);
-    let own_password = matches!(&env.cmd, Command::SetPassword { user_id, .. } if Some(*user_id) == user.as_ref().map(|u| u.id));
+    // Told to webhooks, and the e-mail to send, once the change is saved.
+    let event = webhooks::event_of(&env.cmd);
+    let by = env.user.clone();
+    let mail = match &env.cmd {
+        Command::SendDocument { .. } => Some(env.cmd.clone()),
+        _ => None,
+    };
     // The engine takes back a failed command itself.
     let (outcome, undo) = data.db.execute_undoable(env).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let settings_changed = data.db.settings != *undo.before().settings();
@@ -142,6 +151,12 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
         Ok(None) => {}
         Err(e) => save_failed(app, data, e, undo, next, everyone_out).await?,
     }
+    if let (Some(cmd), Some(u)) = (mail, user.as_ref()) {
+        queue_document(app, data, cmd, u);
+    }
+    if let Some(event) = &event {
+        app.announce(event, &outcome, &data.db, &by);
+    }
 
     let mut cookie = None;
     let me = if everyone_out {
@@ -156,6 +171,101 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
         me.filter(|_| own_password || app.session_user(&data.db, token, false).is_some())
     };
     Ok(Done { reply: view(data, me.as_ref(), outcome), cookie, changed })
+}
+
+/// Refusals that depend on the account rather than the command: API tokens
+/// that may only read, a password that is too old, two-factor sign-in that
+/// the company requires but the user has not set up yet. The user can still
+/// change their own password and notifications.
+fn check_account(app: &App, data: &Data, user: Option<&User>, token: Option<&str>, cmd: &Command, own_password: bool) -> Result<(), Failure> {
+    let Some(u) = user else { return Ok(()) };
+    if let Some(t) = token.filter(|t| crate::tokens::is_token(t)) {
+        if app.api_token(t).is_none_or(|t| t.read_only) {
+            return Err(failure(StatusCode::FORBIDDEN, "This API token may only read"));
+        }
+        if matches!(cmd, Command::Import { .. } | Command::ClearAll { .. } | Command::ResetDemo | Command::SetPassword { .. }) {
+            return Err(failure(StatusCode::FORBIDDEN, "API tokens cannot replace the company data or set passwords"));
+        }
+        return Ok(());
+    }
+    if own_password || matches!(cmd, Command::SetNotifyPrefs { .. }) {
+        return Ok(());
+    }
+    if data.db.password_expired(u, &now()[..10]) {
+        return Err(failure(StatusCode::FORBIDDEN, "PASSWORD_EXPIRED: Your password is older than the company allows. Choose a new one (account menu → Change password)."));
+    }
+    if data.db.needs_two_factor(u) && !app.mfa_on(u.id) {
+        return Err(failure(StatusCode::FORBIDDEN, "TWO_FACTOR_SETUP: The company requires two-factor sign-in for your role. Set it up first (account menu → Two-factor sign-in)."));
+    }
+    if matches!(cmd, Command::SendDocument { .. }) && !app.mail_ready() {
+        return Err(failure(StatusCode::UNPROCESSABLE_ENTITY, crate::mail::NOT_SET_UP));
+    }
+    Ok(())
+}
+
+/// Queue the e-mail of a [`Command::SendDocument`] that was saved (without
+/// waiting: the data is held meanwhile).
+fn queue_document(app: &App, data: &Data, cmd: Command, user: &User) {
+    let Command::SendDocument { doc, id, to, cc, subject, body, attachment } = cmd else { return };
+    let mail = &data.db.settings.mail;
+    let bcc = if mail.copy_to_sender { user.email.trim().to_string() } else { String::new() };
+    let reply_to = if mail.reply_address.trim().is_empty() { data.db.settings.email.trim().to_string() } else { mail.reply_address.trim().to_string() };
+    let attachment_name = data
+        .db
+        .document_mail(doc, id, &user.full_name)
+        .map(|d| d.attachment_name)
+        .unwrap_or_else(|_| format!("{}.html", doc.label()));
+    let m = NewMail {
+        user: Some(user.id),
+        record: format!("{} #{id}", doc.label()),
+        to,
+        cc,
+        bcc,
+        reply_to,
+        subject: subject.trim().to_string(),
+        body,
+        attachment_name,
+        attachment: (!attachment.is_empty()).then(|| attachment.into_bytes()),
+    };
+    let app = app.clone();
+    tokio::spawn(async move {
+        if let Err(e) = app.queue_mail(m).await {
+            app.events.error(format!("An e-mail could not be queued: {e}"));
+        }
+    });
+}
+
+/// Run a command for the server itself (a daily job, a password link): as
+/// `as_user`, without checking permissions, saved like every change. Holds
+/// the data exclusively while it runs.
+pub async fn run_system(app: &App, cmd: Command, as_user: &str) -> Result<Outcome, String> {
+    let mut guard = app.data.write().await;
+    let data = &mut *guard;
+    if data.broken.is_some() {
+        return Err(MAINTENANCE.into());
+    }
+    let event = webhooks::event_of(&cmd);
+    let env = Envelope { user: as_user.to_string(), now: now(), cmd };
+    let (outcome, undo) = data.db.execute_system(env)?;
+    let settings_changed = data.db.settings != *undo.before().settings();
+    let released = released_files(undo.before(), &data.db);
+    let none: Vec<FileContent> = Vec::new();
+    let file_changes = pg::FileChanges { new: &none, released: &released };
+    let next = data.rev + 1;
+    match data.store.write(&data.db, next, None, Some(undo.before()), file_changes).await {
+        Ok(Some(keys)) => {
+            data.saved(keys, next);
+            if settings_changed {
+                data.changed_at.insert(settings_key(), next);
+            }
+        }
+        Ok(None) => {}
+        Err(e) => save_failed(app, data, e, undo, next, false).await.map_err(|(_, msg)| msg)?,
+    }
+    if let Some(event) = &event {
+        app.announce(event, &outcome, &data.db, as_user);
+    }
+    Ok(outcome)
 }
 
 /// The outcome of the first run of a repeated request (`None`: a new request).

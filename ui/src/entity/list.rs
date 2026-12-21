@@ -248,6 +248,7 @@ pub fn EntityPage(
                         <span class="hide-sm">"Import"</span>
                     </button>
                 })}
+                {(kind == EntityKind::Bill && creatable).then(|| crate::einvoice::import_button(st))}
                 {creatable.then(|| view! {
                     <button class="btn primary" on:click=new_click>
                         <Icon name="plus"/>

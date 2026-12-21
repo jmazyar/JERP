@@ -61,7 +61,7 @@ str_enum!(
         Customer, Contact, Lead, Opportunity, Activity, Case, Campaign, SalesOrder,
         Contract, PriceList, ReturnOrder, Quota, Article,
         Vendor, PurchaseOrder, Requisition,
-        Product, Warehouse, StockMove, Transfer,
+        Product, Warehouse, StockMove, Transfer, Delivery, Receipt, StockCount, VendorPrice,
         Bom, WorkOrder, Inspection, Equipment, MaintenanceOrder,
         Account, CostCenter, JournalEntry, Invoice, Bill, Payment, BankTransaction, Budget,
         Asset,
@@ -110,7 +110,16 @@ str_enum!(Role { Employee, Admin, Manager, Accountant, Sales, Purchasing, Wareho
 str_enum!(AccountKind { Asset, Liability, Equity, Income, Expense });
 str_enum!(DocStatus { Draft, Posted, Cancelled });
 str_enum!(InvoiceStatus { Draft, Posted, Partial, Paid, Cancelled });
-str_enum!(OrderStatus { Quotation, Confirmed, Delivered, Invoiced, Cancelled });
+str_enum!(
+    /// A quotation becomes an order when it is confirmed; it runs out
+    /// (`Expired`) after its validity date, and a revised quotation replaces
+    /// the version before it (`Superseded`).
+    OrderStatus { Quotation, Confirmed, Delivered, Invoiced, Cancelled, Expired, Superseded }
+);
+str_enum!(
+    /// What an address of a customer is for.
+    AddressKind { Billing, Shipping, Other }
+);
 str_enum!(PoStatus { Draft, Ordered, Received, Billed, Cancelled });
 // CRM
 str_enum!(LeadStatus { New, Working, Nurturing, Qualified, Unqualified, Converted });
@@ -124,7 +133,44 @@ str_enum!(CaseOrigin { Email, Phone, Web, Chat, InPerson });
 str_enum!(CampaignKind { Email, Event, Webinar, Advertising, Social, Referral });
 str_enum!(CampaignStatus { Planned, Active, Completed, Aborted });
 str_enum!(ProductKind { Stockable, Service, Consumable });
-str_enum!(MoveKind { Adjustment, Receipt, Delivery, Production, Consumption, Transfer, Return });
+str_enum!(MoveKind {
+    Adjustment, Receipt, Delivery, Production, Consumption, Transfer, Return,
+    /// Goods sent back to a vendor (out of stock at the received cost).
+    VendorReturn,
+    /// The differences of a stock count, posted together.
+    Count,
+    /// A landed cost (freight, duty) added to the goods still in stock: the
+    /// same quantity out at the old and in at the new average cost.
+    Revaluation,
+});
+str_enum!(
+    /// A delivery or goods receipt: being prepared, done (stock moved and
+    /// posted), or cancelled before it was done.
+    ShipStatus { Draft, Done, Cancelled }
+);
+str_enum!(
+    /// A stock count: counting (the expected quantities are a snapshot),
+    /// posted, or cancelled.
+    CountStatus { Counting, Posted, Cancelled }
+);
+str_enum!(
+    /// What is invoiced of a sales order: what was delivered, or what was
+    /// ordered (also before it is delivered).
+    InvoicePolicy { Delivered, Ordered }
+);
+str_enum!(
+    /// Confirming an order for more than is available (on hand less what
+    /// other confirmed orders reserve): warn, refuse, or do not check.
+    AvailabilityRule { Warn, Refuse, Ignore }
+);
+str_enum!(
+    /// How a landed cost (freight, duty) is shared between the received goods.
+    LandedSplit { ByValue, ByQuantity }
+);
+str_enum!(
+    /// Whether a product's stock is kept by lot (batch) or by serial number.
+    Tracking { None, Lot, Serial }
+);
 str_enum!(
     /// A stock transfer: a draft, goods on the way (shipped, not received
     /// yet), done, or a shipment taken back before it arrived.
@@ -197,6 +243,29 @@ str_enum!(TaskStatus { Todo, InProgress, Review, Done });
 str_enum!(Priority { Medium, Low, High, Urgent });
 str_enum!(AssetStatus { Active, Disposed });
 str_enum!(PaymentDirection { Incoming, Outgoing });
+str_enum!(
+    /// What settled an invoice or bill: money through a bank, cash or card
+    /// account, an early-payment discount, a written-off remainder, or the
+    /// customer's credit (an unapplied payment set against it).
+    PaymentKind { Bank, Discount, WriteOff, Credit }
+);
+str_enum!(
+    /// A bank account of the company, a cash box, a credit card, or money
+    /// in transit between two of them.
+    BankAccountKind { Bank, Cash, Card, Transit }
+);
+str_enum!(
+    /// SEPA direct debit scheme: CORE (consumers and businesses) or B2B.
+    MandateScheme { Core, B2b }
+);
+str_enum!(
+    /// The next collection under a SEPA mandate: the first one, or a recurring one.
+    MandateSequence { First, Recurring }
+);
+str_enum!(
+    /// The layout of a bank statement file.
+    StatementFormat { Csv, Camt053, Mt940 }
+);
 // finance, supply chain, maintenance, service, HR additions
 str_enum!(BankStatus { Unmatched, Matched, Booked });
 str_enum!(ReturnStatus { Draft, Received, Credited, Cancelled });
@@ -288,6 +357,9 @@ pub struct Settings {
     /// Stock transfers go in two steps: shipped (the goods are in transit)
     /// and received. Off: one step, the goods move at once.
     pub transfers_in_transit: bool,
+    /// Deliveries, receipts, invoicing, matching of vendor bills, stock
+    /// reservation, landed costs, counts and quarantine.
+    pub stock: StockSettings,
 
     // Document numbers. Invoices, credit notes and bills get theirs when they
     // are posted, from a sequence without gaps per type (and year).
@@ -319,9 +391,59 @@ pub struct Settings {
     pub tax: crate::tax::TaxSettings,
     /// The company's legal details, printed on invoices and sent in e-invoices.
     pub legal: crate::tax::LegalSettings,
+    /// Sales and CRM: customer and vendor numbers, quote validity, pipeline
+    /// stages, document languages and how long personal data is kept.
+    pub sales: crate::customers::SalesSettings,
     /// After Start fresh: the administrator still has to enter the
     /// company's details (and choose their own password).
     pub setup_pending: bool,
+    /// Finance: bank accounts, payment terms, dunning, bank matching, the
+    /// fiscal year, accounts per role, asset classes and recurring entries.
+    pub finance: crate::accounting::FinanceSettings,
+}
+
+/// Company settings for the flow of goods.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StockSettings {
+    /// Invoice what was delivered (default) or what was ordered.
+    pub invoice_policy: InvoicePolicy,
+    /// How much more than ordered may be delivered, in % of the ordered quantity.
+    pub over_delivery_pct: f64,
+    /// How much more than ordered may be received, in % of the ordered quantity.
+    pub over_receipt_pct: f64,
+    /// How much more than received may be billed, in % of the received quantity.
+    pub bill_quantity_tolerance_pct: f64,
+    /// A billed price this far (in %) from the order price is booked to
+    /// purchase price variances; further off, the bill needs an approver.
+    pub price_tolerance_pct: f64,
+    /// Confirming an order beyond the available stock.
+    pub availability: AvailabilityRule,
+    /// How landed costs are shared out, unless the bill says otherwise.
+    pub landed_split: LandedSplit,
+    /// No stock moves in a warehouse while it is being counted.
+    pub freeze_during_count: bool,
+    /// Received goods wait in quarantine until their incoming inspection passes.
+    pub quarantine_receipts: bool,
+    /// Lots that expire within this many days are shown as expiring.
+    pub expiry_warning_days: u32,
+}
+
+impl Default for StockSettings {
+    fn default() -> Self {
+        Self {
+            invoice_policy: InvoicePolicy::Delivered,
+            over_delivery_pct: 0.0,
+            over_receipt_pct: 0.0,
+            bill_quantity_tolerance_pct: 0.0,
+            price_tolerance_pct: 5.0,
+            availability: AvailabilityRule::Warn,
+            landed_split: LandedSplit::ByValue,
+            freeze_during_count: true,
+            quarantine_receipts: false,
+            expiry_warning_days: 30,
+        }
+    }
 }
 
 /// Who has to approve expenses or purchase requests above an amount.
@@ -382,6 +504,7 @@ impl Default for Settings {
             credit_rule: CreditRule::Warn,
             managers_approve_any_leave: false,
             transfers_in_transit: false,
+            stock: StockSettings::default(),
             invoice_number_format: DEFAULT_INVOICE_NUMBER.into(),
             credit_note_number_format: DEFAULT_CREDIT_NOTE_NUMBER.into(),
             bill_number_format: DEFAULT_BILL_NUMBER.into(),
@@ -396,7 +519,9 @@ impl Default for Settings {
             hr: Default::default(),
             tax: Default::default(),
             legal: Default::default(),
+            sales: Default::default(),
             setup_pending: false,
+            finance: Default::default(),
         }
     }
 }
@@ -490,6 +615,10 @@ pub struct JournalEntry {
     /// The entry that reversed this one. A reversed entry stays in the books
     /// together with its mirror image, so both cancel out.
     pub reversed_by: Option<Id>,
+    /// An accrual: when it is posted, its mirror image is posted on the
+    /// first day of the next month.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto_reverse: bool,
 }
 
 impl JournalEntry {
@@ -534,9 +663,33 @@ pub struct DocLine {
     /// Invoices and bills: the project the line is for (none: the invoice's).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_id: Option<Id>,
+    /// The unit the quantity and price are in (empty: the product's stock
+    /// unit), for example a box of 12.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub unit: String,
+    /// Stock units in one `unit` (0: 1), set from the product when the
+    /// document is saved.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unit_factor: f64,
+}
+
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
 }
 
 impl DocLine {
+    /// Stock units in one unit of the line.
+    pub fn factor(&self) -> f64 {
+        if self.unit_factor > 0.0 {
+            self.unit_factor
+        } else {
+            1.0
+        }
+    }
+    /// The quantity in the product's stock unit.
+    pub fn stock_quantity(&self) -> f64 {
+        self.quantity * self.factor()
+    }
     pub fn subtotal(&self) -> f64 {
         crate::money::line_net(self.quantity, self.unit_price, self.discount_pct)
     }
@@ -588,6 +741,60 @@ pub struct Invoice {
     /// The buyer's reference for e-invoices (for public authorities their
     /// routing ID). Taken from the customer when empty.
     pub buyer_reference: String,
+    /// The customer's own reference (their purchase order number).
+    pub customer_reference: String,
+    /// The person at the customer the invoice is for.
+    pub contact_id: Option<Id>,
+    /// The salesperson (none: the order's, else the customer's owner).
+    pub owner_id: Option<Id>,
+    /// Bill-to and ship-to addresses as printed, copied from the customer's
+    /// addresses when the document is made, so later changes of the customer
+    /// do not change an issued document.
+    pub billing_address: String,
+    pub ship_address: String,
+    /// The payment term (its code in Company settings → Finance; empty: the
+    /// customer's, else the company's default) and the early-payment
+    /// discounts it gives: `early_pct` % if paid by `early_until`, a second
+    /// tier `early2_pct` % by `early2_until`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub payment_term: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub early_pct: f64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub early_until: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub early2_pct: f64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub early2_until: String,
+    /// Paid by SEPA direct debit (the customer's mandate); when it was
+    /// collected (put in a direct debit file).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub direct_debit: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub collected_on: String,
+    /// Revenue of a service period spread over its months (deferred
+    /// revenue), when the company settings say so.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deferrals: Vec<Deferral>,
+    /// The entry that moved the deferred revenue out of the revenue accounts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deferral_journal_id: Option<Id>,
+}
+
+/// One month's share of deferred revenue.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Deferral {
+    /// `YYYY-MM`
+    pub period: String,
+    pub account_id: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_center_id: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<Id>,
+    pub amount: f64,
+    /// The entry that released it (none: not yet).
+    pub journal_id: Option<Id>,
 }
 
 impl Invoice {
@@ -633,6 +840,47 @@ pub struct Bill {
     pub service_date: String,
     pub service_from: String,
     pub service_to: String,
+    /// The date on the vendor's invoice (`date` is the posting date).
+    pub vendor_invoice_date: String,
+    /// Of a bill entered from a goods receipt: that receipt.
+    pub receipt_id: Option<Id>,
+    /// Who approved prices beyond the company's tolerance (bills of
+    /// purchase orders); cleared when the lines change.
+    pub variance_approved_by: String,
+    /// Of a bill of a purchase order: the entry that books price
+    /// differences and other charges out of GR/IR clearing.
+    pub match_journal_id: Option<Id>,
+    /// Freight, duty and other landed costs: the goods receipts whose goods
+    /// the bill's costs are added to.
+    pub landed_receipts: Vec<LandedLine>,
+    /// How they are shared: "ByValue", "ByQuantity" (empty: company settings).
+    pub landed_split: String,
+    /// The entry that moved the landed cost into stock (and cost of goods sold).
+    pub landed_journal_id: Option<Id>,
+    /// The payment term and its early-payment discounts (see [`Invoice`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub payment_term: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub early_pct: f64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub early_until: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub early2_pct: f64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub early2_until: String,
+    /// Not to be paid for now (disputed): left out of payment runs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub payment_block: bool,
+    /// When the bill was put into a payment file.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub payment_run: String,
+}
+
+/// A goods receipt a landed cost is added to.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LandedLine {
+    pub receipt_id: Option<Id>,
 }
 
 impl Bill {
@@ -668,6 +916,43 @@ pub struct Payment {
     pub method: String,
     pub reference: String,
     pub journal_id: Option<Id>,
+    /// The company's bank, cash or card account (its code in Company
+    /// settings → Finance; empty: the default bank account).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bank_account: String,
+    /// Money (Bank), or a settlement without money: an early-payment
+    /// discount, a write-off, or customer credit set against the invoice.
+    pub kind: PaymentKind,
+    /// Of an unapplied payment, a reversal or a refund: the customer or vendor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub customer_id: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor_id: Option<Id>,
+    /// Of an unapplied customer payment (customer credit, account 2150):
+    /// what of it was set against invoices since.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub applied: f64,
+    /// The payment that reversed this one (it no longer settles its document).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reversed_by_payment: Option<Id>,
+    /// Of a reversal: the payment it reverses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reverses_payment: Option<Id>,
+}
+
+impl Payment {
+    /// Money that moved through a bank, cash or card account.
+    pub fn is_bank(&self) -> bool {
+        self.kind == PaymentKind::Bank
+    }
+    /// Whether it still settles its document (it was not reversed).
+    pub fn settles(&self) -> bool {
+        self.reversed_by_payment.is_none()
+    }
+    /// What the customer or vendor really paid (not a discount or write-off).
+    pub fn received(&self) -> bool {
+        matches!(self.kind, PaymentKind::Bank | PaymentKind::Credit) && self.settles()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -687,6 +972,22 @@ pub struct Asset {
     pub assigned_to: Option<Id>,
     pub status: AssetStatus,
     pub notes: String,
+    /// The asset class (Company settings → Finance): its accounts and useful life.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub asset_class: String,
+    /// The bill (and its line, from 0) the asset was bought with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bill_id: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bill_line: Option<u32>,
+    /// Sold or scrapped: when, for how much (net), and the entry that took
+    /// it out of the books.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub disposed_on: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub proceeds: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disposal_journal_id: Option<Id>,
 }
 
 impl Asset {
@@ -735,6 +1036,107 @@ pub struct Customer {
     /// The reference the customer wants on e-invoices (for public
     /// authorities their routing ID).
     pub buyer_reference: String,
+    /// The customer number, given from the format in Company settings when
+    /// empty.
+    pub number: String,
+    /// Billing, shipping and other addresses (the default of each kind is
+    /// used on new documents; without any, the address above).
+    pub addresses: Vec<Address>,
+    /// The language of printed documents and e-mails (`en`, `de`; empty: the
+    /// company's default).
+    pub language: String,
+    /// The payment term (its code in Company settings → Finance; empty: the
+    /// company's default).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub payment_term: String,
+    /// The customer pays by SEPA direct debit under the mandate they signed
+    /// (see [`SepaMandate`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mandate_active: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mandate_reference: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mandate_signed_on: String,
+    pub mandate_scheme: MandateScheme,
+    pub mandate_sequence: MandateSequence,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mandate_iban: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mandate_bic: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mandate_holder: String,
+}
+
+impl Customer {
+    /// The customer's direct debit mandate.
+    pub fn mandate(&self) -> SepaMandate {
+        SepaMandate {
+            active: self.mandate_active,
+            reference: self.mandate_reference.clone(),
+            signed_on: self.mandate_signed_on.clone(),
+            scheme: self.mandate_scheme,
+            sequence: self.mandate_sequence,
+            iban: self.mandate_iban.clone(),
+            bic: self.mandate_bic.clone(),
+            holder: self.mandate_holder.clone(),
+        }
+    }
+}
+
+/// A SEPA direct debit mandate the customer signed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SepaMandate {
+    /// Invoices of the customer are collected by direct debit.
+    pub active: bool,
+    /// The mandate reference (unique per creditor).
+    pub reference: String,
+    /// When the customer signed it (`YYYY-MM-DD`).
+    pub signed_on: String,
+    pub scheme: MandateScheme,
+    /// First or recurring: set to recurring after the first collection.
+    pub sequence: MandateSequence,
+    /// The customer's account.
+    pub iban: String,
+    pub bic: String,
+    /// The account holder, when not the customer.
+    pub holder: String,
+}
+
+impl SepaMandate {
+    pub fn is_empty(&self) -> bool {
+        *self == SepaMandate::default()
+    }
+}
+
+/// An address of a customer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Address {
+    pub kind: AddressKind,
+    /// The recipient or a name for the address ("Warehouse Hamburg").
+    pub name: String,
+    pub street: String,
+    pub postcode: String,
+    pub city: String,
+    pub country: String,
+    /// The default address of its kind.
+    pub is_default: bool,
+}
+
+impl Address {
+    /// The address as printed, one part per line.
+    pub fn text(&self, company: &str) -> String {
+        let place = format!("{} {}", self.postcode.trim(), self.city.trim()).trim().to_string();
+        let mut lines: Vec<&str> = Vec::new();
+        let name = if self.name.trim().is_empty() { company.trim() } else { self.name.trim() };
+        for l in [name, self.street.trim(), place.as_str(), self.country.trim()] {
+            if !l.is_empty() {
+                lines.push(l);
+            }
+        }
+        lines.join("\n")
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -752,6 +1154,28 @@ pub struct SalesOrder {
     /// The CRM opportunity this quote was created from.
     pub opportunity_id: Option<Id>,
     pub notes: String,
+    /// Where the goods go (empty: the customer's address).
+    pub ship_address: String,
+    /// The rest of a partly delivered order will not be delivered (the
+    /// back order was closed).
+    pub back_order_closed: bool,
+    /// The customer's own reference (their purchase order number).
+    pub customer_reference: String,
+    /// The person at the customer the quote or order is for.
+    pub contact_id: Option<Id>,
+    /// The salesperson (none: the customer's owner, else who entered it).
+    pub owner_id: Option<Id>,
+    /// Bill-to address as printed, copied from the customer's default
+    /// billing address (see [`Invoice::billing_address`]).
+    pub billing_address: String,
+    /// A quotation is valid until this day; then it expires.
+    pub valid_until: String,
+    /// The version of a revised quotation (1 for the first).
+    pub version: u32,
+    /// A revised quotation: the version it replaces, and of a replaced one
+    /// the version that replaced it.
+    pub supersedes_id: Option<Id>,
+    pub superseded_by_id: Option<Id>,
 }
 
 // ────────────────────────────── CRM ──────────────────────────────
@@ -788,6 +1212,13 @@ pub struct Lead {
     pub customer_id: Option<Id>,
     pub contact_id: Option<Id>,
     pub opportunity_id: Option<Id>,
+    /// Consent to keep and use the person's data: when, how it was given
+    /// (web form, event, phone …) and for what.
+    pub consent_on: String,
+    pub consent_source: String,
+    pub consent_purpose: String,
+    /// Personal data removed on this day (it stays for statistics).
+    pub anonymized_on: String,
 }
 
 impl Lead {
@@ -813,6 +1244,12 @@ pub struct Contact {
     pub email_opt_out: bool,
     pub owner_id: Option<Id>,
     pub notes: String,
+    /// Consent to keep and use the person's data (see [`Lead::consent_on`]).
+    pub consent_on: String,
+    pub consent_source: String,
+    pub consent_purpose: String,
+    /// Personal data removed on this day.
+    pub anonymized_on: String,
 }
 
 impl Contact {
@@ -909,6 +1346,16 @@ pub struct Activity {
     pub opportunity_id: Option<Id>,
     pub case_id: Option<Id>,
     pub notes: String,
+    /// When the owner is reminded (`YYYY-MM-DDTHH:MM`; empty: no reminder).
+    /// The reminder shows among their notifications from then on, until the
+    /// activity is done.
+    pub remind_at: String,
+    /// Meetings: the contacts taking part (the main contact is `contact_id`).
+    pub attendee_ids: Vec<Id>,
+    /// Meetings: colleagues taking part.
+    pub attendee_user_ids: Vec<Id>,
+    /// Meetings: where (an address, a room or a video link).
+    pub location: String,
 }
 
 /// A customer service request.
@@ -988,6 +1435,16 @@ pub struct Vendor {
     pub tax_position: crate::tax::TaxPosition,
     /// Where the vendor's bills are booked when their lines name no account.
     pub expense_account_id: Option<Id>,
+    /// The vendor number, given from the format in Company settings when empty.
+    pub number: String,
+    /// The vendor's bank account, for SEPA credit transfers.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub iban: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bic: String,
+    /// The payment term (its code in Company settings → Finance).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub payment_term: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1003,6 +1460,9 @@ pub struct PurchaseOrder {
     pub lines: Vec<DocLine>,
     pub bill_id: Option<Id>,
     pub notes: String,
+    /// The rest of a partly received order will not come (the back order
+    /// was closed).
+    pub back_order_closed: bool,
 }
 
 // ─────────────────────────── inventory ───────────────────────────
@@ -1032,6 +1492,28 @@ pub struct Product {
     /// Where its sales and purchases are booked (none: the standard accounts).
     pub revenue_account_id: Option<Id>,
     pub expense_account_id: Option<Id>,
+    /// Stock kept by lot or by serial number.
+    pub tracking: Tracking,
+    /// Other units it is bought or sold in, with how many stock units each holds.
+    pub units: Vec<ProductUnit>,
+    /// The unit of purchase and sales lines (empty: the stock unit).
+    pub purchase_unit: String,
+    pub sales_unit: String,
+    /// Planning: stock to keep at least, the smallest order, and the
+    /// multiple orders are rounded up to (all in stock units, 0: none).
+    pub safety_stock: f64,
+    pub min_order_qty: f64,
+    pub order_multiple: f64,
+}
+
+/// Another unit of a product: `factor` stock units in one `unit`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProductUnit {
+    pub unit: String,
+    pub factor: f64,
+    /// The barcode on the package of this unit.
+    pub barcode: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1055,6 +1537,18 @@ pub struct StockMove {
     pub unit_cost: f64,
     pub kind: MoveKind,
     pub reference: String,
+    /// The lot or serial number (products tracked by lot or serial).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lot: String,
+    /// When the lot expires.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub expiry_date: String,
+    /// The bin (storage location) in the warehouse.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bin: String,
+    /// The delivery, goods receipt or count that moved the goods.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub document: String,
 }
 
 /// A product and quantity moved by a stock transfer.
@@ -1088,6 +1582,139 @@ pub struct Transfer {
     pub reverses_id: Option<Id>,
     /// The counter-transfer that took this one back.
     pub reversed_by_id: Option<Id>,
+    pub notes: String,
+}
+
+/// A line of a delivery or goods receipt: how much of an order line goes
+/// out or comes in, in the order line's unit, with its lot and bin.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShipLine {
+    /// The order line (position on the order, from 0). None: a product
+    /// not on the order (only on drafts; refused when done).
+    pub order_line: Option<u32>,
+    pub product_id: Option<Id>,
+    pub description: String,
+    pub quantity: f64,
+    /// The order line's unit (empty: the stock unit) and stock units in one.
+    pub unit: String,
+    pub unit_factor: f64,
+    /// Lot or serial number(s): several serial numbers separated by commas
+    /// or spaces, one per piece.
+    pub lot: String,
+    pub expiry_date: String,
+    pub bin: String,
+    /// Of a done goods receipt line: the cost of one stock unit.
+    pub unit_cost: f64,
+}
+
+impl ShipLine {
+    /// The quantity in the product's stock unit.
+    pub fn stock_quantity(&self) -> f64 {
+        self.quantity * if self.unit_factor > 0.0 { self.unit_factor } else { 1.0 }
+    }
+}
+
+/// Goods sent to a customer for a sales order: a delivery note. Several
+/// deliveries may ship one order bit by bit; what is left is the back order.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Delivery {
+    pub id: Id,
+    pub number: String,
+    pub sales_order_id: Option<Id>,
+    pub customer_id: Option<Id>,
+    pub date: String,
+    pub warehouse_id: Option<Id>,
+    pub status: ShipStatus,
+    /// Where the goods go (printed on the delivery note).
+    pub ship_address: String,
+    pub carrier: String,
+    pub tracking_number: String,
+    pub lines: Vec<ShipLine>,
+    pub notes: String,
+}
+
+/// Goods received for a purchase order, or (`receipt_id` set) sent back to
+/// the vendor from an earlier receipt.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Receipt {
+    pub id: Id,
+    pub number: String,
+    pub purchase_order_id: Option<Id>,
+    pub vendor_id: Option<Id>,
+    pub date: String,
+    pub warehouse_id: Option<Id>,
+    pub status: ShipStatus,
+    /// The vendor's delivery note number.
+    pub vendor_reference: String,
+    /// A return to the vendor: the receipt whose goods go back.
+    pub receipt_id: Option<Id>,
+    /// Of a return of goods already billed: the vendor credit note drafted for it.
+    pub bill_id: Option<Id>,
+    /// The goods were received into quarantine, to wait for their inspection.
+    pub quarantine: bool,
+    pub lines: Vec<ShipLine>,
+    pub journal_id: Option<Id>,
+    pub notes: String,
+}
+
+impl Receipt {
+    /// A return to the vendor rather than a receipt.
+    pub fn is_return(&self) -> bool {
+        self.receipt_id.is_some()
+    }
+}
+
+/// A counted line of a stock count.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CountLine {
+    pub product_id: Option<Id>,
+    pub lot: String,
+    pub bin: String,
+    /// In stock when the count began (a snapshot).
+    pub expected: f64,
+    /// What was counted (none: not counted yet; left as it is).
+    pub counted: Option<f64>,
+}
+
+/// A physical stock count of a warehouse (all products, or one category or bin).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StockCount {
+    pub id: Id,
+    pub number: String,
+    pub date: String,
+    pub warehouse_id: Option<Id>,
+    /// Only products of this category (empty: all).
+    pub category: String,
+    /// Only this bin (empty: all).
+    pub bin: String,
+    pub status: CountStatus,
+    pub lines: Vec<CountLine>,
+    pub journal_id: Option<Id>,
+    pub notes: String,
+}
+
+/// A vendor's price for a product: their item number, price, smallest order
+/// and delivery time.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VendorPrice {
+    pub id: Id,
+    pub vendor_id: Option<Id>,
+    pub product_id: Option<Id>,
+    pub vendor_sku: String,
+    /// Net price of one `unit`.
+    pub price: f64,
+    /// The unit the price is for (empty: the stock unit).
+    pub unit: String,
+    /// The price applies from this quantity (in `unit`).
+    pub min_qty: f64,
+    pub lead_time_days: u32,
+    pub valid_to: String,
     pub notes: String,
 }
 
@@ -1703,6 +2330,22 @@ pub struct BankTransaction {
     pub account_id: Option<Id>,
     pub journal_id: Option<Id>,
     pub notes: String,
+    /// The company's bank account the statement is of (its code; empty: the
+    /// default bank account).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bank_account: String,
+    /// The value date, when the bank gives one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub value_date: String,
+    /// Who paid or was paid, as the bank names them, and their IBAN.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub counterparty: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub counterparty_iban: String,
+    /// Every payment this line settled (one line can pay several invoices
+    /// and bills); `payment_id` is the first of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub payment_ids: Vec<Id>,
 }
 
 /// Planned amount for an account (and optionally a cost center) in a year.
@@ -1898,6 +2541,8 @@ pub struct Inspection {
     pub kind: InspectionKind,
     pub product_id: Option<Id>,
     pub purchase_order_id: Option<Id>,
+    /// The goods receipt it checks (goods in quarantine wait for it).
+    pub receipt_id: Option<Id>,
     pub work_order_id: Option<Id>,
     pub inspector_id: Option<Id>,
     pub sample_size: f64,

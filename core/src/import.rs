@@ -1,6 +1,7 @@
 //! Bringing data over from a previous system: customers, vendors, products
 //! with their opening stock, employees, the chart of accounts, opening
-//! balances, and the invoices and bills still open.
+//! balances, the invoices and bills still open, and the contacts, leads and
+//! opportunities of the CRM.
 //!
 //! [`read_csv`] reads a table with a line of column names (separated by
 //! semicolons, commas or tabs, UTF-8 with or without a byte order mark,
@@ -11,7 +12,8 @@
 //! Columns are found by the field's key or label, or by a common name in
 //! English or German ("Name 1", "USt-IdNr."); other columns are reported and
 //! left out. A row that matches a record (customer and vendor by name or VAT
-//! ID, product by SKU, account by code, employee by e-mail or number)
+//! ID, product by SKU, account by code, employee by e-mail or number,
+//! contact and lead by e-mail or name, opportunity by number or name)
 //! updates it instead of adding a second one.
 //!
 //! Receivables, payables and stock are control accounts (see
@@ -53,10 +55,13 @@ pub enum ImportKind {
     OpeningBalances,
     OpenInvoices,
     OpenBills,
+    Contacts,
+    Leads,
+    Opportunities,
 }
 
 impl ImportKind {
-    pub const ALL: [ImportKind; 8] = [
+    pub const ALL: [ImportKind; 11] = [
         ImportKind::Customers,
         ImportKind::Vendors,
         ImportKind::Products,
@@ -65,6 +70,9 @@ impl ImportKind {
         ImportKind::OpeningBalances,
         ImportKind::OpenInvoices,
         ImportKind::OpenBills,
+        ImportKind::Contacts,
+        ImportKind::Leads,
+        ImportKind::Opportunities,
     ];
 
     pub fn label(self) -> &'static str {
@@ -77,6 +85,9 @@ impl ImportKind {
             ImportKind::OpeningBalances => "Opening balances",
             ImportKind::OpenInvoices => "Open customer invoices",
             ImportKind::OpenBills => "Open vendor bills",
+            ImportKind::Contacts => "Contacts",
+            ImportKind::Leads => "Leads",
+            ImportKind::Opportunities => "Opportunities",
         }
     }
 
@@ -91,6 +102,9 @@ impl ImportKind {
             ImportKind::OpeningBalances => "opening-balances",
             ImportKind::OpenInvoices => "open-invoices",
             ImportKind::OpenBills => "open-bills",
+            ImportKind::Contacts => "contacts",
+            ImportKind::Leads => "leads",
+            ImportKind::Opportunities => "opportunities",
         }
     }
 
@@ -109,6 +123,9 @@ impl ImportKind {
             ImportKind::OpeningBalances => ("opening balance", "opening balances"),
             ImportKind::OpenInvoices => ("open invoice", "open invoices"),
             ImportKind::OpenBills => ("open bill", "open bills"),
+            ImportKind::Contacts => ("contact", "contacts"),
+            ImportKind::Leads => ("lead", "leads"),
+            ImportKind::Opportunities => ("opportunity", "opportunities"),
         };
         format!("{n} {}", if n == 1 { one } else { many })
     }
@@ -124,6 +141,9 @@ impl ImportKind {
             ImportKind::OpeningBalances => EntityKind::JournalEntry,
             ImportKind::OpenInvoices => EntityKind::Invoice,
             ImportKind::OpenBills => EntityKind::Bill,
+            ImportKind::Contacts => EntityKind::Contact,
+            ImportKind::Leads => EntityKind::Lead,
+            ImportKind::Opportunities => EntityKind::Opportunity,
         }
     }
 
@@ -149,6 +169,9 @@ impl ImportKind {
             EntityKind::JournalEntry => &[ImportKind::OpeningBalances],
             EntityKind::Invoice => &[ImportKind::OpenInvoices],
             EntityKind::Bill => &[ImportKind::OpenBills],
+            EntityKind::Contact => &[ImportKind::Contacts],
+            EntityKind::Lead => &[ImportKind::Leads],
+            EntityKind::Opportunity => &[ImportKind::Opportunities],
             _ => &[],
         }
     }
@@ -180,6 +203,13 @@ impl ImportKind {
             ImportKind::OpenBills => {
                 "Bills you have not paid yet, with the amount still open and the vendor's invoice number. They are posted against account 3900 Opening balance, so payments work as for any bill."
             }
+            ImportKind::Contacts => {
+                "One row per person, matched by e-mail, else by name at the same customer. The customer (by name, VAT ID or customer number) must exist: import the customers first."
+            }
+            ImportKind::Leads => "One row per lead, matched by e-mail, else by name and company. Converted leads come in as customers and contacts instead.",
+            ImportKind::Opportunities => {
+                "One row per deal, matched by number, else by name at the same customer. The customer must exist; the contact and the owner (user name or full name) are optional."
+            }
         }
     }
 
@@ -207,6 +237,21 @@ impl ImportKind {
         };
         let terms = || col("payment_terms_days", "Payment terms (days)", C::Int, &["paymentterms", "terms", "zahlungsziel", "netdays"]);
         let notes = || col("notes", "Notes", C::Text, &["note", "comment", "comments", "remarks", "bemerkung", "bemerkungen", "notiz"]);
+        let person = || {
+            vec![
+                col("first_name", "First name", C::Text, &["firstname", "givenname", "forename", "vorname"]),
+                col("last_name", "Last name", C::Text, &["lastname", "surname", "familyname", "nachname"]),
+                col("full_name", "Full name", C::Link, &["name", "contactname", "fullname"]).alt(),
+            ]
+        };
+        let consent = || {
+            [
+                col("consent_on", "Consent date", C::Date, &["consentdate", "consentgiven", "optindate", "einwilligungsdatum"]),
+                col("consent_source", "Consent source", C::Text, &["consentsource", "optinsource", "einwilligungsquelle"]),
+                col("consent_purpose", "Consent purpose", C::Text, &["consentpurpose", "einwilligungszweck"]),
+            ]
+        };
+        let owner = || col("owner", "Owner", C::Link, &["salesperson", "assignedto", "responsible", "verantwortlich", "betreuer", "vertriebsmitarbeiter"]);
         let due = || col("due_date", "Due date", C::Date, &["due", "duedate", "falligkeit", "faelligkeit", "falligam", "faelligam", "zahlbarbis"]);
         let open = || {
             col("amount", "Open amount", C::Num, &[
@@ -318,6 +363,61 @@ impl ImportKind {
                 open(),
                 notes(),
             ],
+            ImportKind::Contacts => {
+                let mut v = person();
+                v.extend([
+                    col("customer", "Customer", C::Link, &[
+                        "company", "companyname", "account", "accountname", "customername", "organization", "organisation", "firma", "kunde", "kundenname",
+                    ]),
+                    col("job_title", "Job title", C::Text, &["title", "position", "jobtitle", "funktion"]),
+                    col("department", "Department", C::Text, &["dept", "abteilung"]),
+                    col("email", "E-mail", C::Text, &["mail", "emailaddress", "emailadresse"]),
+                    col("phone", "Phone", C::Text, &["telephone", "tel", "telefon", "phonenumber", "businessphone"]),
+                    col("mobile", "Mobile", C::Text, &["mobilephone", "cell", "cellphone", "handy", "mobil"]),
+                    col("email_opt_out", "No e-mails", C::Bool, &["emailoptout", "optout", "donotemail", "unsubscribed"]),
+                    owner(),
+                ]);
+                v.extend(consent());
+                v.push(notes());
+                v
+            }
+            ImportKind::Leads => {
+                let mut v = person();
+                v.extend([
+                    col("company", "Company", C::Text, &["companyname", "organization", "organisation", "account", "firma", "firmenname"]),
+                    col("job_title", "Job title", C::Text, &["title", "position", "jobtitle", "funktion"]),
+                    col("email", "E-mail", C::Text, &["mail", "emailaddress", "emailadresse"]),
+                    col("phone", "Phone", C::Text, &["telephone", "tel", "telefon", "phonenumber", "mobile"]),
+                    col("website", "Website", C::Text, &["web", "url", "homepage", "internet"]),
+                    col("city", "City", C::Text, &["town", "ort", "stadt"]),
+                    col("country", "Country", C::Text, &["land", "countrycode"]),
+                    col("industry", "Industry", C::Text, &["branche", "sector"]),
+                    col("source", "Source", C::Choice(LEAD_SOURCES), &["leadsource", "quelle", "herkunft"]),
+                    col("status", "Status", C::Choice(LEAD_STATUSES), &["leadstatus"]),
+                    col("rating", "Rating", C::Choice(RATINGS), &["bewertung", "temperature"]),
+                    col("estimated_value", "Estimated value", C::Num, &["value", "potential", "wert", "potenzial"]),
+                    owner(),
+                ]);
+                v.extend(consent());
+                v.push(col("description", "Description", C::Text, &["notes", "note", "comment", "comments", "beschreibung", "bemerkung"]));
+                v
+            }
+            ImportKind::Opportunities => vec![
+                col("number", "Number", C::Text, &["opportunitynumber", "opportunityid", "dealnumber", "dealid", "nr"]),
+                col("name", "Name", C::Text, &["opportunity", "opportunityname", "deal", "dealname", "subject", "bezeichnung", "titel"]).req(),
+                col("customer", "Customer", C::Link, &["account", "accountname", "company", "customername", "organization", "kunde", "kundenname", "firma"])
+                    .req(),
+                col("contact", "Contact", C::Link, &["contactname", "contactperson", "ansprechpartner"]),
+                col("stage", "Stage", C::Choice(OPP_STAGES), &["phase", "salesstage", "dealstage", "status"]),
+                col("amount", "Amount", C::Num, &["value", "dealvalue", "expectedrevenue", "betrag", "wert", "volumen"]),
+                col("probability", "Probability %", C::Num, &["chance", "wahrscheinlichkeit"]),
+                col("close_date", "Close date", C::Date, &["closedate", "expectedclose", "expectedclosedate", "abschlussdatum"]).req(),
+                col("source", "Source", C::Choice(LEAD_SOURCES), &["leadsource", "quelle", "herkunft"]),
+                col("next_step", "Next step", C::Text, &["nextstep", "nachsterschritt", "naechsterschritt"]),
+                col("lost_reason", "Lost reason", C::Text, &["lostreason", "reasonlost", "verlustgrund"]),
+                owner(),
+                col("description", "Description", C::Text, &["notes", "note", "comment", "comments", "beschreibung", "bemerkung"]),
+            ],
         }
     }
 
@@ -423,6 +523,60 @@ const EMPLOYEE_STATUSES: &[(&str, &str)] = &[
     ("inactive", "Terminated"),
     ("former", "Terminated"),
     ("ausgeschieden", "Terminated"),
+];
+
+const LEAD_SOURCES: &[(&str, &str)] = &[
+    ("web", "Website"),
+    ("webform", "Website"),
+    ("online", "Website"),
+    ("empfehlung", "Referral"),
+    ("tradeshow", "Event"),
+    ("messe", "Event"),
+    ("veranstaltung", "Event"),
+    ("kampagne", "Campaign"),
+    ("email", "Campaign"),
+    ("coldcall", "ColdCall"),
+    ("kaltakquise", "ColdCall"),
+    ("phone", "ColdCall"),
+    ("partner", "Partner"),
+    ("reseller", "Partner"),
+    ("sonstige", "Other"),
+];
+
+const LEAD_STATUSES: &[(&str, &str)] = &[
+    ("open", "New"),
+    ("neu", "New"),
+    ("contacted", "Working"),
+    ("inprogress", "Working"),
+    ("inbearbeitung", "Working"),
+    ("nurture", "Nurturing"),
+    ("qualifiziert", "Qualified"),
+    ("disqualified", "Unqualified"),
+    ("junk", "Unqualified"),
+    ("unqualifiziert", "Unqualified"),
+];
+
+const RATINGS: &[(&str, &str)] = &[("heiss", "Hot"), ("heis", "Hot"), ("warm", "Warm"), ("kalt", "Cold")];
+
+const OPP_STAGES: &[(&str, &str)] = &[
+    ("prospect", "Prospecting"),
+    ("lead", "Prospecting"),
+    ("qualify", "Qualification"),
+    ("qualified", "Qualification"),
+    ("needs", "NeedsAnalysis"),
+    ("analysis", "NeedsAnalysis"),
+    ("bedarfsanalyse", "NeedsAnalysis"),
+    ("quote", "Proposal"),
+    ("quotation", "Proposal"),
+    ("angebot", "Proposal"),
+    ("negotiating", "Negotiation"),
+    ("verhandlung", "Negotiation"),
+    ("won", "ClosedWon"),
+    ("closedwon", "ClosedWon"),
+    ("gewonnen", "ClosedWon"),
+    ("lost", "ClosedLost"),
+    ("closedlost", "ClosedLost"),
+    ("verloren", "ClosedLost"),
 ];
 
 const ACCOUNT_KINDS: &[(&str, &str)] = &[
@@ -905,6 +1059,9 @@ impl Sheet {
             ImportKind::Accounts => &["code", "name"],
             ImportKind::OpeningBalances => &["account"],
             ImportKind::OpenInvoices | ImportKind::OpenBills => &["number"],
+            ImportKind::Contacts => &["email", "full_name", "last_name"],
+            ImportKind::Leads => &["email", "full_name", "last_name", "company"],
+            ImportKind::Opportunities => &["number", "name"],
         };
         keys.iter().find_map(|key| self.get(row, key)).unwrap_or_default().to_string()
     }
@@ -1002,6 +1159,9 @@ impl Database {
                 }),
                 ImportKind::OpenInvoices => self.open_invoice(&sheet, row),
                 ImportKind::OpenBills => self.open_bill(&sheet, row),
+                ImportKind::Contacts => self.import_contact(ctx, &user, &sheet, row),
+                ImportKind::Leads => self.import_lead(ctx, &user, &sheet, row),
+                ImportKind::Opportunities => self.import_opportunity(ctx, &user, &sheet, row),
             };
             let result = match done {
                 Ok(d) => {
@@ -1120,6 +1280,121 @@ impl Database {
         s.fill(row, &mut v)?;
         s.postal_code(row, &mut v);
         self.store::<Vendor>(ctx, user, v, found)
+    }
+
+    /// The first and last name of a row: their own columns, or the full name split.
+    fn person_name(s: &Sheet, row: &[String]) -> (String, String) {
+        let (first, last) = (s.get(row, "first_name"), s.get(row, "last_name"));
+        match (first, last, s.get(row, "full_name")) {
+            (None, None, Some(full)) => split_name(full),
+            _ => (first.unwrap_or_default().to_string(), last.unwrap_or_default().to_string()),
+        }
+    }
+
+    /// The customer a cell names: by name, VAT ID or customer number.
+    fn customer_named(&self, who: &str) -> Result<Id, String> {
+        self.customers
+            .iter()
+            .find(|c| same(&c.name, who) || (!c.tax_id.trim().is_empty() && same(&c.tax_id, who)) || (!c.number.is_empty() && same(&c.number, who)))
+            .map(|c| c.id)
+            .ok_or_else(|| format!("Customer '{who}' not found: import the customers first"))
+    }
+
+    /// The user a cell names: by user name, full name or e-mail.
+    fn user_named(&self, who: &str) -> Result<Id, String> {
+        self.users
+            .iter()
+            .find(|u| same(&u.username, who) || same(&u.full_name, who) || (!u.email.trim().is_empty() && same(&u.email, who)))
+            .map(|u| u.id)
+            .ok_or_else(|| format!("Owner '{who}' is not a user of JERP"))
+    }
+
+    /// Owner and consent of a person or deal; the name when it is in the row.
+    fn fill_person(&self, s: &Sheet, row: &[String], v: &mut Value) -> Result<(), String> {
+        let (first, last) = Self::person_name(s, row);
+        if !first.is_empty() {
+            v["first_name"] = json!(first);
+        }
+        if !last.is_empty() {
+            v["last_name"] = json!(last);
+        }
+        if let Some(who) = s.get(row, "owner") {
+            v["owner_id"] = json!(self.user_named(who)?);
+        }
+        Ok(())
+    }
+
+    fn import_contact(&mut self, ctx: &Ctx, user: &User, s: &Sheet, row: &[String]) -> Result<Done, String> {
+        let customer = s.get(row, "customer").map(|c| self.customer_named(c)).transpose()?;
+        let (first, last) = Self::person_name(s, row);
+        if first.is_empty() && last.is_empty() {
+            return Err("A contact needs a name (First name and Last name, or Full name)".into());
+        }
+        let email = s.get(row, "email");
+        let found = email
+            .and_then(|e| self.contacts.iter().find(|c| !c.email.trim().is_empty() && same(&c.email, e)))
+            .or_else(|| self.contacts.iter().find(|c| same(&c.first_name, &first) && same(&c.last_name, &last) && c.customer_id == customer))
+            .map(|c| c.id);
+        let mut v = self.import_base(EntityKind::Contact, found, &ctx.today);
+        s.fill(row, &mut v)?;
+        self.fill_person(s, row, &mut v)?;
+        if let Some(c) = customer {
+            v["customer_id"] = json!(c);
+        }
+        self.store::<Contact>(ctx, user, v, found)
+    }
+
+    fn import_lead(&mut self, ctx: &Ctx, user: &User, s: &Sheet, row: &[String]) -> Result<Done, String> {
+        let (first, last) = Self::person_name(s, row);
+        let company = s.get(row, "company").unwrap_or_default();
+        if first.is_empty() && last.is_empty() && company.is_empty() {
+            return Err("A lead needs a name or a company".into());
+        }
+        if s.get(row, "status").is_some_and(|c| matches!(norm(c).as_str(), "converted" | "konvertiert")) {
+            return Err("Converted leads are not imported: import the customer and the contact instead".into());
+        }
+        let email = s.get(row, "email");
+        let found = email
+            .and_then(|e| self.leads.iter().find(|l| !l.email.trim().is_empty() && same(&l.email, e)))
+            .or_else(|| self.leads.iter().find(|l| same(&l.first_name, &first) && same(&l.last_name, &last) && same(&l.company, company)))
+            .map(|l| l.id);
+        if found.and_then(|id| self.get::<Lead>(id)).is_some_and(|l| l.status == LeadStatus::Converted) {
+            return Err("This lead was converted already: change the customer and contact instead".into());
+        }
+        let mut v = self.import_base(EntityKind::Lead, found, &ctx.today);
+        s.fill(row, &mut v)?;
+        self.fill_person(s, row, &mut v)?;
+        self.store::<Lead>(ctx, user, v, found)
+    }
+
+    fn import_opportunity(&mut self, ctx: &Ctx, user: &User, s: &Sheet, row: &[String]) -> Result<Done, String> {
+        let name = s.get(row, "name").ok_or("Name is required")?;
+        let customer = self.customer_named(s.get(row, "customer").ok_or("Customer is required")?)?;
+        let contact = match s.get(row, "contact") {
+            None => None,
+            Some(who) => Some(
+                self.contacts
+                    .iter()
+                    .find(|c| c.customer_id == Some(customer) && (same(&c.full_name(), who) || (!c.email.trim().is_empty() && same(&c.email, who))))
+                    .map(|c| c.id)
+                    .ok_or_else(|| format!("Contact '{who}' not found at this customer: import the contacts first"))?,
+            ),
+        };
+        let found = s
+            .get(row, "number")
+            .and_then(|n| self.opportunities.iter().find(|o| same(&o.number, n)))
+            .or_else(|| self.opportunities.iter().find(|o| same(&o.name, name) && o.customer_id == Some(customer)))
+            .map(|o| o.id);
+        let mut v = self.import_base(EntityKind::Opportunity, found, &ctx.today);
+        s.fill(row, &mut v)?;
+        v["customer_id"] = json!(customer);
+        if let Some(c) = contact {
+            v["contact_id"] = json!(c);
+        }
+        if let Some(who) = s.get(row, "owner") {
+            v["owner_id"] = json!(self.user_named(who)?);
+        }
+        self.store::<Opportunity>(ctx, user, v, found)
     }
 
     fn import_product(&mut self, ctx: &Ctx, user: &User, s: &Sheet, row: &[String], date: &str) -> Result<Done, String> {

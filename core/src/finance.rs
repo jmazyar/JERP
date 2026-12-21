@@ -7,6 +7,7 @@ use crate::db::{Ctx, Database, Outcome};
 use crate::model::*;
 use crate::numbering::DocSeq;
 use crate::records::Hooks;
+use crate::tax::Part;
 use crate::util::*;
 use crate::money::{self, SumExact};
 
@@ -42,16 +43,21 @@ impl Database {
         reference: &str,
         lines: Vec<(Id, f64, f64)>,
     ) -> Result<Option<Id>, String> {
+        let lines = lines
+            .into_iter()
+            .map(|(a, d, c)| JournalLine { account_id: Some(a), debit: d, credit: c, ..Default::default() })
+            .collect();
+        self.post_je_lines(date, memo, source, reference, lines)
+    }
+
+    /// Post a balanced journal entry of full lines (with cost centers,
+    /// projects and tax codes). Amounts are rounded to cents and zero lines
+    /// dropped; returns `None` when nothing remains to post.
+    pub(crate) fn post_je_lines(&mut self, date: &str, memo: &str, source: &str, reference: &str, lines: Vec<JournalLine>) -> Result<Option<Id>, String> {
         let lines: Vec<JournalLine> = lines
             .into_iter()
-            .filter(|(_, d, c)| money::cents(*d) != 0 || money::cents(*c) != 0)
-            .map(|(a, d, c)| JournalLine {
-                account_id: Some(a),
-                description: String::new(),
-                debit: round2(d),
-                credit: round2(c),
-                cost_center_id: None,
-            })
+            .map(|l| JournalLine { debit: round2(l.debit), credit: round2(l.credit), ..l })
+            .filter(|l| money::cents(l.debit) != 0 || money::cents(l.credit) != 0)
             .collect();
         if lines.is_empty() {
             return Ok(None);
@@ -209,7 +215,7 @@ impl Database {
         if je.lines.iter().any(|l| l.account_id.is_none()) {
             return Err("Every line needs an account".into());
         }
-        if let Some(why) = je.lines.iter().filter_map(|l| l.account_id.and_then(|a| self.get::<Account>(a))).find_map(control_account_refusal) {
+        if let Some(why) = je.lines.iter().filter_map(|l| l.account_id.and_then(|a| self.get::<Account>(a))).find_map(|a| self.manual_posting_refusal(a, true)) {
             return Err(why);
         }
         let (dr, cr) = (je.total_debit(), je.total_credit());
@@ -219,7 +225,14 @@ impl Database {
         if let Some(j) = self.get_mut::<JournalEntry>(id) {
             j.status = DocStatus::Posted;
         }
-        Ok(Outcome::new(format!("{} posted", je.number), Some(EntityKind::JournalEntry), Some(id)))
+        // An accrual: taken back on the first day of the next month.
+        let mut note = String::new();
+        if je.auto_reverse {
+            let on = add_months(&month_start(&je.date), 1);
+            self.reverse_je(Some(id), &on, &format!("Reversal of accrual {}", je.number))?;
+            note = format!(", reversed on {on}");
+        }
+        Ok(Outcome::new(format!("{} posted{note}", je.number), Some(EntityKind::JournalEntry), Some(id)))
     }
 
     pub fn post_invoice(&mut self, id: Id) -> Result<Outcome, String> {
@@ -230,13 +243,14 @@ impl Database {
         if inv.lines.is_empty() {
             return Err("The invoice has no lines".into());
         }
-        let (sub, tax, total) = totals(&inv.lines);
+        let total = totals(&inv.lines).2;
         if money::cents(total) <= 0 {
             return Err(format!(
                 "{} totals {total:.2}: an invoice must come to more than zero. Money owed back to a customer is a credit note (Credit note on the invoice, or a customer return).",
                 inv.title()
             ));
         }
+        self.check_invoice_tax(&inv)?;
         // The number is given now, in the order invoices are posted. One that
         // already has a number (from an older version) keeps it.
         if inv.number.trim().is_empty() {
@@ -244,18 +258,19 @@ impl Database {
             inv.number = self.next_doc_number(DocSeq::Invoice, &inv.date);
         }
         let customer = inv.customer_id.map(|c| self.title_of(EntityKind::Customer, c)).unwrap_or_default();
-        let lines = vec![
-            (self.acct("1100")?, total, 0.0),
-            (self.acct("4000")?, 0.0, sub),
-            (self.acct("2100")?, 0.0, tax),
-        ];
-        let je = self.post_je(&inv.date, &format!("Invoice {} · {customer}", inv.number), "Sales", &inv.number, lines)?;
+        // Revenue per line (account, cost center, project) and VAT per code.
+        let mut parts = self.sale_parts(&inv.lines, inv.project_id)?;
+        parts.push(Part::plain(self.acct("1100")?, total));
+        self.check_subledger_open(true, &inv.date)?;
+        let je = self.post_parts(&inv.date, &format!("Invoice {} · {customer}", inv.number), "Sales", &inv.number, parts)?;
         if let Some(i) = self.get_mut::<Invoice>(id) {
             i.number = inv.number.clone();
             i.status = InvoiceStatus::Posted;
             i.journal_id = je;
         }
-        Ok(Outcome::new(format!("{} posted", inv.number), Some(EntityKind::Invoice), Some(id)))
+        // Revenue of a service period over several months (if the company defers it).
+        let note = self.defer_invoice(id)?;
+        Ok(Outcome::new(format!("{} posted{note}", inv.number), Some(EntityKind::Invoice), Some(id)))
     }
 
     pub fn post_bill(&mut self, id: Id) -> Result<Outcome, String> {
@@ -266,7 +281,7 @@ impl Database {
         if bill.lines.is_empty() {
             return Err("The bill has no lines".into());
         }
-        let (sub, tax, total) = totals(&bill.lines);
+        let total = totals(&bill.lines).2;
         if money::cents(total) <= 0 {
             return Err(format!(
                 "{} totals {total:.2}: a bill must come to more than zero. For money the vendor owes you, enter the vendor's credit note: a new vendor bill with Vendor credit note ticked (against the bill it corrects, or on its own).",
@@ -278,20 +293,17 @@ impl Database {
             let seq = if bill.credit_note { DocSeq::VendorCredit } else { DocSeq::Bill };
             bill.number = self.next_doc_number(seq, &bill.date);
         }
+        self.check_subledger_open(false, &bill.date)?;
         if bill.credit_note {
-            return self.post_vendor_credit(bill, sub, tax, total);
+            return self.post_vendor_credit(bill, total);
         }
-        let debit = if bill.purchase_order_id.is_some() {
-            self.acct("2050")?
-        } else {
-            match bill.expense_account_id {
-                Some(a) if self.get::<Account>(a).is_some() => a,
-                _ => self.acct("6900")?,
-            }
-        };
+        // Goods received for a purchase order are already in the books
+        // against GR/IR clearing (2050): the bill settles that.
+        let fixed = if bill.purchase_order_id.is_some() { Some(self.acct("2050")?) } else { None };
         let vendor = bill.vendor_id.map(|v| self.title_of(EntityKind::Vendor, v)).unwrap_or_default();
-        let lines = vec![(debit, sub, 0.0), (self.acct("1400")?, tax, 0.0), (self.acct("2000")?, 0.0, total)];
-        let je = self.post_je(&bill.date, &format!("Bill {} · {vendor}", bill.number), "Purchasing", &bill.number, lines)?;
+        let mut parts = self.purchase_parts(&bill.lines, fixed, bill.expense_account_id, bill.vendor_id)?;
+        parts.push(Part::plain(self.acct("2000")?, -total));
+        let je = self.post_parts(&bill.date, &format!("Bill {} · {vendor}", bill.number), "Purchasing", &bill.number, parts)?;
         if let Some(b) = self.get_mut::<Bill>(id) {
             b.number = bill.number.clone();
             b.status = InvoiceStatus::Posted;
@@ -304,7 +316,7 @@ impl Database {
     /// still has open (accounts payable); the rest stays as a credit with the
     /// vendor (account 1450) until it is set against other bills or the
     /// vendor pays it back ([`Database::settle_vendor_credit`]).
-    fn post_vendor_credit(&mut self, credit: Bill, sub: f64, tax: f64, total: f64) -> Result<Outcome, String> {
+    fn post_vendor_credit(&mut self, credit: Bill, total: f64) -> Result<Outcome, String> {
         let id = credit.id;
         let target = credit.credits_bill_id.and_then(|b| self.get::<Bill>(b)).cloned();
         if let Some(b) = &target {
@@ -312,29 +324,28 @@ impl Database {
                 return Err(format!("Bill {} is not posted: there is nothing to credit. Post it first, or remove it from the credit note.", b.title()));
             }
         }
-        // What it credits: its own account, or the credited bill's costs.
+        // What it credits: its lines' accounts, else its own account, else
+        // the credited bill's costs (of a purchase order: cost of goods sold).
         let account = match credit.expense_account_id.filter(|a| self.get::<Account>(*a).is_some()) {
-            Some(a) => a,
+            Some(a) => Some(a),
             None => match &target {
-                Some(b) if b.purchase_order_id.is_some() => self.acct("5000")?,
-                Some(b) => match b.expense_account_id.filter(|a| self.get::<Account>(*a).is_some()) {
-                    Some(a) => a,
-                    None => self.acct("6900")?,
-                },
-                None => self.acct("6900")?,
+                Some(b) if b.purchase_order_id.is_some() => Some(self.acct("5000")?),
+                Some(b) => b.expense_account_id.filter(|a| self.get::<Account>(*a).is_some()),
+                None => None,
             },
         };
         let applied = round2(target.as_ref().map_or(0.0, |b| b.open_amount().min(total).max(0.0)));
         let kept = round2(total - applied);
-        let mut lines = vec![(account, 0.0, sub), (self.acct("1400")?, 0.0, tax)];
+        // The bill's postings in reverse: costs, input VAT, VAT owed.
+        let mut parts: Vec<Part> = self.purchase_parts(&credit.lines, None, account, credit.vendor_id)?.into_iter().map(Part::negated).collect();
         if applied > 0.0 {
-            lines.push((self.acct("2000")?, applied, 0.0));
+            parts.push(Part::plain(self.acct("2000")?, applied));
         }
         if kept > 0.0 {
-            lines.push((self.standard_acct(crate::seed::VENDOR_CREDITS)?, kept, 0.0));
+            parts.push(Part::plain(self.standard_acct(crate::seed::VENDOR_CREDITS)?, kept));
         }
         let vendor = credit.vendor_id.map(|v| self.title_of(EntityKind::Vendor, v)).unwrap_or_default();
-        let je = self.post_je(&credit.date, &format!("Vendor credit note {} · {vendor}", credit.number), "Purchasing", &credit.number, lines)?;
+        let je = self.post_parts(&credit.date, &format!("Vendor credit note {} · {vendor}", credit.number), "Purchasing", &credit.number, parts)?;
         let mut msg = format!("{} posted: credit of {total:.2}", credit.number);
         if let Some(b) = target.as_ref().filter(|_| applied > 0.0) {
             self.settle_bill_by_credit(b.id, applied);
@@ -516,7 +527,7 @@ impl Database {
             return Err(format!("Amount exceeds the open balance of {open:.2}"));
         }
         let payment = Payment {
-            date,
+            date: date.clone(),
             direction,
             invoice_id: incoming.then_some(doc_id),
             bill_id: (!incoming).then_some(doc_id),
@@ -540,7 +551,10 @@ impl Database {
             let total = b.total();
             settle(&mut b.paid, &mut b.status, total);
         }
-        Ok(Outcome::new(format!("Payment of {amount:.2} recorded for {number}"), Some(kind), Some(doc_id)))
+        // Closed receivables or payables; the early-payment discount when
+        // this leaves exactly the discount open.
+        let note = self.after_registered_payment(incoming, doc_id, &date)?;
+        Ok(Outcome::new(format!("Payment of {amount:.2} recorded for {number}{note}"), Some(kind), Some(doc_id)))
     }
 
     /// Record a payment and post it: the bank account against `account`.
@@ -548,7 +562,7 @@ impl Database {
     /// statement line can be matched. The journal entry refers to
     /// `je_reference`, or to the payment itself.
     fn book_payment(&mut self, p: Payment, account: Id, memo: &str, source: &str, je_reference: Option<&str>) -> Result<(), String> {
-        let bank = self.acct("1000")?;
+        let bank = self.bank_ledger(&p.bank_account)?;
         let (date, amount) = (p.date.clone(), p.amount);
         let lines = match p.direction {
             PaymentDirection::Incoming => vec![(bank, amount, 0.0), (account, 0.0, amount)],
@@ -594,6 +608,14 @@ impl Database {
         let period = &month.to_string();
         let mut total = 0.0;
         let mut count = 0;
+        // The accounts of each asset class (Company settings → Finance).
+        let mut classes: std::collections::BTreeMap<String, (Id, Id, Id)> = std::collections::BTreeMap::new();
+        let names: std::collections::BTreeSet<String> = self.assets.iter().map(|a| a.asset_class.clone()).collect();
+        for c in names {
+            let accounts = self.asset_accounts(&c)?;
+            classes.insert(c, accounts);
+        }
+        let mut by_accounts: std::collections::BTreeMap<(Id, Id), f64> = std::collections::BTreeMap::new();
         for a in self.assets.iter_mut() {
             let bought = AccountingPeriod::of_date(&a.purchase_date);
             let last = AccountingPeriod::parse(&a.last_depreciation_period);
@@ -625,11 +647,19 @@ impl Database {
             a.last_depreciation_period = period.to_string();
             total = money::add(total, amount);
             count += 1;
+            if let Some((_, accumulated, expense)) = classes.get(&a.asset_class) {
+                let e = by_accounts.entry((*expense, *accumulated)).or_insert(0.0);
+                *e = money::add(*e, amount);
+            }
         }
         if count == 0 {
             return Err(format!("Nothing left to depreciate for {period}"));
         }
-        let lines = vec![(self.acct("6400")?, total, 0.0), (self.acct("1590")?, 0.0, total)];
+        let mut lines = Vec::new();
+        for ((expense, accumulated), amount) in by_accounts {
+            lines.push((expense, amount, 0.0));
+            lines.push((accumulated, 0.0, amount));
+        }
         self.post_je(&period_end(period), &format!("Depreciation {period}"), "Assets", &format!("DEP-{period}"), lines)?;
         Ok(Outcome::new(format!("Depreciation for {period}: {count} assets, {total:.2}"), Some(EntityKind::Asset), None))
     }

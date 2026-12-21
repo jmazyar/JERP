@@ -88,6 +88,12 @@ pub enum Page {
     Trainings,
     Leavers,
     OrgChart,
+    // deliveries, receipts, counts, vendor prices, inventory reports
+    Deliveries,
+    Receipts,
+    StockCounts,
+    VendorPrices,
+    InventoryReports,
 }
 
 pub struct PageInfo {
@@ -98,7 +104,7 @@ pub struct PageInfo {
 }
 
 impl Page {
-    pub const ALL: [Page; 73] = [
+    pub const ALL: [Page; 78] = [
         Page::Dashboard, Page::Leads, Page::Opportunities, Page::Customers, Page::Contacts,
         Page::Activities, Page::Campaigns, Page::Forecast, Page::Cases, Page::SalesOrders, Page::Vendors,
         Page::PurchaseOrders, Page::Products, Page::Stock, Page::StockMoves, Page::Transfers, Page::Warehouses,
@@ -112,6 +118,7 @@ impl Page {
         Page::Inspections, Page::Equipment, Page::Maintenance, Page::Bank, Page::Budgets, Page::Reviews,
         Page::Offers, Page::EmailTemplates, Page::RecruitingReports, Page::Integrity, Page::ServerConsole,
         Page::EmploymentHistory, Page::Holidays, Page::WorkingTime, Page::Trainings, Page::Leavers, Page::OrgChart,
+        Page::Deliveries, Page::Receipts, Page::StockCounts, Page::VendorPrices, Page::InventoryReports,
     ];
 
     pub fn info(self) -> PageInfo {
@@ -121,7 +128,7 @@ impl Page {
             Page::Dashboard => i("dashboard", "Dashboard", "grid", M::Dashboard),
             Page::Leads => i("leads", "Leads", "target", M::Sales),
             Page::Opportunities => i("opportunities", "Opportunities", "trending-up", M::Sales),
-            Page::Customers => i("customers", "Accounts", "building", M::Sales),
+            Page::Customers => i("customers", "Customers", "building", M::Sales),
             Page::Contacts => i("contacts", "Contacts", "user", M::Sales),
             Page::Activities => i("activities", "Activities", "activity", M::Dashboard),
             Page::Campaigns => i("campaigns", "Campaigns", "megaphone", M::Sales),
@@ -192,6 +199,11 @@ impl Page {
             Page::Trainings => i("trainings", "Training & certificates", "badge-check", M::Hr),
             Page::Leavers => i("leavers", "Leavers", "logout", M::Hr),
             Page::OrgChart => i("org-chart", "Org chart", "sitemap", M::Hr),
+            Page::Deliveries => i("deliveries", "Deliveries", "truck", M::Inventory),
+            Page::Receipts => i("goods-receipts", "Goods receipts", "box", M::Purchasing),
+            Page::StockCounts => i("stock-counts", "Stock counts", "check-square", M::Inventory),
+            Page::VendorPrices => i("vendor-prices", "Vendor prices", "tag", M::Purchasing),
+            Page::InventoryReports => i("inventory-reports", "Inventory reports", "chart", M::Inventory),
         }
     }
 
@@ -230,6 +242,10 @@ impl Page {
             E::Warehouse => Page::Warehouses,
             E::StockMove => Page::StockMoves,
             E::Transfer => Page::Transfers,
+            E::Delivery => Page::Deliveries,
+            E::Receipt => Page::Receipts,
+            E::StockCount => Page::StockCounts,
+            E::VendorPrice => Page::VendorPrices,
             E::Bom => Page::Boms,
             E::WorkOrder => Page::WorkOrders,
             E::Account => Page::Accounts,
@@ -290,8 +306,8 @@ pub fn nav_groups() -> Vec<(&'static str, Vec<Page>)> {
             ],
         ),
         ("Service", vec![Cases, Knowledge]),
-        ("Purchasing", vec![Requisitions, Vendors, PurchaseOrders]),
-        ("Inventory", vec![Products, Stock, StockMoves, Transfers, Warehouses]),
+        ("Purchasing", vec![Requisitions, Vendors, VendorPrices, PurchaseOrders, Receipts]),
+        ("Inventory", vec![Products, Stock, Deliveries, StockMoves, Transfers, StockCounts, Warehouses, InventoryReports]),
         ("Manufacturing", vec![Planning, Boms, WorkOrders, Inspections]),
         ("Maintenance", vec![Equipment, Maintenance]),
         ("Finance", vec![Invoices, Bills, Payments, Bank, Journal, Accounts, CostCenters, Budgets, Reports, Assets]),

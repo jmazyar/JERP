@@ -3665,3 +3665,1804 @@ fn documents_of_posted_records_stay_with_the_books() {
     run(&mut db, "admin", Command::Delete { kind: EntityKind::Attachment, id: doc });
     assert_sound(&db);
 }
+
+// ── E-mail, notifications, history and sign-in rules ────────────────────────
+
+fn account(db: &Database, name: &str) -> User {
+    db.user_by_name(name).expect("a demo user").clone()
+}
+
+#[test]
+fn saves_keep_a_history_of_the_changed_fields_hiding_what_the_reader_may_not_see() {
+    let mut db = demo();
+    let emp = db.employees[0].id;
+    let salary = db.get_value(EntityKind::Employee, emp).unwrap()["salary"].as_f64().unwrap_or(0.0);
+    let cmd = edited(&db, EntityKind::Employee, emp, "salary", json!(salary + 250.0));
+    run(&mut db, "admin", cmd);
+    let last = db.audit_log.last().unwrap().clone();
+    assert_eq!(last.entity_id, Some(emp));
+    let change = last.changes.iter().find(|c| c.field == "salary").expect("the salary change is recorded");
+    assert_ne!(change.old, change.new);
+    assert!(last.changes.iter().all(|c| c.field != "id" && c.field != "first_name"), "only changed fields: {:?}", last.changes);
+
+    let admin = account(&db, "admin");
+    let full = db.history_for(&admin, EntityKind::Employee, emp, &db.audit_log);
+    assert_eq!(full.first().map(|a| a.id), Some(last.id), "newest first");
+    if !db.hidden_fields(&admin, EntityKind::Employee, Some(emp)).contains(&"salary") {
+        assert!(full[0].changes.iter().any(|c| c.field == "salary" && c.new != HIDDEN_VALUE));
+    }
+    // Someone who sees the employee but not pay sees that it changed, not the amounts.
+    let viewer = db.users.iter().find(|u| u.role.sees(EntityKind::Employee) && db.hidden_fields(u, EntityKind::Employee, Some(emp)).contains(&"salary")).cloned();
+    if let Some(v) = viewer {
+        let seen = db.history_for(&v, EntityKind::Employee, emp, &db.audit_log);
+        let c = seen[0].changes.iter().find(|c| c.field == "salary").unwrap();
+        assert_eq!((c.old.as_str(), c.new.as_str()), (HIDDEN_VALUE, HIDDEN_VALUE));
+    }
+    // A role without employees gets no history of them at all.
+    if let Some(u) = db.users.iter().find(|u| !u.role.sees(EntityKind::Employee)).cloned() {
+        assert!(db.history_for(&u, EntityKind::Employee, emp, &db.audit_log).is_empty());
+    }
+}
+
+#[test]
+fn documents_are_sent_by_e_mail_and_noted_on_the_record() {
+    let mut db = demo();
+    let invoice = draft_invoice(&mut db, 120.0);
+    let send = |subject: &str, to: &str| Command::SendDocument {
+        doc: DocMail::Invoice,
+        id: invoice,
+        to: to.into(),
+        cc: String::new(),
+        subject: subject.into(),
+        body: "Please find the invoice attached.".into(),
+        attachment: "<html><body>Invoice</body></html>".into(),
+    };
+    let e = refused(&mut db, "emma", send("Invoice", "billing@customer.example"));
+    assert!(e.contains("draft"), "{e}");
+    run(&mut db, "emma", Command::PostInvoice { id: invoice });
+
+    let draft = db.document_mail(DocMail::Invoice, invoice, "Emma Hoffmann").unwrap();
+    let number = db.get::<Invoice>(invoice).unwrap().number.clone();
+    assert!(draft.subject.contains(&number), "{}", draft.subject);
+    assert!(!draft.body.contains('{'), "every placeholder is filled in: {}", draft.body);
+    assert!(draft.attachment_name.ends_with(".html"));
+
+    refused(&mut db, "emma", send("Invoice", "not an address"));
+    refused(&mut db, "emma", send("Invoice\nBcc: everybody@example.com", "billing@customer.example"));
+    refused(&mut db, "emma", send("", "billing@customer.example"));
+    refused(&mut db, "paul", send("Invoice", "billing@customer.example"));
+    let reminder = Command::SendDocument {
+        doc: DocMail::Reminder,
+        id: invoice,
+        to: "billing@customer.example".into(),
+        cc: String::new(),
+        subject: "Reminder".into(),
+        body: String::new(),
+        attachment: String::new(),
+    };
+    let e = refused(&mut db, "emma", reminder);
+    assert!(e.contains("not overdue"), "{e}");
+
+    let activities = db.activities.len();
+    let out = run(&mut db, "emma", send(&draft.subject, "billing@customer.example"));
+    assert!(out.message.contains("billing@customer.example"), "{}", out.message);
+    assert_eq!(db.activities.len(), activities + 1, "an e-mail activity for the customer");
+    assert_eq!(db.activities.last().unwrap().kind, ActivityKind::Email);
+    assert!(db.audit_log.last().unwrap().action.contains("E-mail"));
+    assert_sound(&db);
+}
+
+#[test]
+fn notifications_follow_rights_and_each_persons_choices() {
+    let mut db = demo();
+    let invoice = draft_invoice(&mut db, 90.0);
+    run(&mut db, "emma", Command::PostInvoice { id: invoice });
+    let later = "2027-01-20";
+    let emma = account(&db, "emma");
+    assert!(db.notifications_for(&emma, later).iter().any(|n| n.kind == NoticeKind::Overdue), "finance hears about overdue invoices");
+    assert!(db.reminders_due(later).iter().any(|i| i.id == invoice));
+    let lukas = account(&db, "lukas");
+    assert!(db.notifications_for(&lukas, later).iter().all(|n| n.kind != NoticeKind::Overdue), "sales does not");
+
+    // Off: nothing of that kind. By e-mail: in the daily e-mail.
+    let mut prefs = emma.notify.clone();
+    prefs.set(NoticeKind::Overdue, NotifyMode::Off);
+    run(&mut db, "emma", Command::SetNotifyPrefs { prefs: prefs.clone() });
+    let emma = account(&db, "emma");
+    assert!(db.notifications_for(&emma, later).iter().all(|n| n.kind != NoticeKind::Overdue));
+    assert!(db.digest_for(&emma, later).is_none_or(|(_, body)| !body.contains("overdue")));
+    prefs.set(NoticeKind::Overdue, NotifyMode::Digest);
+    run(&mut db, "emma", Command::SetNotifyPrefs { prefs });
+    let emma = account(&db, "emma");
+    assert!(emma.notify.wants_digest());
+    let (subject, body) = db.digest_for(&emma, later).expect("a daily e-mail");
+    assert!(subject.contains("waiting") && body.contains("overdue"), "{subject}\n{body}");
+    // Everybody keeps their own choices: paul's are untouched.
+    assert_eq!(account(&db, "paul").notify, NotifyPrefs::default());
+}
+
+#[test]
+fn company_rules_for_passwords_and_two_factor_sign_in() {
+    let mut db = demo();
+    let paul = account(&db, "paul").id;
+    change_settings(&mut db, |s| {
+        s.security.password_min_length = 12;
+        s.security.password_mixed = true;
+        s.security.password_max_age_days = 90;
+        s.security.two_factor = TwoFactorRule::FinanceAndHr;
+    });
+    let set = |password: &str| Command::SetPassword { user_id: paul, password: password.into() };
+    assert!(refused(&mut db, "admin", set("Short-12345")).contains("12"));
+    assert!(refused(&mut db, "admin", set("longbutplainpassword")).contains("digit"));
+    run(&mut db, "admin", set("Longer-Password-2026"));
+    let p = account(&db, "paul");
+    assert_eq!(p.password_set_on, TODAY);
+    assert!(!db.password_expired(&p, TODAY));
+    assert!(db.password_expired(&p, "2027-03-31"), "older than 90 days");
+
+    assert!(db.needs_two_factor(&account(&db, "emma")));
+    assert!(db.needs_two_factor(&account(&db, "felix")));
+    assert!(!db.needs_two_factor(&account(&db, "lukas")));
+
+    // Settings that cannot work are refused.
+    let mut bad = db.settings.clone();
+    bad.jobs.run_time = "25:00".into();
+    refused(&mut db, "admin", Command::UpdateSettings { settings: bad });
+    let mut bad = db.settings.clone();
+    bad.security.password_min_length = 4;
+    refused(&mut db, "admin", Command::UpdateSettings { settings: bad });
+}
+
+#[test]
+fn the_server_runs_its_daily_jobs_as_the_system_user() {
+    let mut db = demo();
+    assert!(DailyJob::Depreciation.command(&db, TODAY).is_none(), "only on the first day of a month");
+    assert!(DailyJob::Depreciation.command(&db, "2027-01-01").is_some());
+    assert!(DailyJob::Digests.command(&db, TODAY).is_none(), "e-mails are sent by the server");
+    let mut settings = db.settings.clone();
+    settings.jobs.bill_contracts = true;
+    let cmd = || Command::UpdateSettings { settings: settings.clone() };
+    refused(&mut db, "paul", cmd());
+    db.execute_system(Envelope { user: "system".into(), now: format!("{TODAY}T06:00:00"), cmd: cmd() }).expect("the server may");
+    assert!(db.settings.jobs.bill_contracts);
+    assert_eq!(db.audit_log.last().unwrap().user, "system");
+    assert_sound(&db);
+}
+
+// ── People: employment history, time off, working time, leavers ────────────
+
+fn staff_id(db: &Database, user: &str) -> Id {
+    db.user_by_name(user).and_then(|u| u.employee_id).expect("the user is an employee")
+}
+
+fn time_off(db: &mut Database, user: &str, employee: Id, kind: &str, from: &str, to: &str, extra: Value) -> Id {
+    let mut record = json!({"employee_id": employee, "kind": kind, "start_date": from, "end_date": to});
+    if let (Some(r), Some(more)) = (record.as_object_mut(), extra.as_object()) {
+        r.extend(more.clone());
+    }
+    save(db, user, EntityKind::LeaveRequest, record)
+}
+
+#[test]
+fn a_dated_raise_is_paid_from_its_day() {
+    let mut before = demo();
+    let mut after = demo();
+    let paul = staff_id(&before, "paul");
+    let old = before.get::<Employee>(paul).unwrap().salary;
+    // From 17 December: 15 of the 31 days at the new salary.
+    save(&mut after, "felix", EntityKind::Employment, json!({"employee_id": paul, "valid_from": "2026-12-17", "salary": old + 12_000.0, "reason": "Raise"}));
+    assert_eq!(after.get::<Employee>(paul).unwrap().salary, old, "a raise still ahead does not change today's salary");
+    refused(&mut after, "hannah", Command::Save { kind: EntityKind::Employment, record: json!({"employee_id": paul, "valid_from": "2026-12-20", "salary": 1.0}) });
+    for db in [&mut before, &mut after] {
+        run(db, "felix", Command::RunPayroll { period: "2026-12".into() });
+    }
+    let gross = |db: &Database| db.payslips.iter().find(|p| p.employee_id == Some(paul)).expect("Paul's payslip").gross;
+    let extra = gross(&after) - gross(&before);
+    assert!((extra - 12_000.0 * 15.0 / 372.0).abs() < 0.05, "paid {extra} more");
+    assert_sound(&after);
+
+    // A change that has started shows on the employee at once.
+    save(&mut after, "felix", EntityKind::Employment, json!({"employee_id": paul, "valid_from": "2026-12-01", "job_title": "Lead engineer"}));
+    assert_eq!(after.get::<Employee>(paul).unwrap().job_title, "Lead engineer");
+    // Changing the employee itself starts a new entry this month.
+    let mia = staff_id(&after, "mia");
+    let salary = after.get::<Employee>(mia).unwrap().salary + 1_000.0;
+    let cmd = edited(&after, EntityKind::Employee, mia, "salary", json!(salary));
+    run(&mut after, "felix", cmd);
+    assert!(after.employment_of(mia).iter().any(|x| x.valid_from == "2026-12-01" && x.salary == salary), "{:?}", after.employment_of(mia));
+    // Managers see the history of their people without the pay.
+    let hannah = after.user_by_name("hannah").unwrap().clone();
+    assert!(after.view_for(Some(&hannah)).employments.iter().all(|x| x.salary == 0.0));
+    let felix = after.user_by_name("felix").unwrap().clone();
+    assert!(after.view_for(Some(&felix)).employments.iter().any(|x| x.salary > 0.0));
+}
+
+#[test]
+fn time_off_counts_working_days_without_public_holidays() {
+    let mut db = demo();
+    assert_eq!(db.settings.hr.holiday_region, "DE-BE");
+    let mia = staff_id(&db, "mia");
+    let days = |db: &Database, id: Id| db.get::<LeaveRequest>(id).unwrap().days;
+    // Good Friday and Easter Monday are not counted.
+    let easter = time_off(&mut db, "mia", mia, "Vacation", "2027-03-22", "2027-04-02", json!({}));
+    assert_eq!(days(&db, easter), 8.0);
+    // Starting at noon takes half a day less.
+    let noon = time_off(&mut db, "mia", mia, "Vacation", "2027-04-12", "2027-04-16", json!({"half_day_start": true}));
+    assert_eq!(days(&db, noon), 4.5);
+    // New Year's Day is a public holiday, New Year's Eve a company half day.
+    let new_year = time_off(&mut db, "mia", mia, "Vacation", "2026-12-28", "2027-01-01", json!({}));
+    assert_eq!(days(&db, new_year), 3.5);
+    // Only days off: nothing to request.
+    let e = refused(&mut db, "mia", Command::Save { kind: EntityKind::LeaveRequest, record: json!({"employee_id": mia, "kind": "Vacation", "start_date": "2027-01-09", "end_date": "2027-01-10"}) });
+    assert!(e.contains("days off"), "{e}");
+    // HR may count the days by hand; the employee may not.
+    let by_hand = json!({"employee_id": mia, "kind": "Other", "start_date": "2027-05-03", "end_date": "2027-05-07", "manual_days": true, "days": 2.0});
+    refused(&mut db, "mia", Command::Save { kind: EntityKind::LeaveRequest, record: by_hand.clone() });
+    let id = save(&mut db, "felix", EntityKind::LeaveRequest, by_hand);
+    assert_eq!(days(&db, id), 2.0);
+    // Without public holidays Easter counts in full.
+    let mut none = db.clone();
+    change_settings(&mut none, |s| s.hr.holiday_region = String::new());
+    let id = time_off(&mut none, "mia", mia, "Vacation", "2027-06-07", "2027-06-18", json!({}));
+    assert_eq!(days(&none, id), 10.0);
+    assert_eq!(none.holiday_list("", 2027).iter().filter(|h| !h.2).count(), 0, "only the company's half days are left");
+    assert!(db.holiday_list("DE-BE", 2027).iter().any(|h| h.0 == "2027-03-08"), "Women's Day is a holiday in Berlin");
+    assert_sound(&db);
+}
+
+#[test]
+fn leave_policies_carry_over_expire_accrue_and_stop_at_zero() {
+    let mut db = demo();
+    let id = save(&mut db, "admin", EntityKind::Employee, json!({"first_name": "Tara", "last_name": "Test", "hire_date": "2025-07-01", "annual_leave_days": 24.0, "salary": 48_000.0}));
+    let on = |db: &Database, day: &str| db.leave_balance(id, LeaveKind::Vacation, 2026, day).expect("a vacation policy");
+    // Half a year in 2025: 12 days, of which at most 5 carry over to March.
+    let march = on(&db, "2026-03-01");
+    assert_eq!((march.entitlement, march.carried, march.left), (24.0, 5.0, 29.0));
+    // Two days in February use up carried days first; the other 3 expire.
+    let feb = time_off(&mut db, "admin", id, "Vacation", "2026-02-02", "2026-02-03", json!({}));
+    run(&mut db, "felix", Command::DecideLeave { id: feb, approve: true });
+    let april = on(&db, "2026-04-01");
+    assert_eq!((april.expired, april.taken, april.left), (3.0, 2.0, 24.0));
+    // A twelfth each month.
+    let mut monthly = db.clone();
+    change_settings(&mut monthly, |s| s.hr.leave_policies[0].accrual = Accrual::Monthly);
+    assert_eq!(on(&monthly, "2026-03-15").accrued, 6.0);
+    // More than is left is refused, unless the policy allows minus days.
+    let long = time_off(&mut db, "admin", id, "Vacation", "2027-06-01", "2027-07-16", json!({}));
+    let e = refused(&mut db, "felix", Command::DecideLeave { id: long, approve: true });
+    assert!(e.contains("left"), "{e}");
+    change_settings(&mut db, |s| s.hr.leave_policies[0].allow_negative = true);
+    run(&mut db, "felix", Command::DecideLeave { id: long, approve: true });
+    assert!(db.leave_balance(id, LeaveKind::Vacation, 2027, "2027-12-31").unwrap().left < 0.0);
+    // Policies are checked when saved.
+    let mut bad = db.settings.clone();
+    bad.hr.leave_policies.push(bad.hr.leave_policies[0].clone());
+    refused(&mut db, "admin", Command::UpdateSettings { settings: bad });
+}
+
+#[test]
+fn time_off_in_lieu_needs_overtime() {
+    let mut db = demo();
+    let paul = staff_id(&db, "paul");
+    let balance = db.overtime(paul, TODAY).expect("Paul records his hours").balance;
+    assert!(balance > 0.0 && balance < 8.0, "overtime {balance}");
+    let day = time_off(&mut db, "paul", paul, "TimeInLieu", "2027-01-05", "2027-01-05", json!({}));
+    let e = refused(&mut db, "admin", Command::DecideLeave { id: day, approve: true });
+    assert!(e.contains("overtime"), "{e}");
+    let half = time_off(&mut db, "paul", paul, "TimeInLieu", "2027-01-06", "2027-01-06", json!({"half_day_end": true}));
+    run(&mut db, "admin", Command::DecideLeave { id: half, approve: true });
+    change_settings(&mut db, |s| s.hr.allow_negative_overtime = true);
+    run(&mut db, "admin", Command::DecideLeave { id: day, approve: true });
+    // Hours are entered for oneself, or by HR and managers for their people.
+    let other = staff_id(&db, "mia");
+    refused(&mut db, "paul", Command::Save { kind: EntityKind::Attendance, record: json!({"employee_id": other, "date": TODAY, "hours": 8.0}) });
+    save(&mut db, "paul", EntityKind::Attendance, json!({"employee_id": paul, "date": "2026-12-12", "clock_in": "08:00", "clock_out": "17:30", "break_minutes": 30}));
+    assert_sound(&db);
+}
+
+#[test]
+fn a_leaver_gets_a_checklist_their_vacation_paid_and_loses_access() {
+    let mut db = demo();
+    let lea = staff_id(&db, "lea");
+    let termination = json!({"employee_id": lea, "notice_date": "2026-11-01", "exit_date": "2026-12-10", "reason": "Resignation", "initiated_by": "Employee", "rehire": "Yes", "notes": "Moves abroad"});
+    refused(&mut db, "hannah", Command::Save { kind: EntityKind::Termination, record: termination.clone() });
+    let id = save(&mut db, "felix", EntityKind::Termination, termination);
+    let t = db.get::<Termination>(id).unwrap().clone();
+    assert_eq!(t.checklist_on, TODAY);
+    assert!(t.leave_days_left > 0.0, "vacation left: {}", t.leave_days_left);
+    let e = db.get::<Employee>(lea).unwrap();
+    assert_eq!((e.exit_date.as_str(), e.status), ("2026-12-10", EmployeeStatus::Terminated));
+    let name = e.full_name();
+    let tasks = db.tasks.iter().filter(|x| x.title.contains(&name)).count();
+    assert!(tasks >= db.settings.hr.offboarding_checklist.lines().count(), "{tasks} offboarding tasks");
+    // Her sign-in has ended.
+    assert!(!db.user_by_name("lea").unwrap().active);
+    refused(&mut db, "lea", Command::Save { kind: EntityKind::Attendance, record: json!({"employee_id": lea, "date": "2026-12-09", "hours": 8.0}) });
+    // Only HR sees why and whether she would be hired again.
+    for user in ["hannah", "lea", "paul"] {
+        let u = db.user_by_name(user).unwrap().clone();
+        assert!(db.view_for(Some(&u)).terminations.iter().all(|t| t.notes.is_empty() && t.rehire == Rehire::Unknown), "{user}");
+    }
+    // The last salary pays the vacation left.
+    run(&mut db, "felix", Command::RunPayroll { period: "2026-12".into() });
+    let slip = db.payslips.iter().find(|p| p.employee_id == Some(lea)).expect("a last payslip");
+    assert!(slip.details.iter().any(|l| l.name.starts_with("Vacation not taken") && l.amount > 0.0), "{:?}", slip.details);
+    // Recorded once per person.
+    refused(&mut db, "felix", Command::Save { kind: EntityKind::Termination, record: json!({"employee_id": lea, "exit_date": "2026-12-31"}) });
+}
+
+#[test]
+fn certificates_that_run_out_or_are_missing_are_flagged() {
+    let mut db = demo();
+    let alerts = db.certificate_alerts(TODAY);
+    assert!(alerts.iter().any(|a| a.expired), "the demo has an expired certificate: {alerts:?}");
+    assert!(alerts.iter().any(|a| !a.expired && !a.missing), "and one that runs out soon: {alerts:?}");
+    let lea = staff_id(&db, "lea");
+    let job = db.get::<Employee>(lea).unwrap().job_title.clone();
+    change_settings(&mut db, |s| s.hr.required_certificates = format!("{job}: Forklift licence, Fire safety"));
+    let alerts = db.certificate_alerts(TODAY);
+    assert!(alerts.iter().any(|a| a.employee_id == lea && a.missing && a.title == "Fire safety"), "{alerts:?}");
+    assert!(!alerts.iter().any(|a| a.employee_id == lea && a.missing && a.title == "Forklift licence"));
+    save(&mut db, "felix", EntityKind::Training, json!({"employee_id": lea, "title": "Fire safety", "kind": "Certificate", "issued_on": TODAY, "valid_until": "2029-12-31"}));
+    assert!(!db.certificate_alerts(TODAY).iter().any(|a| a.employee_id == lea && a.missing));
+    refused(&mut db, "paul", Command::Save { kind: EntityKind::Training, record: json!({"employee_id": lea, "title": "Fake"}) });
+    assert_sound(&db);
+}
+
+#[test]
+fn travel_expenses_mileage_per_diem_receipts_and_vat() {
+    let mut db = demo();
+    let paul = staff_id(&db, "paul");
+    let claim = |extra: Value| {
+        let mut c = json!({"employee_id": paul, "date": TODAY, "description": "Customer visit"});
+        if let (Some(r), Some(more)) = (c.as_object_mut(), extra.as_object()) {
+            r.extend(more.clone());
+        }
+        c
+    };
+    let amount = |db: &Database, id: Id| db.get::<ExpenseClaim>(id).unwrap().amount;
+    let km = save(&mut db, "paul", EntityKind::ExpenseClaim, claim(json!({"kind": "Mileage", "distance_km": 120.0})));
+    assert_eq!(amount(&db, km), money::round2(120.0 * db.settings.hr.mileage_rate));
+    let (full, partial) = db.settings.hr.per_diem("").expect("per diem rates");
+    let trip = save(&mut db, "paul", EntityKind::ExpenseClaim, claim(json!({"kind": "PerDiem", "full_days": 2, "partial_days": 2})));
+    assert_eq!(amount(&db, trip), money::round2(2.0 * full + 2.0 * partial));
+    refused(&mut db, "paul", Command::Save { kind: EntityKind::ExpenseClaim, record: claim(json!({"kind": "PerDiem", "per_diem_country": "Atlantis", "full_days": 1})) });
+    // Above the limit only with the receipt attached.
+    change_settings(&mut db, |s| {
+        s.hr.receipt_required = true;
+        s.hr.receipt_required_above = 25.0;
+        s.hr.expense_vat_reclaim = true;
+    });
+    let hotel = save(&mut db, "paul", EntityKind::ExpenseClaim, claim(json!({"amount": 119.0, "vat_amount": 19.0, "category": "Travel"})));
+    let e = refused(&mut db, "admin", Command::DecideExpense { id: hotel, approve: true });
+    assert!(e.contains("receipt"), "{e}");
+    let scan = received("hotel.pdf", DocCategory::Receipt, b"%PDF-1.4 hotel receipt");
+    run(&mut db, "paul", Command::Attach { kind: EntityKind::ExpenseClaim, id: hotel, file: scan });
+    run(&mut db, "admin", Command::DecideExpense { id: hotel, approve: true });
+    assert_eq!(db.get::<ExpenseClaim>(hotel).unwrap().vat_reclaimed, 19.0);
+    // Mileage needs no receipt.
+    run(&mut db, "admin", Command::DecideExpense { id: km, approve: true });
+    refused(&mut db, "paul", Command::Save { kind: EntityKind::ExpenseClaim, record: claim(json!({"amount": 10.0, "vat_amount": 12.0})) });
+    assert_sound(&db);
+}
+
+// ── Taxes: codes, cross-border trade, VAT return by box, e-invoices ─────────
+
+/// A fresh company in Germany with a VAT ID, an address and a bank account.
+fn german_company(name: &str, vat_id: &str) -> Database {
+    let mut db = Database::fresh(TODAY);
+    change_settings(&mut db, |s| {
+        s.company_name = name.into();
+        s.address = "Hauptstraße 1".into();
+        s.city = "10115 Berlin".into();
+        s.country = "Germany".into();
+        s.tax_id = vat_id.into();
+        s.email = "billing@example.com".into();
+        s.phone = "+49 30 123456".into();
+        s.bank_iban = "DE89370400440532013000".into();
+    });
+    db
+}
+
+fn tax_line(product: Option<Id>, description: &str, quantity: f64, price: f64, rate: f64) -> Value {
+    json!({"product_id": product, "description": description, "quantity": quantity, "unit_price": price, "discount_pct": 0.0, "tax_rate": rate})
+}
+
+fn goods(db: &mut Database, sku: &str) -> Id {
+    save(db, "admin", EntityKind::Product, json!({"sku": sku, "name": sku, "kind": "Consumable", "sale_price": 100.0, "cost_price": 50.0, "tax_rate": 19.0}))
+}
+
+fn box_of<'a>(r: &'a VatBoxReport, id: &str) -> &'a VatBoxRow {
+    r.boxes.iter().find(|b| b.box_id == id).unwrap_or_else(|| panic!("box {id} in {:?}", r.boxes))
+}
+
+#[test]
+fn vat_ids_are_checked_by_the_format_of_their_country() {
+    assert_eq!(check_vat_id("de 123 456 789").unwrap(), "DE123456789");
+    assert_eq!(check_vat_id("ATU12345678").unwrap(), "ATU12345678");
+    assert_eq!(check_vat_id("FR12345678901").unwrap(), "FR12345678901");
+    assert_eq!(check_vat_id("NL123456789B01").unwrap(), "NL123456789B01");
+    assert_eq!(check_vat_id("EL123456789").unwrap(), "EL123456789");
+    assert!(check_vat_id("DE12345678").is_err(), "one digit short");
+    assert!(check_vat_id("AT12345678").is_err(), "Austria starts with U");
+    assert!(check_vat_id("XX123456789").is_err(), "no such country");
+    assert!(check_vat_id("").is_err());
+    assert_eq!(country_iso("Deutschland").as_deref(), Some("DE"));
+    assert_eq!(country_iso("France").as_deref(), Some("FR"));
+
+    // An EU business is saved only with a valid VAT ID of another member state.
+    let mut db = german_company("Seller GmbH", "DE123456789");
+    let eu = |tax_id: &str| json!({"name": "Client SARL", "tax_position": "EuBusiness", "tax_id": tax_id, "country": "France"});
+    let e = refused(&mut db, "admin", Command::Save { kind: EntityKind::Customer, record: eu("") });
+    assert!(e.contains("VAT ID"), "{e}");
+    refused(&mut db, "admin", Command::Save { kind: EntityKind::Customer, record: eu("FR123") });
+    let e = refused(&mut db, "admin", Command::Save { kind: EntityKind::Customer, record: eu("DE987654321") });
+    assert!(e.contains("own country"), "{e}");
+    let id = save(&mut db, "admin", EntityKind::Customer, eu("fr 12 345678901"));
+    assert_eq!(db.get::<Customer>(id).unwrap().tax_id, "FR12345678901", "stored the standard way");
+    // A domestic customer needs none.
+    save(&mut db, "admin", EntityKind::Customer, json!({"name": "Local GmbH"}));
+    // A public authority needs its buyer reference.
+    refused(&mut db, "admin", Command::Save { kind: EntityKind::Customer, record: json!({"name": "City council", "public_sector": true}) });
+    save(&mut db, "admin", EntityKind::Customer, json!({"name": "City council", "public_sector": true, "buyer_reference": "04011000-12345-67"}));
+    assert_sound(&db);
+}
+
+#[test]
+fn sales_to_eu_businesses_are_tax_free_and_go_to_the_eu_sales_list() {
+    let mut db = german_company("Seller GmbH", "DE123456789");
+    let customer = save(&mut db, "admin", EntityKind::Customer, json!({"name": "Client SARL", "tax_position": "EuBusiness", "tax_id": "FR12345678901", "country": "France"}));
+    let widget = goods(&mut db, "W1");
+    let lines = json!([tax_line(Some(widget), "Widget", 2.0, 100.0, 19.0), tax_line(None, "Installation", 1.0, 300.0, 19.0)]);
+    let inv = save(&mut db, "admin", EntityKind::Invoice, json!({"customer_id": customer, "date": TODAY, "due_date": TODAY, "lines": lines}));
+    let codes: Vec<(String, f64)> = db.get::<Invoice>(inv).unwrap().lines.iter().map(|l| (l.tax_code.clone(), l.tax_rate)).collect();
+    assert_eq!(codes, vec![("IGL".to_string(), 0.0), ("EUS".to_string(), 0.0)], "goods: intra-EU supply, services: reverse charge");
+    let vat_before = balance_of(&db, "2100");
+    run(&mut db, "admin", Command::PostInvoice { id: inv });
+    assert!(util::same_amount(db.get::<Invoice>(inv).unwrap().total(), 500.0), "no VAT charged");
+    assert!(util::same_amount(balance_of(&db, "2100"), vat_before), "no VAT owed");
+
+    let r = db.vat_box_report(TODAY, TODAY);
+    assert!(util::same_amount(box_of(&r, "41").net, 200.0), "intra-EU supplies of goods");
+    assert!(util::same_amount(box_of(&r, "21").net, 300.0), "services to EU businesses");
+    let list = db.eu_sales_list(TODAY, TODAY);
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].vat_id.as_str(), list[0].country.as_str()), ("FR12345678901", "FR"));
+    assert!(util::same_amount(list[0].goods, 200.0) && util::same_amount(list[0].services, 300.0));
+
+    // Without the company's VAT ID such an invoice is not posted.
+    change_settings(&mut db, |s| s.tax_id.clear());
+    let again = save(&mut db, "admin", EntityKind::Invoice, json!({"customer_id": customer, "date": TODAY, "due_date": TODAY, "lines": [tax_line(Some(widget), "Widget", 1.0, 100.0, 19.0)]}));
+    let e = refused(&mut db, "admin", Command::PostInvoice { id: again });
+    assert!(e.contains("VAT ID"), "{e}");
+    assert_sound(&db);
+}
+
+#[test]
+fn reverse_charge_and_intra_eu_acquisitions_post_vat_owed_and_input_vat() {
+    let mut db = german_company("Buyer GmbH", "DE123456789");
+    let vendor = save(&mut db, "admin", EntityKind::Vendor, json!({"name": "Lieferant GmbH", "tax_position": "EuBusiness", "tax_id": "ATU12345678", "country": "Austria"}));
+    let widget = goods(&mut db, "W1");
+    let lines = json!([tax_line(None, "Consulting", 1.0, 1000.0, 19.0), tax_line(Some(widget), "Widget", 10.0, 50.0, 19.0)]);
+    let bill = save(&mut db, "admin", EntityKind::Bill, json!({"vendor_id": vendor, "date": TODAY, "due_date": TODAY, "vendor_reference": "AT-1", "lines": lines}));
+    let codes: Vec<String> = db.get::<Bill>(bill).unwrap().lines.iter().map(|l| l.tax_code.clone()).collect();
+    assert_eq!(codes, vec!["RCE19".to_string(), "IGE19".to_string()]);
+    let (owed, input) = (balance_of(&db, "2100"), balance_of(&db, "1400"));
+    run(&mut db, "admin", Command::PostBill { id: bill });
+    let b = db.get::<Bill>(bill).unwrap().clone();
+    assert!(util::same_amount(b.total(), 1500.0), "the vendor charges no VAT");
+    // 19 % of 1,500 is owed (a credit) and reclaimed (a debit): nothing to pay in the end.
+    assert!(util::same_amount(balance_of(&db, "2100") - owed, -285.0));
+    assert!(util::same_amount(balance_of(&db, "1400") - input, 285.0));
+    assert!(util::same_amount(balance_of(&db, "2000"), -1500.0), "the vendor gets the net amount");
+
+    let r = db.vat_box_report(TODAY, TODAY);
+    let services = box_of(&r, "46");
+    assert!(util::same_amount(services.net, 1000.0) && util::same_amount(services.tax, 190.0), "{services:?}");
+    let acquisitions = box_of(&r, "89");
+    assert!(util::same_amount(acquisitions.net, 500.0) && util::same_amount(acquisitions.tax, 95.0), "{acquisitions:?}");
+    assert!(util::same_amount(box_of(&r, "67").tax, 190.0));
+    assert!(util::same_amount(box_of(&r, "61").tax, 95.0));
+    assert!(util::same_amount(r.payable, 0.0), "owed and reclaimed cancel out: {}", r.payable);
+    // The old summary agrees.
+    let v = db.vat_return(TODAY, TODAY);
+    assert!(util::same_amount(v.output_vat, 285.0) && util::same_amount(v.input_vat, 285.0), "{v:?}");
+    assert_sound(&db);
+}
+
+#[test]
+fn the_vat_return_by_box_splits_rates_and_leaves_out_settlements() {
+    let mut db = german_company("Seller GmbH", "DE123456789");
+    let customer = save(&mut db, "admin", EntityKind::Customer, json!({"name": "Local GmbH"}));
+    let lines = json!([tax_line(None, "Service", 1.0, 1000.0, 19.0), tax_line(None, "Books", 1.0, 100.0, 7.0)]);
+    let inv = save(&mut db, "admin", EntityKind::Invoice, json!({"customer_id": customer, "date": TODAY, "due_date": TODAY, "lines": lines}));
+    // Domestic lines taxed by their rate keep no code of their own (as before tax codes).
+    assert!(db.get::<Invoice>(inv).unwrap().lines.iter().all(|l| l.tax_code.is_empty()));
+    run(&mut db, "admin", Command::PostInvoice { id: inv });
+    let r = db.vat_box_report(TODAY, TODAY);
+    let standard = box_of(&r, "81");
+    assert!(util::same_amount(standard.net, 1000.0) && util::same_amount(standard.tax, 190.0), "{standard:?}");
+    let reduced = box_of(&r, "86");
+    assert!(util::same_amount(reduced.net, 100.0) && util::same_amount(reduced.tax, 7.0), "{reduced:?}");
+    assert!(util::same_amount(r.payable, 197.0));
+    assert_eq!((r.other_output, r.other_input), (0.0, 0.0), "every posting has its code");
+    let printed = vat_breakdown(&db, &db.get::<Invoice>(inv).unwrap().lines);
+    assert_eq!(printed.iter().map(|(c, _, t)| (c.code.clone(), *t)).collect::<Vec<_>>(), vec![("S19".to_string(), 190.0), ("R7".to_string(), 7.0)]);
+    assert_sound(&db);
+}
+
+#[test]
+fn lines_post_to_their_own_accounts_cost_centers_and_projects() {
+    let mut db = german_company("Seller GmbH", "DE123456789");
+    let customer = save(&mut db, "admin", EntityKind::Customer, json!({"name": "Local GmbH"}));
+    let vendor = save(&mut db, "admin", EntityKind::Vendor, json!({"name": "Landlord"}));
+    let consulting = save(&mut db, "admin", EntityKind::Account, json!({"code": "4100", "name": "Consulting revenue", "kind": "Income"}));
+    let rent = db.acct("6000").unwrap();
+    let center = save(&mut db, "admin", EntityKind::CostCenter, json!({"code": "C1", "name": "Workshop"}));
+    let other_center = save(&mut db, "admin", EntityKind::CostCenter, json!({"code": "C2", "name": "Office"}));
+    let project = save(&mut db, "admin", EntityKind::Project, json!({"name": "Fit-out", "customer_id": customer, "cost_center_id": other_center}));
+    let service = save(&mut db, "admin", EntityKind::Product, json!({"sku": "S1", "name": "Consulting", "kind": "Service", "sale_price": 100.0, "revenue_account_id": consulting}));
+
+    let mut by_product = tax_line(Some(service), "Consulting", 5.0, 100.0, 19.0);
+    by_product["cost_center_id"] = json!(center);
+    let plain = tax_line(None, "Material", 1.0, 200.0, 19.0);
+    let inv = save(&mut db, "admin", EntityKind::Invoice, json!({"customer_id": customer, "project_id": project, "date": TODAY, "due_date": TODAY, "lines": [by_product, plain]}));
+    run(&mut db, "admin", Command::PostInvoice { id: inv });
+    assert!(util::same_amount(balance_of(&db, "4100"), -500.0), "the product's revenue account");
+    assert!(util::same_amount(balance_of(&db, "4000"), -200.0), "the standard revenue account");
+
+    let mut rent_line = tax_line(None, "Rent", 1.0, 1000.0, 19.0);
+    rent_line["account_id"] = json!(rent);
+    rent_line["project_id"] = json!(project);
+    let bill = save(&mut db, "admin", EntityKind::Bill, json!({"vendor_id": vendor, "date": TODAY, "due_date": TODAY, "vendor_reference": "R-1", "lines": [rent_line]}));
+    run(&mut db, "admin", Command::PostBill { id: bill });
+    assert!(util::same_amount(balance_of(&db, "6000"), 1000.0));
+
+    let centers = db.dimension_report(TODAY, TODAY, false);
+    let of = |rows: &[DimensionRow], id: Id| rows.iter().find(|r| r.id == id).cloned().unwrap_or_else(|| panic!("{id} in {rows:?}"));
+    assert!(util::same_amount(of(&centers, center).income, 500.0), "the line's own cost center");
+    let office = of(&centers, other_center);
+    assert!(util::same_amount(office.income, 200.0) && util::same_amount(office.expense, 1000.0), "the project's cost center: {office:?}");
+    let projects = db.dimension_report(TODAY, TODAY, true);
+    let p = of(&projects, project);
+    assert!(util::same_amount(p.income, 700.0) && util::same_amount(p.expense, 1000.0) && util::same_amount(p.result, -300.0), "{p:?}");
+
+    // A vendor's default expense account is used when the line has none.
+    let insurance = db.acct("6300").unwrap();
+    let insurer = save(&mut db, "admin", EntityKind::Vendor, json!({"name": "Insurer", "expense_account_id": insurance}));
+    let before = balance_of(&db, "6300");
+    let bill = save(&mut db, "admin", EntityKind::Bill, json!({"vendor_id": insurer, "date": TODAY, "due_date": TODAY, "vendor_reference": "I-1", "lines": [tax_line(None, "Insurance", 1.0, 80.0, 0.0)]}));
+    run(&mut db, "admin", Command::PostBill { id: bill });
+    assert!(util::same_amount(balance_of(&db, "6300") - before, 80.0));
+    assert_sound(&db);
+}
+
+#[test]
+fn invoices_carry_the_legal_details_and_service_dates() {
+    let mut db = Database::fresh(TODAY);
+    let problems = legal_problems(&db.settings);
+    assert!(problems.iter().any(|p| p.contains("address")) && problems.iter().any(|p| p.contains("VAT ID")), "{problems:?}");
+    let mut db2 = german_company("Seller", "DE123456789");
+    change_settings(&mut db2, |s| {
+        s.legal.legal_form = "GmbH".into();
+        s.legal.register_court = "Amtsgericht Berlin".into();
+        s.legal.register_number = "HRB 12345".into();
+        s.legal.managing_directors = "Anna Example".into();
+        s.legal.tax_number = "30/123/45678".into();
+    });
+    assert!(legal_problems(&db2.settings).is_empty(), "{:?}", legal_problems(&db2.settings));
+    let footer = legal_footer(&db2.settings).join(" | ");
+    for part in ["Seller GmbH", "HRB 12345", "Anna Example", "30/123/45678", "DE123456789", "DE89370400440532013000"] {
+        assert!(footer.contains(part), "{part} in {footer}");
+    }
+    // A wrong VAT ID of the company is pointed out.
+    change_settings(&mut db, |s| s.tax_id = "DE123".into());
+    assert!(legal_problems(&db.settings).iter().any(|p| p.contains("VAT ID")));
+
+    // With the setting on, invoices are posted only with a service date or period.
+    change_settings(&mut db2, |s| s.tax.service_date_required = true);
+    let customer = save(&mut db2, "admin", EntityKind::Customer, json!({"name": "Local GmbH"}));
+    let inv = save(&mut db2, "admin", EntityKind::Invoice, json!({"customer_id": customer, "date": TODAY, "due_date": TODAY, "lines": [tax_line(None, "Service", 1.0, 100.0, 19.0)]}));
+    let e = refused(&mut db2, "admin", Command::PostInvoice { id: inv });
+    assert!(e.contains("service date"), "{e}");
+    let mut rec = db2.get_value(EntityKind::Invoice, inv).unwrap();
+    rec["service_from"] = json!("2026-12-01");
+    let e = refused(&mut db2, "admin", Command::Save { kind: EntityKind::Invoice, record: rec.clone() });
+    assert!(e.contains("both dates"), "{e}");
+    rec["service_to"] = json!("2026-11-30");
+    refused(&mut db2, "admin", Command::Save { kind: EntityKind::Invoice, record: rec.clone() });
+    rec["service_to"] = json!("2026-12-31");
+    run(&mut db2, "admin", Command::Save { kind: EntityKind::Invoice, record: rec });
+    run(&mut db2, "admin", Command::PostInvoice { id: inv });
+    // Tax settings are checked when saved.
+    let mut bad = db2.settings.clone();
+    bad.tax.codes.push(bad.tax.codes[0].clone());
+    let e = refused(&mut db2, "admin", Command::UpdateSettings { settings: bad });
+    assert!(e.contains("two tax codes"), "{e}");
+    assert_sound(&db2);
+}
+
+#[test]
+fn an_e_invoice_becomes_the_same_bill_at_the_customer() {
+    for format in [EInvoiceFormat::XRechnungCii, EInvoiceFormat::En16931Cii, EInvoiceFormat::PeppolUbl] {
+        let mut seller = german_company("Seller GmbH", "DE123456789");
+        let customer = save(&mut seller, "admin", EntityKind::Customer, json!({"name": "Buyer AG", "address": "Ring 2", "city": "80331 München",
+            "country": "Germany", "email": "ap@buyer.example", "tax_id": "DE987654321"}));
+        let lines = json!([tax_line(None, "Consulting", 2.0, 100.0, 19.0), tax_line(None, "Books", 1.0, 50.0, 7.0)]);
+        let inv = save(&mut seller, "admin", EntityKind::Invoice, json!({"customer_id": customer, "date": TODAY, "due_date": "2026-12-27",
+            "service_date": "2026-12-10", "lines": lines}));
+        // Not before it is posted: it has no number yet.
+        let missing = seller.einvoice_xml(EntityKind::Invoice, inv, Some(format)).unwrap_err();
+        assert!(missing.iter().any(|m| m.contains("number")), "{missing:?}");
+        run(&mut seller, "admin", Command::PostInvoice { id: inv });
+        let invoice = seller.get::<Invoice>(inv).unwrap().clone();
+        let (name, xml) = seller.einvoice_xml(EntityKind::Invoice, inv, Some(format)).unwrap_or_else(|e| panic!("{format:?}: {e:?}"));
+        assert!(name.ends_with(".xml") && xml.contains(&invoice.number), "{name}");
+        // The file is accepted as a document.
+        assert_eq!(files::file_type(&name, xml.as_bytes()).unwrap(), "application/xml");
+
+        let mut buyer = german_company("Buyer AG", "DE987654321");
+        let read = buyer.bill_from_einvoice(&xml).unwrap_or_else(|e| panic!("{format:?}: {e}"));
+        assert!(read.warnings.is_empty(), "{format:?}: {:?}", read.warnings);
+        let vendor = read.new_vendor.clone().expect("a new vendor");
+        assert_eq!((vendor.name.as_str(), vendor.tax_id.as_str(), vendor.tax_position), ("Seller GmbH", "DE123456789", TaxPosition::Domestic));
+        let vendor_id = save(&mut buyer, "admin", EntityKind::Vendor, serde_json::to_value(&vendor).unwrap());
+        let mut bill = read.bill.clone();
+        bill.vendor_id = Some(vendor_id);
+        assert_eq!((bill.vendor_reference.as_str(), bill.due_date.as_str(), bill.service_date.as_str()), (invoice.number.as_str(), "2026-12-27", "2026-12-10"));
+        let id = save(&mut buyer, "admin", EntityKind::Bill, serde_json::to_value(&bill).unwrap());
+        let codes: Vec<String> = buyer.get::<Bill>(id).unwrap().lines.iter().map(|l| l.tax_code.clone()).collect();
+        assert_eq!(codes, vec!["S19".to_string(), "R7".to_string()], "{format:?}");
+        run(&mut buyer, "admin", Command::PostBill { id });
+        let posted = buyer.get::<Bill>(id).unwrap();
+        assert!(util::same_amount(posted.total(), invoice.total()), "{format:?}: {} vs {}", posted.total(), invoice.total());
+        assert!(util::same_amount(posted.total(), 291.5));
+        // The same invoice is not entered twice.
+        let e = buyer.bill_from_einvoice(&xml).unwrap_err();
+        assert!(e.contains("already"), "{e}");
+        assert_sound(&buyer);
+
+        // A cancelled invoice gives a credit note, read as a vendor credit note for the bill.
+        run(&mut seller, "admin", Command::Cancel { kind: EntityKind::Invoice, id: inv });
+        let (_, credit) = seller.einvoice_xml(EntityKind::Invoice, inv, Some(format)).unwrap_or_else(|e| panic!("{format:?}: {e:?}"));
+        let read = buyer.bill_from_einvoice(&credit).unwrap_or_else(|e| panic!("{format:?}: {e}"));
+        assert!(read.bill.credit_note, "{format:?}");
+        assert_eq!(read.bill.credits_bill_id, Some(id), "{format:?}");
+        assert!(util::same_amount(totals(&read.bill.lines).2, 291.5), "{format:?}");
+        assert_sound(&seller);
+    }
+    // Missing details are named, not guessed.
+    let mut db = Database::fresh(TODAY);
+    let customer = save(&mut db, "admin", EntityKind::Customer, json!({"name": "Buyer"}));
+    let inv = save(&mut db, "admin", EntityKind::Invoice, json!({"customer_id": customer, "date": TODAY, "due_date": TODAY, "lines": [tax_line(None, "Service", 1.0, 100.0, 19.0)]}));
+    run(&mut db, "admin", Command::PostInvoice { id: inv });
+    let problems = db.einvoice_xml(EntityKind::Invoice, inv, None).unwrap_err();
+    assert!(problems.iter().any(|p| p.contains("IBAN")) && problems.iter().any(|p| p.contains("customer's country")), "{problems:?}");
+    // Other XML is no e-invoice.
+    assert!(db.bill_from_einvoice("<html><body>Hi</body></html>").is_err());
+    assert!(db.bill_from_einvoice("<!DOCTYPE x [<!ENTITY a \"b\">]><x/>").is_err());
+}
+
+// ── Sales and CRM: customers, quotations, analysis, privacy ─────────────────
+
+fn user_id(db: &Database, name: &str) -> Id {
+    db.user_by_name(name).expect("a demo user").id
+}
+
+/// Customers are numbered; their addresses, the contact and the reference
+/// go onto the order and from there onto the invoice.
+#[test]
+fn customer_numbers_and_addresses_reach_the_invoice() {
+    let mut db = demo();
+    let addresses = json!([
+        {"kind": "Billing", "name": "Accounts payable", "street": "Hafenstraße 1", "postcode": "20457", "city": "Hamburg", "country": "DE", "is_default": true},
+        {"kind": "Shipping", "name": "Warehouse", "street": "Lagerweg 9", "postcode": "21079", "city": "Hamburg", "country": "DE", "is_default": true},
+    ]);
+    let customer = save(&mut db, "lukas", EntityKind::Customer, json!({"name": "Nordlicht GmbH", "addresses": addresses}));
+    let second = save(&mut db, "lukas", EntityKind::Customer, json!({"name": "Südwind AG"}));
+    let number = |db: &Database, id: Id| db.get::<Customer>(id).unwrap().number.clone();
+    let (first_no, second_no) = (number(&db, customer), number(&db, second));
+    assert!(first_no.starts_with("C-") && second_no.starts_with("C-") && first_no != second_no, "numbered from the format of the sales settings");
+    let mut taken = db.get_value(EntityKind::Customer, second).unwrap();
+    taken["number"] = json!(first_no);
+    let e = refused(&mut db, "lukas", Command::Save { kind: EntityKind::Customer, record: taken });
+    assert!(e.contains("already in use"), "{e}");
+
+    let contact = save(&mut db, "lukas", EntityKind::Contact, json!({"first_name": "Jana", "last_name": "Ost", "customer_id": customer}));
+    let stranger = save(&mut db, "lukas", EntityKind::Contact, json!({"first_name": "Udo", "last_name": "West", "customer_id": second}));
+    let product = stocked_product(&db, 2.0);
+    let order = |contact: Id| {
+        json!({"customer_id": customer, "contact_id": contact, "customer_reference": "PO-4711", "date": TODAY,
+            "lines": [{"product_id": product.id, "quantity": 2.0, "unit_price": 50.0, "tax_rate": 19.0}]})
+    };
+    let e = refused(&mut db, "lukas", Command::Save { kind: EntityKind::SalesOrder, record: order(stranger) });
+    assert!(e.contains("another customer"), "{e}");
+    let so = save(&mut db, "lukas", EntityKind::SalesOrder, order(contact));
+    let o = db.get::<SalesOrder>(so).unwrap().clone();
+    assert!(o.billing_address.contains("Hafenstraße 1") && o.ship_address.contains("Lagerweg 9"), "{o:?}");
+    assert_eq!(o.owner_id, Some(user_id(&db, "lukas")), "the salesperson is who entered it");
+    run(&mut db, "lukas", Command::ConfirmSalesOrder { id: so });
+    run(&mut db, "lukas", Command::DeliverSalesOrder { id: so });
+    let inv = run(&mut db, "lukas", Command::InvoiceSalesOrder { id: so }).id.unwrap();
+    let i = db.get::<Invoice>(inv).unwrap();
+    assert_eq!((i.customer_reference.as_str(), i.contact_id, i.owner_id), ("PO-4711", Some(contact), o.owner_id));
+    assert_eq!((i.billing_address.as_str(), i.ship_address.as_str()), (o.billing_address.as_str(), o.ship_address.as_str()));
+    assert_sound(&db);
+}
+
+/// Quotations are valid for the days of the settings, expire, and are
+/// revised as new versions.
+#[test]
+fn quotations_expire_and_are_revised() {
+    let mut db = demo();
+    change_settings(&mut db, |s| s.sales.quote_validity_days = 10);
+    let customer = db.customers[0].id;
+    let quote = save(&mut db, "lukas", EntityKind::SalesOrder, json!({"customer_id": customer, "date": TODAY,
+        "lines": [{"description": "Consulting", "quantity": 1.0, "unit_price": 900.0, "tax_rate": 19.0}]}));
+    let q = db.get::<SalesOrder>(quote).unwrap().clone();
+    assert_eq!((q.valid_until.as_str(), q.version), ("2026-12-23", 1));
+    // Nothing runs out before its date (older demo quotations may); afterwards
+    // it expires and cannot be confirmed.
+    let _ = db.execute(Envelope { user: "lukas".into(), now: format!("{TODAY}T10:00:00"), cmd: Command::ExpireQuotes { date: "2026-12-20".into() } });
+    assert_eq!(db.get::<SalesOrder>(quote).unwrap().status, OrderStatus::Quotation);
+    assert!(DailyJob::ExpireQuotes.command(&db, TODAY).is_some());
+    run(&mut db, "lukas", Command::ExpireQuotes { date: "2026-12-24".into() });
+    assert_eq!(db.get::<SalesOrder>(quote).unwrap().status, OrderStatus::Expired);
+    refused(&mut db, "lukas", Command::ConfirmSalesOrder { id: quote });
+    // A revision is a new version; the old one is superseded.
+    let v2 = run(&mut db, "lukas", Command::ReviseQuote { id: quote }).id.unwrap();
+    let new = db.get::<SalesOrder>(v2).unwrap().clone();
+    assert_eq!(new.number, format!("{}-v2", q.number));
+    assert_eq!((new.version, new.supersedes_id, new.status), (2, Some(quote), OrderStatus::Quotation));
+    assert_eq!(new.valid_until, "2026-12-23");
+    let old = db.get::<SalesOrder>(quote).unwrap();
+    assert_eq!((old.status, old.superseded_by_id), (OrderStatus::Superseded, Some(v2)));
+    refused(&mut db, "lukas", Command::ReviseQuote { id: quote });
+    let v3 = run(&mut db, "lukas", Command::ReviseQuote { id: v2 }).id.unwrap();
+    assert_eq!(db.get::<SalesOrder>(v3).unwrap().number, format!("{}-v3", q.number));
+    run(&mut db, "lukas", Command::ConfirmSalesOrder { id: v3 });
+    assert_sound(&db);
+}
+
+/// The sales analysis shows revenue, cost and margin of posted invoices.
+#[test]
+fn sales_analysis_shows_revenue_cost_and_margin() {
+    let mut db = demo();
+    let customer = save(&mut db, "lukas", EntityKind::Customer, json!({"name": "Analysis Test Ltd"}));
+    let product = stocked_product(&db, 3.0);
+    let so = save(&mut db, "lukas", EntityKind::SalesOrder, json!({"customer_id": customer, "date": TODAY,
+        "lines": [{"product_id": product.id, "quantity": 3.0, "unit_price": 100.0, "tax_rate": 19.0}]}));
+    run(&mut db, "lukas", Command::ConfirmSalesOrder { id: so });
+    run(&mut db, "lukas", Command::DeliverSalesOrder { id: so });
+    run(&mut db, "lukas", Command::InvoiceSalesOrder { id: so });
+    let rows = db.sales_analysis("2026-12-01", "2026-12-31", SalesGroup::Customer);
+    let row = rows.iter().find(|r| r.label == "Analysis Test Ltd").expect("the customer's row");
+    assert!(util::same_amount(row.revenue, 300.0) && util::same_amount(row.quantity, 3.0), "{row:?}");
+    assert!(row.cost >= 0.0 && util::same_amount(row.margin, row.revenue - row.cost), "{row:?}");
+    assert_eq!(row.documents, 1);
+    let by_product = db.sales_analysis("2026-12-01", "2026-12-31", SalesGroup::Product);
+    assert!(by_product.iter().any(|r| r.label == product.name && r.quantity >= 3.0), "{by_product:?}");
+    let months = db.sales_analysis("2026-01-01", "2026-12-31", SalesGroup::Month);
+    assert!(months.windows(2).all(|w| w[0].label < w[1].label), "months in order");
+    assert!(db.sales_analysis("2030-01-01", "2030-12-31", SalesGroup::Salesperson).is_empty());
+}
+
+/// Duplicates are merged: everything moves to the record kept.
+#[test]
+fn duplicate_customers_are_merged() {
+    let mut db = demo();
+    let keep = save(&mut db, "admin", EntityKind::Customer, json!({"name": "Merge Me GmbH"}));
+    let other = save(&mut db, "admin", EntityKind::Customer, json!({"name": "Merge Me", "phone": "+49 40 123"}));
+    let contact = save(&mut db, "admin", EntityKind::Contact, json!({"first_name": "Kim", "last_name": "Lee", "customer_id": other}));
+    let inv = save(&mut db, "admin", EntityKind::Invoice, json!({"customer_id": other, "date": TODAY,
+        "lines": [{"description": "Service", "quantity": 1.0, "unit_price": 100.0, "tax_rate": 19.0}]}));
+    run(&mut db, "admin", Command::PostInvoice { id: inv });
+    let dup = db.integrity_check(&format!("{TODAY}T10:00:00"));
+    assert!(dup.findings().any(|f| f.record == Some((EntityKind::Customer, other)) && f.duplicate_of == Some(keep)), "the check offers the merge");
+    refused(&mut db, "admin", Command::MergeRecords { kind: EntityKind::Customer, keep, other: keep, fill_empty: true });
+    refused(&mut db, "admin", Command::MergeRecords { kind: EntityKind::Invoice, keep: inv, other: inv, fill_empty: true });
+    run(&mut db, "admin", Command::MergeRecords { kind: EntityKind::Customer, keep, other, fill_empty: true });
+    assert!(db.get::<Customer>(other).is_none());
+    assert_eq!(db.get::<Invoice>(inv).unwrap().customer_id, Some(keep), "a posted invoice moves too");
+    assert_eq!(db.get::<Contact>(contact).unwrap().customer_id, Some(keep));
+    let kept = db.get::<Customer>(keep).unwrap();
+    assert_eq!(kept.phone, "+49 40 123", "empty fields are filled");
+    assert!(kept.notes.contains("Merged with Merge Me"));
+    assert!(db.audit_log.last().unwrap().details.contains("Merged"));
+    assert_sound(&db);
+}
+
+/// A contact's personal data is exported and removed on request; old
+/// leads are removed by the retention rule.
+#[test]
+fn personal_data_is_exported_and_removed() {
+    let mut db = demo();
+    let customer = db.customers[0].id;
+    let contact = save(&mut db, "lukas", EntityKind::Contact, json!({"first_name": "Greta", "last_name": "Privat", "email": "greta@privat.example",
+        "customer_id": customer, "consent_on": "2026-01-05", "consent_source": "Trade fair", "consent_purpose": "Newsletter"}));
+    save(&mut db, "lukas", EntityKind::Activity, json!({"kind": "Call", "date": TODAY, "contact_id": contact, "notes": "Called Greta about prices"}));
+    let data = db.personal_data(EntityKind::Contact, contact).unwrap();
+    assert_eq!(data["record"]["email"], json!("greta@privat.example"));
+    assert_eq!(data["activities"].as_array().map(Vec::len), Some(1));
+    let csv = db.personal_data_csv(EntityKind::Contact, contact, true).unwrap();
+    assert!(csv.contains("Trade fair") && csv.contains("Called Greta"), "{csv}");
+    assert!(db.personal_data(EntityKind::Invoice, 1).is_err());
+
+    run(&mut db, "lukas", Command::AnonymizePerson { kind: EntityKind::Contact, id: contact });
+    let c = db.get::<Contact>(contact).unwrap();
+    assert_eq!((c.last_name.as_str(), c.email.as_str(), c.anonymized_on.as_str(), c.customer_id), ("Anonymized", "", TODAY, Some(customer)));
+    assert!(db.activities.iter().filter(|a| a.contact_id == Some(contact)).all(|a| a.notes.is_empty()));
+    assert!(!db.audit_log.last().unwrap().details.contains("Greta"), "the audit log names no one");
+    refused(&mut db, "lukas", Command::AnonymizePerson { kind: EntityKind::Contact, id: contact });
+
+    // A lead untouched for years goes with the retention rule (off by default).
+    assert!(DailyJob::PurgePersonalData.command(&db, TODAY).is_none(), "no retention period is set");
+    let old = db.add(Lead { first_name: "Otto".into(), last_name: "Alt".into(), email: "otto@alt.example".into(), consent_on: "2020-01-01".into(), ..Default::default() });
+    change_settings(&mut db, |s| s.sales.personal_data_retention_months = 24);
+    assert!(DailyJob::PurgePersonalData.command(&db, TODAY).is_some());
+    run(&mut db, "admin", Command::PurgePersonalData { months: 24 });
+    let l = db.get::<Lead>(old).unwrap();
+    assert_eq!((l.email.as_str(), l.anonymized_on.as_str()), ("", TODAY));
+    assert_sound(&db);
+}
+
+/// Contacts, leads and deals come over from a spreadsheet.
+#[test]
+fn contacts_leads_and_deals_are_imported() {
+    let mut db = demo();
+    let customer = db.customers[0].clone();
+    let csv = format!("First name;Last name;Customer;E-mail;Consent date\nAnna;Berg;{};anna@berg.example;01.03.2026\n", customer.name);
+    let dry = run(&mut db, "lukas", import(ImportKind::Contacts, &csv, true));
+    assert_eq!((report(&dry).created, report(&dry).errors), (1, 0), "{:?}", report(&dry));
+    run(&mut db, "lukas", import(ImportKind::Contacts, &csv, false));
+    let anna = db.contacts.iter().find(|c| c.email == "anna@berg.example").expect("imported").clone();
+    assert_eq!((anna.customer_id, anna.consent_on.as_str()), (Some(customer.id), "2026-03-01"));
+    let again = run(&mut db, "lukas", import(ImportKind::Contacts, &csv, true));
+    assert_eq!(report(&again).unchanged, 1, "matched by e-mail");
+    let e = refused(&mut db, "lukas", import(ImportKind::Contacts, "Name;Customer\nX Y;Nobody Inc\n", false));
+    assert!(e.contains("not found"), "{e}");
+
+    run(&mut db, "lukas", import(ImportKind::Leads, "Name;Company;E-mail;Status;Source\nTom Busch;Busch AG;tom@busch.example;open;messe\n", false));
+    let tom = db.leads.iter().find(|l| l.email == "tom@busch.example").expect("imported lead");
+    assert_eq!((tom.first_name.as_str(), tom.last_name.as_str(), tom.status, tom.source), ("Tom", "Busch", LeadStatus::New, LeadSource::Event));
+
+    let deals = format!("Name;Customer;Amount;Close date;Stage;Contact\nRoll-out 2027;{};5000;31.01.2027;angebot;Anna Berg\n", customer.name);
+    run(&mut db, "lukas", import(ImportKind::Opportunities, &deals, false));
+    let deal = db.opportunities.iter().find(|o| o.name == "Roll-out 2027").expect("imported deal");
+    assert_eq!((deal.customer_id, deal.contact_id, deal.stage, deal.close_date.as_str()), (Some(customer.id), Some(anna.id), OppStage::Proposal, "2027-01-31"));
+    assert!(util::same_amount(deal.amount, 5000.0));
+    assert_sound(&db);
+}
+
+/// Documents and e-mails are in the customer's language.
+#[test]
+fn documents_speak_the_customers_language() {
+    let mut db = demo();
+    let customer = save(&mut db, "lukas", EntityKind::Customer, json!({"name": "Bergbau Schmidt", "language": "de"}));
+    let e = refused(&mut db, "lukas", Command::Save { kind: EntityKind::Customer, record: json!({"name": "X", "language": "xx"}) });
+    assert!(e.contains("xx"), "{e}");
+    let quote = save(&mut db, "lukas", EntityKind::SalesOrder, json!({"customer_id": customer, "date": TODAY,
+        "lines": [{"description": "Beratung", "quantity": 1.0, "unit_price": 1000.0, "tax_rate": 19.0}]}));
+    assert_eq!(db.document_language(Some(customer)), "de");
+    let mail = db.document_mail(DocMail::Quote, quote, "lukas").unwrap();
+    assert!(mail.subject.starts_with("Angebot") && mail.body.contains("Guten Tag"), "{mail:?}");
+    assert!(mail.body.contains("1.190,00"), "German amounts: {}", mail.body);
+    let english = db.document_mail(DocMail::Quote, db.sales_orders[0].id, "lukas").unwrap();
+    assert!(!english.subject.starts_with("Angebot"));
+    assert_eq!(lang::tr("de", "Invoice"), "Rechnung");
+    assert_eq!(lang::date("de", "2026-12-03"), "03.12.2026");
+    // The company's own German text wins over the standard one.
+    change_settings(&mut db, |s| {
+        s.mail.templates.push(DocTemplate { doc: DocMail::Quote, subject: "Ihr Angebot {number}".into(), body: "Hallo {name}".into(), language: "de".into() })
+    });
+    assert_eq!(db.document_mail(DocMail::Quote, quote, "lukas").unwrap().body.lines().next(), Some("Hallo Bergbau Schmidt"));
+}
+
+/// The pipeline stages carry the company's names and probabilities.
+#[test]
+fn pipeline_stages_follow_the_settings() {
+    let mut db = demo();
+    change_settings(&mut db, |s| {
+        for st in s.sales.stages.iter_mut().filter(|x| x.stage == OppStage::Proposal) {
+            st.probability = 55.0;
+            st.label = "Offer sent".into();
+        }
+        for st in s.sales.stages.iter_mut().filter(|x| x.stage == OppStage::NeedsAnalysis) {
+            st.used = false;
+        }
+    });
+    assert_eq!(db.stage_label(OppStage::Proposal), "Offer sent");
+    assert!(!db.stage_used(OppStage::NeedsAnalysis) && db.stage_used(OppStage::ClosedWon));
+    let customer = db.customers[0].id;
+    let opp = save(&mut db, "lukas", EntityKind::Opportunity, json!({"name": "Stage test", "customer_id": customer, "close_date": "2027-02-01", "amount": 1000.0}));
+    run(&mut db, "lukas", Command::SetStage { kind: EntityKind::Opportunity, id: opp, stage: "Proposal".into() });
+    assert!(util::same_amount(db.get::<Opportunity>(opp).unwrap().probability, 55.0));
+    let mut bad = db.settings.clone();
+    bad.sales.stages[0].probability = 150.0;
+    refused(&mut db, "admin", Command::UpdateSettings { settings: bad });
+}
+
+/// A meeting reminds its owner and colleagues taking part, and goes into
+/// their calendars as a file.
+#[test]
+fn meetings_remind_and_go_into_calendars() {
+    let mut db = demo();
+    let mia = user_id(&db, "mia");
+    let contact = db.contacts[0].id;
+    let meeting = save(&mut db, "lukas", EntityKind::Activity, json!({"kind": "Meeting", "subject": "Kick-off", "date": "2026-12-20", "time": "10:00",
+        "duration_min": 90, "remind_at": "2026-12-13 09:00", "location": "Room 1", "attendee_ids": [contact, contact], "attendee_user_ids": [mia]}));
+    let a = db.get::<Activity>(meeting).unwrap();
+    assert_eq!((a.remind_at.as_str(), a.attendee_ids.len()), ("2026-12-13T09:00", 1));
+    for who in ["mia", "lukas"] {
+        let user = db.user_by_name(who).unwrap().clone();
+        assert!(db.notifications_for(&user, TODAY).iter().any(|n| n.kind == NoticeKind::Reminder && n.title.contains("Kick-off")), "{who} is reminded");
+    }
+    let emma = db.user_by_name("emma").unwrap().clone();
+    assert!(!db.notifications_for(&emma, TODAY).iter().any(|n| n.title.contains("Kick-off")));
+    let (name, ics) = db.activity_ics(meeting, &format!("{TODAY}T10:00:00")).unwrap();
+    assert!(name.ends_with(".ics"));
+    for part in ["BEGIN:VEVENT", "DTSTART:20261220T100000", "DTEND:20261220T113000", "SUMMARY:Kick-off", "LOCATION:Room 1", "BEGIN:VALARM", "END:VCALENDAR"] {
+        assert!(ics.contains(part), "{part} missing in\n{ics}");
+    }
+}
+
+// ── Deliveries, receipts and stock in depth ─────────────────────────────────
+
+/// A sales order for `qty` of `product` at `price`, confirmed.
+fn confirmed_order(db: &mut Database, customer: Id, product: Id, qty: f64, price: f64) -> Id {
+    let line = json!({"product_id": product, "quantity": qty, "unit_price": price, "tax_rate": 19.0});
+    let order = save(db, "admin", EntityKind::SalesOrder, json!({"customer_id": customer, "date": TODAY, "lines": [line]}));
+    run(db, "admin", Command::ConfirmSalesOrder { id: order });
+    order
+}
+
+/// A purchase order for `qty` of `product` at `price`, sent to the vendor.
+fn sent_po(db: &mut Database, vendor: Id, product: Id, qty: f64, price: f64) -> Id {
+    let line = json!({"product_id": product, "quantity": qty, "unit_price": price, "tax_rate": 19.0});
+    let po = save(db, "admin", EntityKind::PurchaseOrder, json!({"vendor_id": vendor, "date": TODAY, "lines": [line]}));
+    run(db, "admin", Command::OrderPurchase { id: po });
+    po
+}
+
+/// Change the lines of a prepared delivery or receipt and save it.
+fn edit_lines(db: &mut Database, kind: EntityKind, id: Id, change: impl Fn(&mut Vec<Value>)) {
+    let mut v = db.get_value(kind, id).unwrap();
+    let mut lines = v["lines"].as_array().cloned().unwrap_or_default();
+    change(&mut lines);
+    v["lines"] = json!(lines);
+    save(db, "admin", kind, v);
+}
+
+fn grir(db: &Database) -> f64 {
+    db.balance_of_code("2050", None)
+}
+
+#[test]
+fn orders_are_delivered_and_invoiced_in_parts() {
+    let (mut db, customer, _) = new_company();
+    let p = new_product(&mut db, "PART", "Stockable", 10.0);
+    adjust_stock(&mut db, p, 10.0, 10.0);
+    let order = confirmed_order(&mut db, customer, p, 10.0, 20.0);
+    let dn = run(&mut db, "admin", Command::CreateDelivery { id: order }).id.unwrap();
+    edit_lines(&mut db, EntityKind::Delivery, dn, |l| l[0]["quantity"] = json!(4.0));
+    run(&mut db, "admin", Command::ShipDelivery { id: dn });
+    assert_eq!(db.on_hand(p, None), 6.0);
+    let so = db.get::<SalesOrder>(order).unwrap();
+    assert_eq!(so.status, OrderStatus::Confirmed, "six are on back order");
+    assert_eq!(db.so_progress(so)[0].open(), 6.0);
+    // What was delivered is invoiced, and only once.
+    let first = run(&mut db, "admin", Command::InvoiceSalesOrder { id: order }).id.unwrap();
+    assert_eq!(db.get::<Invoice>(first).unwrap().lines[0].quantity, 4.0);
+    refused(&mut db, "admin", Command::InvoiceSalesOrder { id: order });
+    assert_sound(&db);
+    // The rest goes, and is invoiced: the order is done.
+    run(&mut db, "admin", Command::DeliverSalesOrder { id: order });
+    let second = run(&mut db, "admin", Command::InvoiceSalesOrder { id: order }).id.unwrap();
+    assert_eq!(db.get::<Invoice>(second).unwrap().lines[0].quantity, 6.0);
+    assert_eq!(db.get::<SalesOrder>(order).unwrap().status, OrderStatus::Invoiced);
+    assert_eq!(db.deliveries.iter().filter(|d| d.status == ShipStatus::Done).count(), 2);
+    assert_stock_value(&db, 0.0);
+}
+
+#[test]
+fn a_back_order_can_be_closed() {
+    let (mut db, customer, _) = new_company();
+    let p = new_product(&mut db, "PART", "Stockable", 10.0);
+    adjust_stock(&mut db, p, 4.0, 10.0);
+    let order = confirmed_order(&mut db, customer, p, 10.0, 20.0);
+    let dn = run(&mut db, "admin", Command::CreateDelivery { id: order }).id.unwrap();
+    // Only four are there: the delivery cannot ship ten.
+    refused(&mut db, "admin", Command::ShipDelivery { id: dn });
+    edit_lines(&mut db, EntityKind::Delivery, dn, |l| l[0]["quantity"] = json!(4.0));
+    run(&mut db, "admin", Command::ShipDelivery { id: dn });
+    // Cancelling a partly delivered order closes its back order.
+    run(&mut db, "admin", Command::Cancel { kind: EntityKind::SalesOrder, id: order });
+    let so = db.get::<SalesOrder>(order).unwrap();
+    assert!(so.back_order_closed);
+    assert_eq!(so.status, OrderStatus::Delivered);
+    let inv = run(&mut db, "admin", Command::InvoiceSalesOrder { id: order }).id.unwrap();
+    assert_eq!(db.get::<Invoice>(inv).unwrap().lines[0].quantity, 4.0);
+    assert_eq!(db.get::<SalesOrder>(order).unwrap().status, OrderStatus::Invoiced);
+    assert_sound(&db);
+}
+
+#[test]
+fn invoicing_on_order_and_delivery_tolerance_are_settings() {
+    let (mut db, customer, _) = new_company();
+    let p = new_product(&mut db, "PART", "Stockable", 10.0);
+    adjust_stock(&mut db, p, 20.0, 10.0);
+    // On delivery (the default): nothing to invoice before the goods go.
+    let order = confirmed_order(&mut db, customer, p, 10.0, 20.0);
+    refused(&mut db, "admin", Command::InvoiceSalesOrder { id: order });
+    change_settings(&mut db, |s| s.stock.invoice_policy = InvoicePolicy::Ordered);
+    let inv = run(&mut db, "admin", Command::InvoiceSalesOrder { id: order }).id.unwrap();
+    assert_eq!(db.get::<Invoice>(inv).unwrap().lines[0].quantity, 10.0);
+    // One more than ordered only within the tolerance.
+    let dn = run(&mut db, "admin", Command::CreateDelivery { id: order }).id.unwrap();
+    edit_lines(&mut db, EntityKind::Delivery, dn, |l| l[0]["quantity"] = json!(11.0));
+    let e = refused(&mut db, "admin", Command::ShipDelivery { id: dn });
+    assert!(e.contains("ordered"), "{e}");
+    change_settings(&mut db, |s| s.stock.over_delivery_pct = 10.0);
+    run(&mut db, "admin", Command::ShipDelivery { id: dn });
+    assert_eq!(db.on_hand(p, None), 9.0);
+    assert_sound(&db);
+}
+
+#[test]
+fn receipts_in_parts_and_the_three_way_match() {
+    let (mut db, _, vendor) = new_company();
+    let p = new_product(&mut db, "BOLT", "Stockable", 0.0);
+    let po = sent_po(&mut db, vendor, p, 10.0, 5.0);
+    let gr = run(&mut db, "admin", Command::CreateReceipt { id: po }).id.unwrap();
+    edit_lines(&mut db, EntityKind::Receipt, gr, |l| l[0]["quantity"] = json!(4.0));
+    run(&mut db, "admin", Command::ValidateReceipt { id: gr });
+    assert_eq!(db.on_hand(p, None), 4.0);
+    assert_eq!(db.get::<PurchaseOrder>(po).unwrap().status, PoStatus::Ordered, "six still to come");
+
+    // The vendor's bill: what was received, at the order's price, as a draft.
+    let bill = run(&mut db, "admin", Command::DraftVendorBill { id: po, receipt_id: None }).id.unwrap();
+    assert_eq!(db.get::<Bill>(bill).unwrap().lines[0].quantity, 4.0);
+    let e = refused(&mut db, "admin", Command::PostBill { id: bill });
+    assert!(e.contains("invoice number"), "{e}");
+    // The vendor charges 10 % more: beyond the 5 % tolerance someone approves.
+    let mut b = db.get_value(EntityKind::Bill, bill).unwrap();
+    b["vendor_reference"] = json!("V-1001");
+    b["vendor_invoice_date"] = json!(TODAY);
+    b["lines"][0]["unit_price"] = json!(5.5);
+    save(&mut db, "admin", EntityKind::Bill, b);
+    let e = refused(&mut db, "admin", Command::PostBill { id: bill });
+    assert!(e.contains("approve"), "{e}");
+    run(&mut db, "admin", Command::ApproveBillVariance { id: bill });
+    run(&mut db, "admin", Command::PostBill { id: bill });
+    assert_eq!(grir(&db), 0.0, "GR/IR clears exactly");
+    assert_eq!(db.balance_of_code(PRICE_VARIANCE, None).abs(), 2.0, "the difference is a price variance");
+    // Nothing more is billed than was received.
+    refused(&mut db, "admin", Command::DraftVendorBill { id: po, receipt_id: None });
+    assert_sound(&db);
+
+    // The rest arrives and is billed at the order's price.
+    run(&mut db, "admin", Command::ReceivePurchase { id: po });
+    run(&mut db, "admin", Command::BillPurchase { id: po });
+    assert_eq!(db.get::<PurchaseOrder>(po).unwrap().status, PoStatus::Billed);
+    assert_eq!(grir(&db), 0.0);
+    assert_stock_value(&db, 50.0);
+}
+
+#[test]
+fn gr_ir_clears_exactly_however_goods_arrive() {
+    let (mut db, _, vendor) = new_company();
+    let p = new_product(&mut db, "ODD", "Stockable", 0.0);
+    // 3 × 3.333 = 10.00 in all, received one by one.
+    let po = sent_po(&mut db, vendor, p, 3.0, 3.333);
+    for _ in 0..3 {
+        let gr = run(&mut db, "admin", Command::CreateReceipt { id: po }).id.unwrap();
+        edit_lines(&mut db, EntityKind::Receipt, gr, |l| l[0]["quantity"] = json!(1.0));
+        run(&mut db, "admin", Command::ValidateReceipt { id: gr });
+    }
+    assert_eq!(db.get::<PurchaseOrder>(po).unwrap().status, PoStatus::Received);
+    run(&mut db, "admin", Command::BillPurchase { id: po });
+    assert_eq!(grir(&db), 0.0);
+    assert_stock_value(&db, 10.0);
+}
+
+#[test]
+fn over_receipt_needs_a_tolerance() {
+    let (mut db, _, vendor) = new_company();
+    let p = new_product(&mut db, "BOLT", "Stockable", 0.0);
+    let po = sent_po(&mut db, vendor, p, 10.0, 5.0);
+    let gr = run(&mut db, "admin", Command::CreateReceipt { id: po }).id.unwrap();
+    edit_lines(&mut db, EntityKind::Receipt, gr, |l| l[0]["quantity"] = json!(11.0));
+    refused(&mut db, "admin", Command::ValidateReceipt { id: gr });
+    change_settings(&mut db, |s| s.stock.over_receipt_pct = 10.0);
+    run(&mut db, "admin", Command::ValidateReceipt { id: gr });
+    assert_eq!(db.on_hand(p, None), 11.0);
+    run(&mut db, "admin", Command::BillPurchase { id: po });
+    assert_eq!(grir(&db), 0.0);
+    assert_sound(&db);
+}
+
+#[test]
+fn goods_go_back_to_the_vendor_with_a_credit_note() {
+    let (mut db, _, vendor) = new_company();
+    let p = new_product(&mut db, "BOLT", "Stockable", 0.0);
+    let po = sent_po(&mut db, vendor, p, 10.0, 5.0);
+    run(&mut db, "admin", Command::ReceivePurchase { id: po });
+    run(&mut db, "admin", Command::BillPurchase { id: po });
+    let gr = db.receipts.iter().find(|r| !r.is_return()).unwrap().id;
+    // Billed goods are not reversed but returned.
+    refused(&mut db, "admin", Command::ReverseReceipt { id: gr });
+    let rv = run(&mut db, "admin", Command::ReturnToVendor { id: gr }).id.unwrap();
+    edit_lines(&mut db, EntityKind::Receipt, rv, |l| l[0]["quantity"] = json!(3.0));
+    run(&mut db, "admin", Command::ValidateReceipt { id: rv });
+    assert_eq!(db.on_hand(p, None), 7.0);
+    let credit = db.get::<Receipt>(rv).unwrap().bill_id.expect("a draft credit note");
+    let c = db.get::<Bill>(credit).unwrap();
+    assert!(c.credit_note && c.status == InvoiceStatus::Draft && c.lines[0].quantity == 3.0);
+    run(&mut db, "admin", Command::PostBill { id: credit });
+    assert_eq!(grir(&db), 0.0);
+    assert_eq!(db.get::<PurchaseOrder>(po).unwrap().status, PoStatus::Billed, "seven received and billed");
+    // No more can go back than came in.
+    let again = run(&mut db, "admin", Command::ReturnToVendor { id: gr }).id.unwrap();
+    edit_lines(&mut db, EntityKind::Receipt, again, |l| l[0]["quantity"] = json!(8.0));
+    refused(&mut db, "admin", Command::ValidateReceipt { id: again });
+    assert_stock_value(&db, 35.0);
+}
+
+#[test]
+fn a_receipt_not_billed_can_be_reversed() {
+    let (mut db, _, vendor) = new_company();
+    let p = new_product(&mut db, "BOLT", "Stockable", 0.0);
+    let po = sent_po(&mut db, vendor, p, 10.0, 5.0);
+    run(&mut db, "admin", Command::ReceivePurchase { id: po });
+    let gr = db.receipts[0].id;
+    run(&mut db, "admin", Command::ReverseReceipt { id: gr });
+    assert_eq!(db.on_hand(p, None), 0.0);
+    assert_eq!(db.get::<PurchaseOrder>(po).unwrap().status, PoStatus::Ordered, "the goods are to come again");
+    assert_eq!(grir(&db), 0.0);
+    assert_stock_value(&db, 0.0);
+}
+
+#[test]
+fn stock_counts_post_their_differences_at_once() {
+    let mut db = Database::fresh(TODAY);
+    let p = new_product(&mut db, "COUNTED", "Stockable", 5.0);
+    adjust_stock(&mut db, p, 10.0, 5.0);
+    let wh = db.warehouses[0].id;
+    let count = save(&mut db, "admin", EntityKind::StockCount, json!({"date": TODAY, "warehouse_id": wh}));
+    let c = db.get::<StockCount>(count).unwrap();
+    assert_eq!((c.lines.len(), c.lines[0].expected), (1, 10.0), "a snapshot of the stock");
+    // While the warehouse is counted, no goods move there.
+    let record = json!({"date": TODAY, "product_id": p, "warehouse_id": wh, "quantity": 1.0, "unit_cost": 5.0});
+    refused(&mut db, "admin", Command::Save { kind: EntityKind::StockMove, record });
+    // Counted with the scanner: eight.
+    run(&mut db, "admin", Command::ScanItem { kind: EntityKind::StockCount, id: count, code: "counted".into(), quantity: 8.0 });
+    assert_eq!(db.get::<StockCount>(count).unwrap().lines[0].counted, Some(8.0));
+    run(&mut db, "admin", Command::PostCount { id: count });
+    assert_eq!(db.on_hand(p, None), 8.0);
+    assert_eq!(db.balance_of_code("5100", None).abs(), 10.0, "two missing at 5.00");
+    assert_stock_value(&db, 40.0);
+    // Posted: goods move again.
+    adjust_stock(&mut db, p, 2.0, 5.0);
+}
+
+#[test]
+fn units_of_measure_convert_to_the_stock_unit() {
+    let (mut db, customer, _) = new_company();
+    let p = save(&mut db, "admin", EntityKind::Product, json!({"sku": "WATER", "name": "Water", "kind": "Stockable", "cost_price": 1.0, "active": true,
+        "units": [{"unit": "box", "factor": 12.0, "barcode": "BOX-WATER"}], "sales_unit": "box"}));
+    adjust_stock(&mut db, p, 30.0, 1.0);
+    let line = json!({"product_id": p, "quantity": 2.0, "unit": "box", "unit_price": 24.0, "tax_rate": 19.0});
+    let order = save(&mut db, "admin", EntityKind::SalesOrder, json!({"customer_id": customer, "date": TODAY, "lines": [line]}));
+    run(&mut db, "admin", Command::ConfirmSalesOrder { id: order });
+    run(&mut db, "admin", Command::DeliverSalesOrder { id: order });
+    assert_eq!(db.on_hand(p, None), 6.0, "two boxes of twelve");
+    let inv = run(&mut db, "admin", Command::InvoiceSalesOrder { id: order }).id.unwrap();
+    assert!(util::same_amount(totals(&db.get::<Invoice>(inv).unwrap().lines).0, 48.0));
+    // A unit the product does not have is refused.
+    let line = json!({"product_id": p, "quantity": 1.0, "unit": "crate", "unit_price": 24.0, "tax_rate": 19.0});
+    refused(&mut db, "admin", Command::Save { kind: EntityKind::SalesOrder, record: json!({"customer_id": customer, "date": TODAY, "lines": [line]}) });
+    assert_eq!(db.product_by_code("BOX-WATER"), Some((p, 12.0)), "a box's barcode counts twelve");
+    assert_stock_value(&db, 6.0);
+}
+
+#[test]
+fn reserved_stock_is_not_promised_twice() {
+    let (mut db, customer, _) = new_company();
+    let p = new_product(&mut db, "SCARCE", "Stockable", 10.0);
+    adjust_stock(&mut db, p, 5.0, 10.0);
+    change_settings(&mut db, |s| s.stock.availability = AvailabilityRule::Refuse);
+    confirmed_order(&mut db, customer, p, 4.0, 20.0);
+    assert_eq!((db.reserved(p, None), db.available(p, None)), (4.0, 1.0));
+    let line = json!({"product_id": p, "quantity": 2.0, "unit_price": 20.0, "tax_rate": 19.0});
+    let second = save(&mut db, "admin", EntityKind::SalesOrder, json!({"customer_id": customer, "date": TODAY, "lines": [line]}));
+    refused(&mut db, "admin", Command::ConfirmSalesOrder { id: second });
+    change_settings(&mut db, |s| s.stock.availability = AvailabilityRule::Warn);
+    let out = run(&mut db, "admin", Command::ConfirmSalesOrder { id: second });
+    assert!(out.message.contains("SCARCE") || out.message.to_lowercase().contains("available"), "{}", out.message);
+    assert_sound(&db);
+}
+
+#[test]
+fn landed_costs_raise_the_cost_of_goods_still_in_stock() {
+    let (mut db, customer, vendor) = new_company();
+    let p = new_product(&mut db, "CRATE", "Stockable", 0.0);
+    let po = sent_po(&mut db, vendor, p, 10.0, 10.0);
+    run(&mut db, "admin", Command::ReceivePurchase { id: po });
+    let gr = db.receipts[0].id;
+    let order = confirmed_order(&mut db, customer, p, 4.0, 30.0);
+    run(&mut db, "admin", Command::DeliverSalesOrder { id: order });
+    assert_stock_value(&db, 60.0);
+    // Freight of 50: six of ten are still here, so 30 go to their value and 20
+    // to the cost of what was sold.
+    let freight = save(&mut db, "admin", EntityKind::Bill, json!({"vendor_id": vendor, "date": TODAY, "vendor_reference": "FR-1",
+        "lines": [{"description": "Freight", "quantity": 1.0, "unit_price": 50.0, "tax_rate": 19.0}], "landed_receipts": [{"receipt_id": gr}]}));
+    run(&mut db, "admin", Command::PostBill { id: freight });
+    assert_eq!(db.get::<Product>(p).unwrap().cost_price, 15.0);
+    assert_stock_value(&db, 90.0);
+    // Its cost is in the goods: it is not taken back by cancelling.
+    refused(&mut db, "admin", Command::Cancel { kind: EntityKind::Bill, id: freight });
+}
+
+#[test]
+fn goods_in_quarantine_wait_for_their_inspection() {
+    let (mut db, customer, vendor) = new_company();
+    change_settings(&mut db, |s| s.stock.quarantine_receipts = true);
+    let p = new_product(&mut db, "CHECKED", "Stockable", 0.0);
+    let po = sent_po(&mut db, vendor, p, 5.0, 10.0);
+    run(&mut db, "admin", Command::ReceivePurchase { id: po });
+    assert_eq!((db.on_hand(p, None), db.usable(p, None), db.quarantined(p, None)), (5.0, 0.0, 5.0));
+    let order = confirmed_order(&mut db, customer, p, 5.0, 20.0);
+    refused(&mut db, "admin", Command::DeliverSalesOrder { id: order });
+    let inspection = db.inspections.iter().find(|i| i.product_id == Some(p)).expect("an incoming inspection").id;
+    run(&mut db, "admin", Command::SetStage { kind: EntityKind::Inspection, id: inspection, stage: "Passed".into() });
+    assert_eq!(db.usable(p, None), 5.0);
+    run(&mut db, "admin", Command::DeliverSalesOrder { id: order });
+    assert_stock_value(&db, 0.0);
+}
+
+#[test]
+fn lots_are_required_shipped_first_expiring_first_and_traced() {
+    let (mut db, customer, vendor) = new_company();
+    let p = save(&mut db, "admin", EntityKind::Product, json!({"sku": "MILK", "name": "Milk", "kind": "Stockable", "active": true, "tracking": "Lot"}));
+    let po = sent_po(&mut db, vendor, p, 10.0, 1.0);
+    // Receiving everything at once needs the lots.
+    refused(&mut db, "admin", Command::ReceivePurchase { id: po });
+    let gr = run(&mut db, "admin", Command::CreateReceipt { id: po }).id.unwrap();
+    refused(&mut db, "admin", Command::ValidateReceipt { id: gr });
+    edit_lines(&mut db, EntityKind::Receipt, gr, |l| {
+        let mut b = l[0].clone();
+        l[0]["quantity"] = json!(6.0);
+        l[0]["lot"] = json!("LATE");
+        l[0]["expiry_date"] = json!("2027-03-31");
+        b["quantity"] = json!(4.0);
+        b["lot"] = json!("EARLY");
+        b["expiry_date"] = json!("2027-01-15");
+        l.push(b);
+    });
+    run(&mut db, "admin", Command::ValidateReceipt { id: gr });
+    let order = confirmed_order(&mut db, customer, p, 5.0, 2.0);
+    let dn = run(&mut db, "admin", Command::CreateDelivery { id: order }).id.unwrap();
+    let lots: Vec<(String, f64)> = db.get::<Delivery>(dn).unwrap().lines.iter().map(|l| (l.lot.clone(), l.quantity)).collect();
+    assert_eq!(lots, vec![("EARLY".to_string(), 4.0), ("LATE".to_string(), 1.0)], "first expiring, first out");
+    run(&mut db, "admin", Command::ShipDelivery { id: dn });
+    let trace = db.lot_trace("EARLY");
+    assert!(trace.iter().any(|t| t.kind == MoveKind::Receipt) && trace.iter().any(|t| t.kind == MoveKind::Delivery && t.partner.contains("Customer")), "{trace:?}");
+    assert_eq!(db.expiring_lots("2027-03-10").len(), 1, "only LATE is left, within 30 days of its date");
+    assert_sound(&db);
+}
+
+#[test]
+fn serial_numbers_are_unique() {
+    let (mut db, _, vendor) = new_company();
+    let p = save(&mut db, "admin", EntityKind::Product, json!({"sku": "PHONE", "name": "Phone", "kind": "Stockable", "active": true, "tracking": "Serial"}));
+    let po = sent_po(&mut db, vendor, p, 2.0, 100.0);
+    let gr = run(&mut db, "admin", Command::CreateReceipt { id: po }).id.unwrap();
+    edit_lines(&mut db, EntityKind::Receipt, gr, |l| l[0]["lot"] = json!("SN-1, SN-1"));
+    refused(&mut db, "admin", Command::ValidateReceipt { id: gr });
+    edit_lines(&mut db, EntityKind::Receipt, gr, |l| l[0]["lot"] = json!("SN-1, SN-2"));
+    run(&mut db, "admin", Command::ValidateReceipt { id: gr });
+    let po2 = sent_po(&mut db, vendor, p, 1.0, 100.0);
+    let gr2 = run(&mut db, "admin", Command::CreateReceipt { id: po2 }).id.unwrap();
+    edit_lines(&mut db, EntityKind::Receipt, gr2, |l| l[0]["lot"] = json!("SN-2"));
+    let e = refused(&mut db, "admin", Command::ValidateReceipt { id: gr2 });
+    assert!(e.contains("already in stock"), "{e}");
+    assert_sound(&db);
+}
+
+#[test]
+fn planning_buys_from_the_best_vendor_price_in_order_multiples() {
+    let (mut db, _, vendor) = new_company();
+    let p = save(&mut db, "admin", EntityKind::Product, json!({"sku": "BULK", "name": "Bulk", "kind": "Stockable", "cost_price": 4.0, "active": true,
+        "reorder_level": 10.0, "order_multiple": 15.0}));
+    save(&mut db, "admin", EntityKind::VendorPrice, json!({"vendor_id": vendor, "product_id": p, "vendor_sku": "V-BULK", "price": 3.0, "min_qty": 20.0, "lead_time_days": 12}));
+    let row = db.mrp(TODAY).into_iter().find(|r| r.product_id == p).unwrap();
+    // Twice the reorder level is 20, in multiples of 15: 30.
+    assert_eq!((row.suggested, row.vendor_id, row.due.as_str()), (30.0, Some(vendor), util::add_days(TODAY, 12).as_str()));
+    run(&mut db, "admin", Command::RunMrp);
+    let po = db.purchase_orders.iter().find(|o| o.lines.iter().any(|l| l.product_id == Some(p))).unwrap();
+    assert_eq!((po.lines[0].quantity, po.lines[0].unit_price), (30.0, 3.0));
+    // A new order line gets the vendor's price.
+    let line = json!({"product_id": p, "quantity": 20.0, "tax_rate": 19.0});
+    let po = save(&mut db, "admin", EntityKind::PurchaseOrder, json!({"vendor_id": vendor, "date": TODAY, "lines": [line]}));
+    assert_eq!(db.get::<PurchaseOrder>(po).unwrap().lines[0].unit_price, 3.0);
+}
+
+#[test]
+fn inventory_reports_agree_with_the_books() {
+    let (mut db, customer, vendor) = new_company();
+    let p = new_product(&mut db, "REPORTED", "Stockable", 0.0);
+    let po = sent_po(&mut db, vendor, p, 10.0, 2.0);
+    run(&mut db, "admin", Command::ReceivePurchase { id: po });
+    let order = confirmed_order(&mut db, customer, p, 3.0, 5.0);
+    run(&mut db, "admin", Command::DeliverSalesOrder { id: order });
+    let value: f64 = db.valuation_at(TODAY).iter().map(|r| r.value).sum();
+    assert!(util::same_amount(value, db.balance_of_code("1200", None)), "valuation {value}");
+    assert!(db.valuation_at("2026-01-01").iter().all(|r| r.quantity == 0.0), "nothing before");
+    let m = db.movement_summary("2026-12-01", "2026-12-31").into_iter().find(|r| r.product_id == p).unwrap();
+    assert_eq!((m.opening, m.received, m.issued, m.closing), (0.0, 10.0, -3.0, 7.0));
+    let aging = db.stock_aging(TODAY).into_iter().find(|r| r.product_id == p).unwrap();
+    assert_eq!((aging.quantity, aging.buckets[0]), (7.0, 7.0));
+    assert_sound(&db);
+}
+
+// ───────────────────────── finance: banking, terms, year-end ─────────────────────────
+
+fn fin(action: FinanceAction) -> Command {
+    Command::Finance { action }
+}
+
+/// A fresh company with one customer and one vendor, in euros.
+fn fin_company() -> (Database, Id, Id) {
+    let (mut db, customer, vendor) = new_company();
+    change_settings(&mut db, |s| s.currency = "EUR".into());
+    (db, customer, vendor)
+}
+
+/// A posted invoice of `net` plus 19 % VAT; `extra` sets more fields.
+fn fin_invoice(db: &mut Database, customer: Id, net: f64, extra: Value) -> Id {
+    let mut record = json!({"customer_id": customer, "date": TODAY, "lines": [service_line(net)]});
+    for (k, v) in extra.as_object().unwrap() {
+        record[k] = v.clone();
+    }
+    let id = save(db, "admin", EntityKind::Invoice, record);
+    run(db, "admin", Command::PostInvoice { id });
+    id
+}
+
+/// A posted vendor bill of `net` plus 19 % VAT.
+fn fin_bill(db: &mut Database, vendor: Id, net: f64, extra: Value) -> Id {
+    let reference = format!("FIN-{}", db.bills.len() + 1);
+    let mut record = json!({"vendor_id": vendor, "date": TODAY, "vendor_reference": reference, "lines": [service_line(net)]});
+    for (k, v) in extra.as_object().unwrap() {
+        record[k] = v.clone();
+    }
+    let id = save(db, "admin", EntityKind::Bill, record);
+    run(db, "admin", Command::PostBill { id });
+    id
+}
+
+fn bank_line(db: &mut Database, amount: f64, text: &str) -> Id {
+    save(db, "admin", EntityKind::BankTransaction, json!({"date": TODAY, "description": text, "amount": amount}))
+}
+
+fn balance(db: &Database, code: &str) -> f64 {
+    db.balance_of_code(code, None)
+}
+
+#[test]
+fn payment_terms_set_due_dates_and_book_the_early_payment_discount() {
+    let (mut db, customer, _) = fin_company();
+    let inv = fin_invoice(&mut db, customer, 100.0, json!({"payment_term": "2/10N30", "date": "2026-12-01"}));
+    let i = db.get::<Invoice>(inv).unwrap().clone();
+    assert_eq!((i.due_date.as_str(), i.early_pct, i.early_until.as_str()), ("2026-12-31", 2.0, "2026-12-11"));
+    assert!(db.payment_term_note(&i).unwrap().contains("2 % discount"), "printed on the invoice");
+    // Paid within the discount period, less the discount: the rest is booked as discount.
+    let paid = Command::RegisterPayment {
+        direction: PaymentDirection::Incoming,
+        doc_id: inv,
+        amount: 116.62,
+        method: "Bank".into(),
+        date: "2026-12-10".into(),
+        reference: String::new(),
+    };
+    run(&mut db, "admin", paid);
+    assert_eq!(db.get::<Invoice>(inv).unwrap().status, InvoiceStatus::Paid);
+    let discount = db.payments.iter().find(|p| p.invoice_id == Some(inv) && p.kind == PaymentKind::Discount).expect("a discount");
+    assert!(util::same_amount(discount.amount, 2.38));
+    // The net discount is an expense of sales (income account 4700 below zero), its VAT is corrected.
+    assert!(util::same_amount(balance(&db, "4700"), -2.0), "{}", balance(&db, "4700"));
+    assert!(util::same_amount(balance(&db, "2100"), 18.62));
+    assert_sound(&db);
+}
+
+#[test]
+fn bank_statements_are_imported_once_and_settle_open_items_by_themselves() {
+    let (mut db, customer, _) = fin_company();
+    let inv = fin_invoice(&mut db, customer, 100.0, json!({}));
+    let number = db.get::<Invoice>(inv).unwrap().number.clone();
+    change_settings(&mut db, |s| {
+        s.finance.auto_match_open_items = true;
+        s.finance.match_rules.push(MatchRule { text: "account fee".into(), account: "6800".into(), auto: true, ..Default::default() });
+    });
+    let csv = format!("10.12.2026;Payment {number} thanks;119,00;E2E-1\n11.12.2026;Account fee December;-4,50;\n");
+    let import = || fin(FinanceAction::ImportStatement { bank_account: String::new(), format: StatementFormat::Csv, content: csv.clone(), profile: None });
+    run(&mut db, "admin", import());
+    assert_eq!(db.get::<Invoice>(inv).unwrap().status, InvoiceStatus::Paid, "the line names the invoice and pays it exactly");
+    assert!(db.bank_transactions.iter().all(|t| t.status != BankStatus::Unmatched));
+    assert!(util::same_amount(balance(&db, "6800"), 4.5), "the fee by the matching rule");
+    let e = refused(&mut db, "admin", import());
+    assert!(e.contains("imported before"), "{e}");
+    assert_sound(&db);
+}
+
+#[test]
+fn camt_statements_of_another_account_are_refused() {
+    let (mut db, _, _) = fin_company();
+    change_settings(&mut db, |s| s.finance.bank_accounts[0].iban = "DE02120300000000202051".into());
+    let xml = r#"<Document><BkToCstmrStmt><Stmt><Acct><Id><IBAN>DE89370400440532013000</IBAN></Id></Acct><Ntry><Amt Ccy="EUR">10.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-12-01</Dt></BookgDt><AddtlNtryInf>Interest</AddtlNtryInf></Ntry></Stmt></BkToCstmrStmt></Document>"#;
+    let cmd = |content: &str| fin(FinanceAction::ImportStatement { bank_account: String::new(), format: StatementFormat::Camt053, content: content.into(), profile: None });
+    let e = refused(&mut db, "admin", cmd(xml));
+    assert!(e.contains("Choose the right bank account"), "{e}");
+    run(&mut db, "admin", cmd(&xml.replace("DE89370400440532013000", "DE02120300000000202051")));
+    assert_eq!(db.bank_transactions.len(), 1);
+}
+
+#[test]
+fn one_bank_line_settles_invoices_and_a_bill_with_discount_and_fees() {
+    let (mut db, customer, vendor) = fin_company();
+    let a = fin_invoice(&mut db, customer, 100.0, json!({"payment_term": "2/10N30", "date": "2026-12-05"}));
+    let b = fin_invoice(&mut db, customer, 50.0, json!({}));
+    let bill = fin_bill(&mut db, vendor, 10.0, json!({}));
+    // 116.62 (119.00 less 2 %) + 59.50 − 11.90 − 1.00 bank fees
+    let line = bank_line(&mut db, 163.22, "Netting");
+    let item = |invoice_id: Option<Id>, bill_id: Option<Id>, amount: f64, rest: ItemRest| SettleItem { invoice_id, bill_id, amount, rest };
+    let items = vec![item(Some(a), None, 116.62, ItemRest::Discount), item(Some(b), None, 59.5, ItemRest::Open), item(None, Some(bill), 11.9, ItemRest::Open)];
+    let settle = |rest: LineRest, items: Vec<SettleItem>| fin(FinanceAction::SettleBankLine { id: line, items, rest, account: String::new(), tax_code: String::new(), customer_id: None });
+    let e = refused(&mut db, "admin", settle(LineRest::None, items.clone()));
+    assert!(e.contains("not explained"), "{e}");
+    run(&mut db, "admin", settle(LineRest::Fees, items));
+    for i in [a, b] {
+        assert_eq!(db.get::<Invoice>(i).unwrap().status, InvoiceStatus::Paid);
+    }
+    assert_eq!(db.get::<Bill>(bill).unwrap().status, InvoiceStatus::Paid);
+    let t = db.get::<BankTransaction>(line).unwrap();
+    assert_eq!((t.status, t.payment_ids.len()), (BankStatus::Matched, 3));
+    assert!(util::same_amount(balance(&db, "6800"), 1.0));
+    assert!(util::same_amount(balance(&db, "1000"), 163.22));
+    assert_sound(&db);
+}
+
+#[test]
+fn money_without_an_invoice_waits_as_customer_credit() {
+    let (mut db, customer, _) = fin_company();
+    let line = bank_line(&mut db, 200.0, "Advance payment");
+    let settle = fin(FinanceAction::SettleBankLine { id: line, items: vec![], rest: LineRest::Unapplied, account: String::new(), tax_code: String::new(), customer_id: Some(customer) });
+    run(&mut db, "admin", settle);
+    assert!(util::same_amount(balance(&db, "2150"), 200.0));
+    let payment = db.customer_credit_payments(customer)[0].id;
+    let inv = fin_invoice(&mut db, customer, 100.0, json!({}));
+    run(&mut db, "admin", fin(FinanceAction::ApplyCustomerCredit { payment_id: payment, invoice_id: inv, amount: 0.0 }));
+    assert_eq!(db.get::<Invoice>(inv).unwrap().status, InvoiceStatus::Paid);
+    assert!(util::same_amount(balance(&db, "2150"), 81.0));
+    assert!(util::same_amount(Database::unapplied_left(db.get::<Payment>(payment).unwrap()), 81.0));
+    let statement = db.partner_statement(true, customer, "", "");
+    assert!(util::same_amount(statement.closing, -81.0), "the customer has 81.00 credit: {}", statement.closing);
+    assert_sound(&db);
+}
+
+#[test]
+fn a_reversed_payment_opens_its_invoice_again() {
+    let (mut db, customer, _) = fin_company();
+    let inv = fin_invoice(&mut db, customer, 100.0, json!({}));
+    run(&mut db, "admin", pay(PaymentDirection::Incoming, inv, 119.0));
+    let p = db.payments.iter().find(|p| p.invoice_id == Some(inv)).unwrap().id;
+    run(&mut db, "admin", fin(FinanceAction::ReversePayment { id: p, date: String::new() }));
+    let i = db.get::<Invoice>(inv).unwrap();
+    assert_eq!((i.status, i.open_amount()), (InvoiceStatus::Posted, 119.0));
+    assert!(util::same_amount(balance(&db, "1000"), 0.0));
+    let e = refused(&mut db, "admin", fin(FinanceAction::ReversePayment { id: p, date: String::new() }));
+    assert!(e.contains("already been reversed"), "{e}");
+    // Paid again, properly.
+    run(&mut db, "admin", pay(PaymentDirection::Incoming, inv, 119.0));
+    assert_sound(&db);
+}
+
+#[test]
+fn small_remainders_and_bad_debts_are_written_off_with_their_vat() {
+    let (mut db, customer, _) = fin_company();
+    let a = fin_invoice(&mut db, customer, 100.0, json!({}));
+    run(&mut db, "admin", pay(PaymentDirection::Incoming, a, 118.0));
+    run(&mut db, "admin", fin(FinanceAction::WriteOffInvoice { id: a, date: String::new(), bad_debt: false }));
+    assert_eq!(db.get::<Invoice>(a).unwrap().status, InvoiceStatus::Paid);
+    assert!(util::same_amount(balance(&db, "6850"), 0.84), "1.00 less its VAT: {}", balance(&db, "6850"));
+    let b = fin_invoice(&mut db, customer, 1000.0, json!({}));
+    let e = refused(&mut db, "admin", fin(FinanceAction::WriteOffInvoice { id: b, date: String::new(), bad_debt: false }));
+    assert!(e.contains("bad debt"), "{e}");
+    run(&mut db, "admin", fin(FinanceAction::WriteOffInvoice { id: b, date: String::new(), bad_debt: true }));
+    assert!(util::same_amount(balance(&db, "6850"), 1000.84));
+    assert!(util::same_amount(balance(&db, "2100"), 18.84), "the VAT of what was never paid is taken back");
+    assert_sound(&db);
+}
+
+#[test]
+fn payment_runs_pay_bills_by_sepa_credit_transfer() {
+    let (mut db, _, vendor) = fin_company();
+    change_settings(&mut db, |s| s.finance.bank_accounts[0].iban = "DE89370400440532013000".into());
+    let mut v = serde_json::to_value(db.get::<Vendor>(vendor).unwrap()).unwrap();
+    v["iban"] = json!("DE02 1203 0000 0000 2020 51");
+    save(&mut db, "admin", EntityKind::Vendor, v);
+    let bill = fin_bill(&mut db, vendor, 100.0, json!({"due_date": "2026-12-20"}));
+    let held = fin_bill(&mut db, vendor, 50.0, json!({"due_date": "2026-12-20", "payment_block": true}));
+    let rows = db.payment_proposal(TODAY, "2026-12-31");
+    assert_eq!(rows.iter().map(|r| r.bill_id).collect::<Vec<_>>(), vec![bill], "a held bill is not proposed");
+    assert!(rows[0].problem.is_empty() && util::same_amount(rows[0].pay, 119.0));
+    let xml = db.sepa_vendor_payments(&[bill], TODAY, "", &format!("{TODAY}T10:00:00")).unwrap();
+    assert!(xml.contains("pain.001.001.09") && xml.contains("<InstdAmt Ccy=\"EUR\">119.00</InstdAmt>"));
+    assert!(db.sepa_vendor_payments(&[held], TODAY, "", &format!("{TODAY}T10:00:00")).is_err());
+    run(&mut db, "admin", fin(FinanceAction::RecordPaymentRun { bill_ids: vec![bill], date: TODAY.into(), bank_account: String::new() }));
+    let b = db.get::<Bill>(bill).unwrap();
+    assert_eq!((b.status, b.payment_run.as_str()), (InvoiceStatus::Paid, TODAY));
+    assert!(db.payment_proposal(TODAY, "2026-12-31").is_empty());
+    assert_sound(&db);
+}
+
+#[test]
+fn direct_debits_collect_invoices_under_the_customers_mandate() {
+    let (mut db, customer, _) = fin_company();
+    change_settings(&mut db, |s| {
+        s.finance.bank_accounts[0].iban = "DE89370400440532013000".into();
+        s.finance.creditor_id = "DE98ZZZ09999999999".into();
+    });
+    let mut c = serde_json::to_value(db.get::<Customer>(customer).unwrap()).unwrap();
+    c["mandate_active"] = json!(true);
+    c["mandate_iban"] = json!("DE02120300000000202051");
+    let e = refused(&mut db, "admin", Command::Save { kind: EntityKind::Customer, record: c.clone() });
+    assert!(e.contains("reference"), "{e}");
+    c["mandate_reference"] = json!("M-1");
+    c["mandate_signed_on"] = json!("2026-01-15");
+    save(&mut db, "admin", EntityKind::Customer, c);
+    let inv = fin_invoice(&mut db, customer, 100.0, json!({"due_date": "2026-12-20"}));
+    let rows = db.direct_debit_proposal("2026-12-31");
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].sequence, rows[0].problem.as_str()), (MandateSequence::First, ""));
+    let xml = db.sepa_direct_debits(&[inv], "2026-12-20", "", &format!("{TODAY}T10:00:00")).unwrap();
+    assert!(xml.contains("pain.008.001.08") && xml.contains("<SeqTp>FRST</SeqTp>") && xml.contains("<MndtId>M-1</MndtId>"));
+    run(&mut db, "admin", fin(FinanceAction::RecordDirectDebits { invoice_ids: vec![inv], date: "2026-12-20".into(), bank_account: String::new() }));
+    assert_eq!(db.get::<Invoice>(inv).unwrap().status, InvoiceStatus::Paid);
+    assert_eq!(db.get::<Customer>(customer).unwrap().mandate_sequence, MandateSequence::Recurring);
+    assert!(db.direct_debit_proposal("2026-12-31").is_empty());
+    assert_sound(&db);
+}
+
+#[test]
+fn dunning_levels_set_the_letters_fees_and_interest() {
+    let (mut db, customer, _) = fin_company();
+    change_settings(&mut db, |s| {
+        s.finance.dunning_fees_post = true;
+        s.finance.dunning_levels = vec![
+            DunningLevel { days: 7, fee: 5.0, interest_pct: 9.0, title: "Reminder".into(), text: "Please pay {number}: {total}".into() },
+            DunningLevel { days: 21, fee: 10.0, interest_pct: 9.0, title: "Last reminder".into(), text: "Last call for {number}".into() },
+        ];
+    });
+    let inv = fin_invoice(&mut db, customer, 100.0, json!({"date": "2026-11-01", "due_date": "2026-11-15"}));
+    let rows = db.dunning_proposal(TODAY);
+    assert_eq!(rows.len(), 1);
+    // 28 days late: 119.00 × 9 % × 28 / 365
+    assert_eq!((rows[0].level, rows[0].fee, rows[0].interest), (1, 5.0, 0.82));
+    run(&mut db, "admin", fin(FinanceAction::RunDunning { invoice_ids: vec![inv] }));
+    let i = db.get::<Invoice>(inv).unwrap().clone();
+    assert_eq!(i.reminder_level, 1);
+    let (title, text) = db.reminder_letter(&i, TODAY).unwrap();
+    assert_eq!(title, "Reminder");
+    assert!(text.contains(&i.number) && text.contains("124.82"), "{text}");
+    // The charges are invoiced to the customer.
+    let charges = db.invoices.iter().find(|x| x.id != inv && x.customer_id == Some(customer)).expect("an invoice of the charges");
+    assert!(util::same_amount(charges.total(), 5.82));
+    assert!(db.dunning_proposal(TODAY).iter().all(|r| r.invoice_id != inv), "not twice a day");
+    assert_sound(&db);
+}
+
+#[test]
+fn closing_a_year_moves_its_result_to_retained_earnings() {
+    let (mut db, _, _) = fin_company();
+    let other = save(&mut db, "admin", EntityKind::Account, json!({"code": "1810", "name": "Other receivables", "kind": "Asset"}));
+    let income = db.acct("4900").unwrap();
+    let je = save(&mut db, "admin", EntityKind::JournalEntry, json!({"date": "2025-06-30", "memo": "Commission", "lines": [
+        {"account_id": other, "debit": 500.0}, {"account_id": income, "credit": 500.0}]}));
+    run(&mut db, "admin", Command::PostJournal { id: je });
+    let e = refused(&mut db, "admin", fin(FinanceAction::CloseYear { year: 2026 }));
+    assert!(e.contains("from the day after"), "{e}");
+    assert!(!db.closing_checklist(2025).last().unwrap().done);
+    run(&mut db, "admin", fin(FinanceAction::CloseYear { year: 2025 }));
+    assert!(util::same_amount(balance(&db, "3100"), 500.0));
+    assert!(util::same_amount(db.profit_and_loss("2025-01-01", "2025-12-31").result, 500.0), "the year still shows its result");
+    assert!(util::same_amount(db.balance_sheet("2026-12-31").result, 0.0), "balanced");
+    assert_eq!(db.settings.books_closed_until, "2025-12-31");
+    assert!(db.closing_checklist(2025).last().unwrap().done);
+    refused(&mut db, "admin", fin(FinanceAction::CloseYear { year: 2025 }));
+    // Changing the settings does not take the closing back.
+    change_settings(&mut db, |s| s.finance.year_ends.clear());
+    assert!(db.year_end(2025).is_some());
+    run(&mut db, "admin", fin(FinanceAction::ReopenYear { year: 2025 }));
+    assert!(util::same_amount(balance(&db, "3100"), 0.0));
+    assert!(db.year_end(2025).is_none());
+    assert!(db.settings.books_closed_until.as_str() < "2025-01-01");
+    assert_sound(&db);
+}
+
+#[test]
+fn recurring_entries_and_accruals_post_when_due() {
+    let (mut db, _, _) = fin_company();
+    save(&mut db, "admin", EntityKind::Account, json!({"code": "2900", "name": "Accrued liabilities", "kind": "Liability"}));
+    let line = |account: &str, debit: f64, credit: f64| RecurringLine { account: account.into(), description: String::new(), debit, credit };
+    change_settings(&mut db, |s| {
+        s.finance.recurring.push(RecurringEntry {
+            name: "Rent".into(),
+            cycle: BillingCycle::Monthly,
+            next_date: "2026-10-01".into(),
+            lines: vec![line("6100", 500.0, 0.0), line("2900", 0.0, 500.0)],
+            active: true,
+            ..Default::default()
+        })
+    });
+    let out = run(&mut db, "admin", fin(FinanceAction::RunRecurring { date: String::new() }));
+    assert!(out.message.contains("3 recurring entries"), "{}", out.message);
+    assert!(util::same_amount(balance(&db, "6100"), 1500.0));
+    assert_eq!(db.settings.finance.recurring[0].next_date, "2027-01-01");
+    let again = run(&mut db, "admin", fin(FinanceAction::RunRecurring { date: String::new() }));
+    assert!(again.message.contains("Nothing due"), "{}", again.message);
+    // An accrual entered by hand is reversed on the first day of the next month.
+    let (expense, accrued) = (db.acct("6500").unwrap(), db.acct("2900").unwrap());
+    let je = save(&mut db, "admin", EntityKind::JournalEntry, json!({"date": TODAY, "memo": "Audit fee", "auto_reverse": true, "lines": [
+        {"account_id": expense, "debit": 100.0}, {"account_id": accrued, "credit": 100.0}]}));
+    run(&mut db, "admin", Command::PostJournal { id: je });
+    let reversal = db.get::<JournalEntry>(je).unwrap().reversed_by.and_then(|r| db.get::<JournalEntry>(r)).expect("reversed");
+    assert_eq!(reversal.date, "2027-01-01");
+    assert!(util::same_amount(db.balance_of_code("2900", Some("2026-12-31")), 1600.0));
+    assert!(util::same_amount(balance(&db, "2900"), 1500.0));
+    assert_sound(&db);
+}
+
+#[test]
+fn service_periods_spread_revenue_over_their_months() {
+    let (mut db, customer, _) = fin_company();
+    change_settings(&mut db, |s| s.finance.defer_service_periods = true);
+    let inv = fin_invoice(&mut db, customer, 300.0, json!({"service_from": "2026-12-01", "service_to": "2027-02-28"}));
+    assert!(util::same_amount(balance(&db, "4000"), 100.0), "December's share: {}", balance(&db, "4000"));
+    assert!(util::same_amount(balance(&db, "2160"), 200.0));
+    assert_eq!(db.get::<Invoice>(inv).unwrap().deferrals.len(), 3);
+    assert!(util::same_amount(db.vat_return("2026-12-01", "2026-12-31").sales_net, 300.0), "the VAT return has the whole sale");
+    let out = run(&mut db, "admin", fin(FinanceAction::RunRecurring { date: String::new() }));
+    assert!(out.message.contains("Nothing due"), "January has not started: {}", out.message);
+    run(&mut db, "admin", Command::Cancel { kind: EntityKind::Invoice, id: inv });
+    assert!(util::same_amount(balance(&db, "4000"), 0.0));
+    assert!(util::same_amount(balance(&db, "2160"), 0.0));
+    assert_sound(&db);
+}
+
+#[test]
+fn a_bill_line_becomes_an_asset_and_its_sale_books_the_loss_and_the_proceeds() {
+    let (mut db, _, vendor) = fin_company();
+    let bill = fin_bill(&mut db, vendor, 1200.0, json!({}));
+    let capitalize = || fin(FinanceAction::CapitalizeBillLine { bill_id: bill, line: 0, asset_class: "IT".into(), name: "Laptop".into() });
+    run(&mut db, "admin", capitalize());
+    let asset = db.assets.iter().find(|a| a.bill_id == Some(bill)).unwrap().clone();
+    assert_eq!((asset.cost, asset.useful_life_months, asset.asset_class.as_str()), (1200.0, 36, "IT"));
+    assert!(util::same_amount(balance(&db, "1500"), 1200.0));
+    assert!(util::same_amount(balance(&db, "6900"), 0.0), "out of the expenses");
+    refused(&mut db, "admin", capitalize());
+    run(&mut db, "admin", fin(FinanceAction::DisposeAsset { id: asset.id, date: TODAY.into(), proceeds: 1000.0, tax_code: String::new(), bank_account: String::new() }));
+    let a = db.get::<Asset>(asset.id).unwrap();
+    assert_eq!((a.status, a.disposed_on.as_str(), a.proceeds), (AssetStatus::Disposed, TODAY, 1000.0));
+    assert!(util::same_amount(balance(&db, "1500"), 0.0));
+    assert!(util::same_amount(balance(&db, "6880"), 1200.0), "the book value");
+    assert!(util::same_amount(balance(&db, "4800"), 1000.0), "the proceeds");
+    assert!(util::same_amount(balance(&db, "1000"), 1000.0));
+    assert_sound(&db);
+}
+
+#[test]
+fn cash_accounts_pay_documents_and_bank_ledgers_can_be_locked() {
+    let (mut db, customer, _) = fin_company();
+    save(&mut db, "admin", EntityKind::Account, json!({"code": "1010", "name": "Petty cash", "kind": "Asset"}));
+    change_settings(&mut db, |s| {
+        s.finance.bank_accounts.push(BankAccount { code: "CASH".into(), name: "Petty cash".into(), kind: BankAccountKind::Cash, account: "1010".into(), default: false, ..Default::default() });
+        s.finance.lock_bank_ledgers = true;
+    });
+    let inv = fin_invoice(&mut db, customer, 100.0, json!({}));
+    let paid = FinanceAction::PayDocument {
+        invoice_id: Some(inv),
+        bill_id: None,
+        amount: 119.0,
+        date: String::new(),
+        bank_account: "CASH".into(),
+        reference: String::new(),
+        rest: ItemRest::Open,
+    };
+    run(&mut db, "admin", fin(paid));
+    assert!(util::same_amount(balance(&db, "1010"), 119.0));
+    assert_eq!(db.payments.iter().find(|p| p.invoice_id == Some(inv)).unwrap().bank_account, "CASH");
+    let (bank, cash, income) = (db.acct("1000").unwrap(), db.acct("1010").unwrap(), db.acct("4900").unwrap());
+    let entry = |db: &mut Database, account: Id| {
+        save(db, "admin", EntityKind::JournalEntry, json!({"date": TODAY, "memo": "By hand", "lines": [{"account_id": account, "debit": 10.0}, {"account_id": income, "credit": 10.0}]}))
+    };
+    let je = entry(&mut db, bank);
+    let e = refused(&mut db, "admin", Command::PostJournal { id: je });
+    assert!(e.contains("payments and bank statement lines"), "{e}");
+    let je = entry(&mut db, cash);
+    run(&mut db, "admin", Command::PostJournal { id: je });
+    // A bank account with payments stays.
+    let mut settings = db.settings.clone();
+    settings.finance.bank_accounts.retain(|b| b.code != "CASH");
+    let e = refused(&mut db, "admin", Command::UpdateSettings { settings });
+    assert!(e.contains("cannot be removed"), "{e}");
+    assert_sound(&db);
+}
+
+#[test]
+fn accounts_of_roles_are_the_companys_own() {
+    let (mut db, _, _) = fin_company();
+    save(&mut db, "admin", EntityKind::Account, json!({"code": "1899", "name": "Clearing", "kind": "Asset"}));
+    change_settings(&mut db, |s| s.finance.account_roles.push(RoleAccount { role: AccountRole::Suspense, code: "1899".into() }));
+    let line = bank_line(&mut db, 42.0, "Unknown sender");
+    run(&mut db, "admin", fin(FinanceAction::SettleBankLine { id: line, items: vec![], rest: LineRest::Suspense, account: String::new(), tax_code: String::new(), customer_id: None }));
+    assert!(util::same_amount(balance(&db, "1899"), 42.0));
+    let mut settings = db.settings.clone();
+    settings.finance.account_roles.push(RoleAccount { role: AccountRole::Revenue, code: "1899".into() });
+    let e = refused(&mut db, "admin", Command::UpdateSettings { settings });
+    assert!(e.contains("each role needs its own account") || e.contains("type"), "{e}");
+    assert_sound(&db);
+}
+
+#[test]
+fn exports_for_the_tax_adviser_and_auditors() {
+    let (mut db, customer, _) = fin_company();
+    fin_invoice(&mut db, customer, 100.0, json!({}));
+    let csv = db.bookings_export("2026-01-01", "2026-12-31");
+    assert!(csv.lines().nth(1).unwrap().starts_with("Amount;D/C"));
+    let account = db.subledger_number(true, customer);
+    assert!(csv.lines().any(|l| l.starts_with("100,00;H;EUR;4000;") && l.contains(&format!(";{account};"))), "{csv}");
+    let files = db.data_export("2026-01-01", "2026-12-31");
+    assert_eq!(files[0].name, "index.xml");
+    assert!(files[0].content.contains("<URL>journal.csv</URL>"));
+    let journal = files.iter().find(|f| f.name == "journal.csv").unwrap();
+    assert!(journal.content.lines().count() >= 4, "a header and the lines of the invoice");
+}
+
+#[test]
+fn statements_of_account_and_ledger_reports_agree_with_the_books() {
+    let (mut db, customer, _) = fin_company();
+    let a = fin_invoice(&mut db, customer, 100.0, json!({}));
+    fin_invoice(&mut db, customer, 50.0, json!({}));
+    run(&mut db, "admin", pay(PaymentDirection::Incoming, a, 119.0));
+    let statement = db.partner_statement(true, customer, "2026-01-01", "2026-12-31");
+    assert!(util::same_amount(statement.closing, db.partner_balance(true, customer)));
+    assert_eq!(statement.open_items.len(), 1);
+    let receivables = db.acct("1100").unwrap();
+    let gl = db.general_ledger(receivables, "2026-01-01", "2026-12-31");
+    assert_eq!(gl.rows.len(), 3);
+    assert!(util::same_amount(gl.closing, balance(&db, "1100")));
+    let cf = db.cash_flow("2026-01-01", "2026-12-31");
+    assert!(util::same_amount(cf.closing_cash, 119.0));
+    assert!(util::same_amount(cf.change, cf.closing_cash - cf.opening_cash), "{cf:?}");
+    assert!(!db.journal_list("2026-01-01", "2026-12-31").is_empty());
+}
+
+#[test]
+fn receivables_and_payables_close_on_their_own_dates() {
+    let (mut db, customer, vendor) = fin_company();
+    let close = |ar: &str| fin(FinanceAction::CloseSubledgers { ar_until: ar.into(), ap_until: String::new() });
+    refused(&mut db, "admin", close("2026-11-30"));
+    change_settings(&mut db, |s| s.finance.lock_per_module = true);
+    run(&mut db, "admin", close("2026-11-30"));
+    let draft = save(&mut db, "admin", EntityKind::Invoice, json!({"customer_id": customer, "date": "2026-11-15", "lines": [service_line(10.0)]}));
+    let e = refused(&mut db, "admin", Command::PostInvoice { id: draft });
+    assert!(e.contains("Receivables are closed"), "{e}");
+    fin_bill(&mut db, vendor, 10.0, json!({"date": "2026-11-15"}));
+    run(&mut db, "admin", fin(FinanceAction::MarkVatFiled { until: "2026-11-30".into() }));
+    change_settings(&mut db, |s| {
+        s.finance.ar_closed_until.clear();
+        s.finance.vat_filed_until.clear();
+    });
+    assert_eq!((db.settings.finance.ar_closed_until.as_str(), db.settings.finance.vat_filed_until.as_str()), ("2026-11-30", "2026-11-30"));
+}

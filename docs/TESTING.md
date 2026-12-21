@@ -125,6 +125,70 @@ must pass validation, and the integrity check must find nothing critical.
 | `approved_expense_claims_are_paid_out_separately_or_with_the_salaries` | Only approved claims are paid, once, from the bank against 2400; with the setting, salaries pay the approved claims of the month. |
 | `posted_books_are_replaced_only_when_the_company_name_is_typed` | Start fresh and a backup import over posted books need the company name (any case), not for the untouched demo or when the setting allows it. |
 | `documents_of_posted_records_stay_with_the_books` | A document on a draft can be deleted; once the invoice is posted nobody can delete it, unless the setting lets administrators. |
+| `a_dated_raise_is_paid_from_its_day` | A raise from the 17th pays 15 of 31 days at the new salary; a raise still ahead leaves today's salary; a change that has started shows on the employee; editing the employee starts a history entry; only HR records history; managers see it without pay. |
+| `time_off_counts_working_days_without_public_holidays` | Leave days skip weekends, the Berlin public holidays (Good Friday, Easter Monday, New Year) and count the company's half days half; half days at noon; only days off are refused; only HR enters days by hand; without a region Easter counts in full. |
+| `leave_policies_carry_over_expire_accrue_and_stop_at_zero` | A joiner's share of the year, at most 5 days carried over and used first, the rest expiring after 03-31, monthly accrual, more than is left refused unless the policy allows minus days, duplicate policies refused. |
+| `time_off_in_lieu_needs_overtime` | Time off in lieu is approved only while recorded overtime covers it (unless the company allows minus hours); hours are entered for oneself or one's team. |
+| `a_leaver_gets_a_checklist_their_vacation_paid_and_loses_access` | Only HR records a termination: the last day goes onto the employee, the offboarding tasks are created, the status becomes Terminated and the sign-in ends after the last day; the reason notes and rehire stay with HR; the last payslip pays the vacation left; one termination per person. |
+| `certificates_that_run_out_or_are_missing_are_flagged` | Expired certificates, those running out within the warning days, and those a job title requires but nobody holds are flagged until added. |
+| `saves_keep_a_history_of_the_changed_fields_…` | A save records the fields it changed (old → new); the history of a record is newest first; a reader without payroll sees that the salary changed, not the amounts; a role without employees gets no history of them. |
+| `documents_are_sent_by_e_mail_and_noted_on_the_record` | Drafts cannot be sent; the e-mail template's placeholders are all filled in; bad addresses, a subject with a line break, an empty subject, a role without finance and a reminder for an invoice not yet due are refused; sending notes it on the invoice and adds an e-mail activity for the customer. |
+| `notifications_follow_rights_and_each_persons_choices` | Finance hears about overdue invoices and sales does not; nobody is told about a record they cannot open; *Off* hides a kind, *daily e-mail* puts it in the digest; each person's choice is their own. |
+| `company_rules_for_passwords_and_two_factor_sign_in` | The shortest password and mixed characters are enforced; the date of a password is kept and it expires after the days set; *finance and HR* requires two-factor sign-in for accountants and HR, not sales; impossible settings are refused. |
+| `the_server_runs_its_daily_jobs_as_the_system_user` | Depreciation runs only on the first of a month; commands of the daily jobs run without a user's permissions and are audited as `system`. |
+| `travel_expenses_mileage_per_diem_receipts_and_vat` | Mileage is km × rate, per diem uses the country's rates, an unknown country is refused, a receipt above the limit must be attached before approval, reclaimed VAT is booked as input VAT, VAT above the amount is refused. |
+| `vat_ids_are_checked_by_the_format_of_their_country` | VAT IDs are checked by the format of their country and written the standard way; an EU business needs a valid VAT ID of another member state; a public authority needs its buyer reference. |
+| `sales_to_eu_businesses_are_tax_free_and_go_to_the_eu_sales_list` | Goods to an EU business become a tax-free intra-EU supply and services reverse charge, with no VAT owed; both land in their boxes and in the EU sales list; without the company's VAT ID such an invoice is not posted. |
+| `reverse_charge_and_intra_eu_acquisitions_post_vat_owed_and_input_vat` | Services and goods bought from an EU business post the VAT owed and the same input VAT; the vendor gets the net amount; the boxes of the return and the summary agree. |
+| `the_vat_return_by_box_splits_rates_and_leaves_out_settlements` | Domestic lines keep no code of their own, yet post by code: 19 % and 7 % land in their boxes; the printed VAT breakdown matches. |
+| `lines_post_to_their_own_accounts_cost_centers_and_projects` | A product's revenue account, a line's expense account and cost center, a project's cost center and a vendor's default expense account are used; the cost center and project report adds them up. |
+| `invoices_carry_the_legal_details_and_service_dates` | Missing legal details are listed and the footer carries them all; with the setting on, an invoice needs a service date or a whole period in order; tax settings with a code twice are refused. |
+| `an_e_invoice_becomes_the_same_bill_at_the_customer` | An invoice as XRechnung, EN 16931 CII and Peppol UBL is read at the customer into a draft bill with the same vendor, number, dates, tax codes and total; it is not entered twice; the credit note of a cancellation becomes a vendor credit note for that bill; missing details are named; other XML is refused. |
+| `customer_numbers_and_addresses_reach_the_invoice` | New customers get numbers from the company format and a number used twice is refused; a contact of another customer is refused on an order; the order takes the default billing and shipping addresses, the salesperson, the contact and the customer's reference, and its invoice takes them over. |
+| `quotations_expire_and_are_revised` | A quotation is valid for the days of the settings; it expires only after that date and then cannot be confirmed; a revision is version 2 (`-v2`) superseding the old one, which cannot be revised again; version 3 can be confirmed. |
+| `sales_analysis_shows_revenue_cost_and_margin` | A delivered and invoiced order shows its net revenue, quantity, cost and margin by customer and product; months come in order; an empty period has no rows. |
+| `duplicate_customers_are_merged` | The integrity check offers the merge; merging a record with itself or a kind that cannot be merged is refused; the posted invoice and the contact move to the customer kept, its empty fields are filled, the duplicate is gone and the merge is audited. |
+| `personal_data_is_exported_and_removed` | A contact's data and activities are exported as JSON and CSV; anonymizing clears the name, e-mail and activity notes, keeps the customer link, names no one in the audit log and happens once; with a retention period, the daily job's command removes a lead untouched for years. |
+| `contacts_leads_and_deals_are_imported` | Contacts are imported with their customer and consent date, matched by e-mail on the next import, refused for an unknown customer; a lead's full name, status and source are read from common words; a deal finds its customer and contact and reads a German stage name and date. |
+| `documents_speak_the_customers_language` | A German customer gets the German e-mail with German amounts, others the English one; an unknown language is refused; the company's own German template wins over the standard one. |
+| `pipeline_stages_follow_the_settings` | A renamed stage carries its label, an unused stage is hidden, a deal moved to a stage gets the company's probability, and a probability above 100 % is refused. |
+| `orders_are_delivered_and_invoiced_in_parts` | Two deliveries of one order, each invoiced on its own; the back order and the order's status follow; more than ordered is refused. |
+| `a_back_order_can_be_closed` | Closing the rest of a partly delivered order makes it Delivered; nothing more can be delivered. |
+| `invoicing_on_order_and_delivery_tolerance_are_settings` | *Invoice what is ordered* invoices before delivery; an over-delivery within the allowed percentage passes, beyond it is refused. |
+| `receipts_in_parts_and_the_three_way_match` | A purchase order received in two parts; the draft bill takes what was received; a vendor invoice number is required; a price beyond the tolerance needs approval and the difference goes to account 5200. |
+| `gr_ir_clears_exactly_however_goods_arrive` | Odd quantities and prices received and billed in parts leave GR/IR (2050) at exactly zero. |
+| `over_receipt_needs_a_tolerance` | Receiving more than ordered is refused unless the setting allows it. |
+| `goods_go_back_to_the_vendor_with_a_credit_note` | A return leaves stock at its received cost and makes a draft vendor credit note for billed goods. |
+| `a_receipt_not_billed_can_be_reversed` | Reversing a receipt removes its stock and GR/IR value and opens the order again. |
+| `stock_counts_post_their_differences_at_once` | The count snapshots the warehouse; moves are refused while it is open; a scanned quantity is the counted one; posting books the difference in one entry and goods move again. |
+| `units_of_measure_convert_to_the_stock_unit` | Two boxes of 12 sold leave 24 pieces at the price per box; a box's barcode counts 12; an unknown unit is refused. |
+| `reserved_stock_is_not_promised_twice` | A second order for reserved goods warns, or is refused with the setting; available = on hand − reserved. |
+| `landed_costs_raise_the_cost_of_goods_still_in_stock` | Freight is shared over the receipt; the share in stock raises the average cost, the sold share goes to cost of goods sold. |
+| `goods_in_quarantine_wait_for_their_inspection` | Quarantined goods cannot be delivered until their inspection passes. |
+| `lots_are_required_shipped_first_expiring_first_and_traced` | A lot is required at receipt; deliveries take the lot expiring first; the trace shows vendor and customer. |
+| `serial_numbers_are_unique` | One serial number per piece; a serial number in stock twice is refused. |
+| `planning_buys_from_the_best_vendor_price_in_order_multiples` | Planning picks the cheapest vendor, its lead time and price, and rounds up to the order multiple. |
+| `inventory_reports_agree_with_the_books` | The valuation on a date matches the inventory account; movements and stock aging add up. |
+| `meetings_remind_and_go_into_calendars` | Attendees are kept once; the owner and the colleague attending are reminded from the reminder time, others not; the calendar file has the start, end (from the duration), place and an alarm. |
+| `payment_terms_set_due_dates_and_book_the_early_payment_discount` | The term *2/10N30* sets the invoice's due and discount dates and is printed on it; a payment less 2 % within ten days settles the invoice and books the discount with its VAT corrected. |
+| `bank_statements_are_imported_once_and_settle_open_items_by_themselves` | A CSV statement line naming an invoice and paying it exactly settles it during the import; a matching rule books the account fee; importing the same lines again is refused. |
+| `camt_statements_of_another_account_are_refused` | A CAMT.053 statement whose IBAN is not the bank account's is refused; the right one is imported. |
+| `one_bank_line_settles_invoices_and_a_bill_with_discount_and_fees` | One line pays two invoices (one less its discount) and a bill of the same partner; a rest that is not explained is refused, as bank fees it is booked; the line carries the three payments. |
+| `money_without_an_invoice_waits_as_customer_credit` | Money from a customer without an invoice waits on customer credits (2150), is later set against an invoice, and the customer's statement shows the credit left. |
+| `a_reversed_payment_opens_its_invoice_again` | Reversing a payment opens the invoice again and takes the money out of the bank; a second reversal is refused; the invoice can be paid again. |
+| `small_remainders_and_bad_debts_are_written_off_with_their_vat` | A remainder within the limit is written off with its VAT corrected; a larger amount is refused as a write-off and booked as bad debt, which takes the VAT back. |
+| `payment_runs_pay_bills_by_sepa_credit_transfer` | The proposal lists the bills due but not those with a payment block; the pain.001 file has the amount; recording the run pays the bill and it is not proposed again. |
+| `direct_debits_collect_invoices_under_the_customers_mandate` | A mandate needs its reference; the proposal and the pain.008 file carry the mandate and the first sequence; recording pays the invoice and the mandate becomes recurring. |
+| `dunning_levels_set_the_letters_fees_and_interest` | The company's levels decide the reminder's fee and the interest for the days overdue; the letter fills in the number and total; with the setting the charges are invoiced; no second reminder on the same day. |
+| `closing_a_year_moves_its_result_to_retained_earnings` | Closing a year that is not over is refused; closing 2025 moves its result to retained earnings, keeps it in the year's profit and loss, closes the books and the checklist; it is not done twice and survives a settings change; reopening takes it back. |
+| `recurring_entries_and_accruals_post_when_due` | A monthly entry posts its three overdue months once and moves on its next date; running again posts nothing; a manual accrual is reversed on the first day of the next month. |
+| `service_periods_spread_revenue_over_their_months` | With the setting, a three-month service invoice posts the first month's revenue and defers the rest, the VAT return has the whole sale, and cancelling takes everything back. |
+| `a_bill_line_becomes_an_asset_and_its_sale_books_the_loss_and_the_proceeds` | A bill line becomes an IT asset (its life from the class) once; selling it books the book value as a loss, the proceeds as income and the money in the bank. |
+| `cash_accounts_pay_documents_and_bank_ledgers_can_be_locked` | A cash account pays an invoice; with the setting, a manual entry to the bank account is refused but cash stays open; a bank account with payments cannot be removed. |
+| `accounts_of_roles_are_the_companys_own` | Unknown money goes to the company's own suspense account; one account for two roles of different kinds is refused. |
+| `exports_for_the_tax_adviser_and_auditors` | The bookings export has its column header and the revenue against the customer's own account number; the data export starts with index.xml and has the journal. |
+| `statements_of_account_and_ledger_reports_agree_with_the_books` | A customer's statement ends at the customer's balance with one open item; the general ledger of receivables ends at the account's balance; the cash flow ends at the cash received. |
+| `receivables_and_payables_close_on_their_own_dates` | Closing the receivables needs the setting; then an invoice in the closed period is refused while a bill is still posted; changing the settings does not take the dates back. |
 
 ### 2. Robustness: `core/tests/robustness.rs`
 
@@ -225,6 +289,24 @@ verifying, downloading and restoring backups (with a *Before restore* safety
 backup first), importing in the app (a *Before import* safety backup first,
 and only by an administrator), path checks on backup names, events, and `/metrics`.
 
+And what connects the server to people and other systems (`server/src/console.rs`,
+`tokens.rs`, `webhooks.rs`, `mfa.rs`, `mail.rs`, `scheduler.rs`): API tokens
+(shown once, never listed, read-only refused on changes, no server
+management, revoked at once) on `/api/v1/<kind>` and `/api/execute`;
+the history of a record with its changed fields; webhooks (secret shown
+once, changes and a test event sent, failed calls logged for another try);
+e-mail without a mail server (refused with what to set up, no password
+links); the daily jobs (listed, run by hand, last run shown, administrators
+only); notification choices; two-factor sign-in (QR code, wrong code
+refused, password alone refused, codes and recovery codes sign in, a
+recovery code works once, reset by an administrator); and sessions that
+survive a restart.
+
+The server's own unit tests (`cargo test -p jerp-server`) check the codes of
+two-factor sign-in against RFC 6238 and HMAC against RFC 4231, the webhook
+signature, recovery codes, API token recognition, webhook addresses, e-mail
+messages with their attachment and the time of the next daily run.
+
 ### 7. Real browser: `server/tests/browser.py`
 
 Chromium with two signed-in users, and an iPhone in Safari's engine (WebKit). It covers:
@@ -293,6 +375,7 @@ release with GitHub Actions*).
 | Inconsistencies are found automatically | Integrity unit tests (each area finds its own kind of damage); scenarios require no critical finding |
 | Imports can't break the data | `a_broken_backup_is_refused_and_nothing_changes`; validation tests |
 | Reconnecting to the database is safe | `multi_user.py` (database outage; another writer while disconnected) |
+| Sign-in stays safe | `company_rules_for_passwords_and_two_factor_sign_in`; `multi_user.py` (throttling, two-factor sign-in, API tokens); server unit tests (RFC 6238 codes) |
 
 ## Adding a test
 

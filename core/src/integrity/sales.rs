@@ -9,7 +9,7 @@ use super::{amount, quantity, AreaReport, Finding, Severity};
 use crate::db::Database;
 use crate::model::*;
 use crate::money;
-use crate::validation::{line_key, quantities, source_of, LineKey as Item, QTY_EPS as EPS};
+use crate::validation::{line_key, source_of, LineKey as Item, QTY_EPS as EPS};
 
 pub(super) const AREA: &str = "Sales & returns";
 
@@ -114,7 +114,7 @@ pub(super) fn check(db: &Database) -> AreaReport {
 
     // ── refunds: never more than the customer paid on the invoice ──
     let mut received: HashMap<Id, Decimal> = HashMap::new();
-    for p in db.payments.iter().filter(|p| p.direction == PaymentDirection::Incoming) {
+    for p in db.payments.iter().filter(|p| p.direction == PaymentDirection::Incoming && p.received()) {
         if let Some(i) = p.invoice_id {
             *received.entry(i).or_default() += money::dec(p.amount);
         }
@@ -160,9 +160,36 @@ pub(super) fn check(db: &Database) -> AreaReport {
             *delivered.entry((m.reference.as_str(), p)).or_default() -= m.quantity;
         }
     }
+    let tolerance = 1.0 + db.settings.stock.over_delivery_pct.max(0.0) / 100.0;
     for so in &db.sales_orders {
         r.checked += 1;
-        if let Some(list) = invoices_of_order.get(&so.id).filter(|l| l.len() > 1) {
+        // Invoices that name their order lines may invoice an order in parts,
+        // but never more of a line than was ordered (or delivered).
+        let list = invoices_of_order.get(&so.id).map(Vec::as_slice).unwrap_or(&[]);
+        let in_parts = !list.is_empty() && list.iter().all(|i| i.lines.iter().any(|l| l.source_line.is_some()));
+        if in_parts {
+            let over: Vec<String> = so
+                .lines
+                .iter()
+                .zip(db.so_progress(so))
+                .enumerate()
+                .filter(|(_, (l, p))| p.invoiced > l.quantity.max(p.done) * tolerance + EPS)
+                .map(|(i, (l, p))| format!("line {} ({}): {} invoiced, {} ordered", i + 1, l.description, quantity(p.invoiced), quantity(l.quantity)))
+                .collect();
+            if !over.is_empty() {
+                let numbers: Vec<&str> = list.iter().map(|i| i.number.as_str()).collect();
+                r.add(
+                    Finding::new(
+                        Severity::Critical,
+                        AREA,
+                        format!("Sales order {} was invoiced {} times ({}) for more than was ordered: {}.", so.number, list.len(), numbers.join(", "), over.join("; ")),
+                    )
+                    .on(so)
+                    .fix(format!("Cancel the invoice that bills it again, {} (or issue a credit note if it has payments).", numbers[numbers.len() - 1])),
+                );
+            }
+        }
+        if let Some(list) = invoices_of_order.get(&so.id).filter(|l| l.len() > 1 && !in_parts) {
             let numbers: Vec<&str> = list.iter().map(|i| i.number.as_str()).collect();
             r.add(
                 Finding::new(Severity::Critical, AREA, format!("Sales order {} was invoiced {} times: {}.", so.number, list.len(), numbers.join(", ")))
@@ -174,12 +201,16 @@ pub(super) fn check(db: &Database) -> AreaReport {
         if so.number.is_empty() {
             continue;
         }
-        let ordered = quantities(&so.lines);
-        let mut items: Vec<_> = ordered.iter().filter_map(|(it, q)| if let Item::Product(p) = it { Some((*p, *q)) } else { None }).collect();
-        items.sort_by_key(|x| x.0);
-        for (p, q) in items {
+        // In stock units: a line in boxes of 12 delivers 12 a box.
+        let mut ordered: std::collections::BTreeMap<Id, f64> = std::collections::BTreeMap::new();
+        for l in &so.lines {
+            if let Some(p) = l.product_id {
+                *ordered.entry(p).or_default() += l.stock_quantity();
+            }
+        }
+        for (p, q) in ordered {
             let d = delivered.get(&(so.number.as_str(), p)).copied().unwrap_or(0.0);
-            if d > q + EPS {
+            if d > q * tolerance + EPS {
                 let name = item_name(&products, &Item::Product(p));
                 r.add(
                     Finding::new(Severity::Critical, AREA, format!("{} of {name} were delivered on sales order {}, but only {} were ordered.", quantity(d), so.number, quantity(q)))

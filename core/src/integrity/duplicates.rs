@@ -45,12 +45,16 @@ fn groups<'a, T: Record + 'a>(
             continue;
         }
         match first.get(&key) {
-            Some(f) => r.add(
-                Finding::new(severity, AREA, format!("{} has the same {what} as {} — possibly entered twice.", rec.title(), f.title()))
+            Some(f) => {
+                let mut finding = Finding::new(severity, AREA, format!("{} has the same {what} as {} — possibly entered twice.", rec.title(), f.title()))
                     .on(rec)
                     .values(format!("a {what} of its own"), f.title())
-                    .fix(fix),
-            ),
+                    .fix(fix);
+                if crate::customers::MERGEABLE.contains(&T::KIND) {
+                    finding.duplicate_of = Some(f.id());
+                }
+                r.add(finding)
+            }
             None => {
                 first.insert(key, rec);
             }
@@ -60,8 +64,15 @@ fn groups<'a, T: Record + 'a>(
 
 pub(super) fn check(db: &Database) -> AreaReport {
     let mut r = AreaReport::new(AREA);
-    r.checked = db.customers.len() + db.vendors.len() + db.contacts.len() + db.employees.len() + db.invoices.len() + db.bills.len() + db.journal_entries.len();
-    let merge = "Check both records; if they are the same, keep one, move open documents to it and stop using the other.";
+    r.checked = db.customers.len()
+        + db.vendors.len()
+        + db.contacts.len()
+        + db.leads.len()
+        + db.employees.len()
+        + db.invoices.len()
+        + db.bills.len()
+        + db.journal_entries.len();
+    let merge = "Check both records; if they are the same, merge them: everything of the duplicate moves to the record kept.
 
     groups(&mut r, db.customers.iter().map(|c| (c, norm_name(&c.name))), Severity::Info, "name", merge);
     groups(&mut r, db.customers.iter().map(|c| (c, norm_email(&c.email))), Severity::Warning, "e-mail address", merge);
@@ -75,6 +86,8 @@ pub(super) fn check(db: &Database) -> AreaReport {
         merge,
     );
     groups(&mut r, db.contacts.iter().map(|c| (c, norm_email(&c.email))), Severity::Warning, "e-mail address", merge);
+    let open_leads = || db.leads.iter().filter(|l| l.status != LeadStatus::Converted && l.anonymized_on.is_empty());
+    groups(&mut r, open_leads().map(|l| (l, norm_email(&l.email))), Severity::Info, "e-mail address", merge);
     groups(&mut r, db.employees.iter().map(|e| (e, norm_name(&e.full_name()))), Severity::Info, "name", "Check whether this is the same person; if so, terminate the duplicate record.");
     groups(&mut r, db.employees.iter().map(|e| (e, norm_email(&e.email))), Severity::Warning, "e-mail address", "Check whether this is the same person; if so, terminate the duplicate record.");
     groups(&mut r, db.employees.iter().map(|e| (e, e.employee_no.trim().to_string())), Severity::Warning, "employee number", "Give one of the employees a new employee number.");

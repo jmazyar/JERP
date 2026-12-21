@@ -8,7 +8,7 @@ use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use jerp_core::files::{base64_decode, receive_files, FileContent, FILE_TYPES};
-use jerp_core::{check_password, Attachment, Command, Database, Delta, Envelope, FileLimits, Id, LoginResult, Module, User};
+use jerp_core::{check_password, Attachment, AuditEntry, Command, Database, Delta, EntityKind, Envelope, FileLimits, Id, LoginResult, Module, User};
 use serde_json::Value;
 
 use crate::commands::{changes, detached, execute, ExecRequest, Executed, Reply};
@@ -253,7 +253,20 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
     if cmd == "health" {
         return reply(Ok("jerp".into()), 0, None); // lets the web app recognize the server
     }
+    if crate::reset::handles(&cmd) {
+        let from = throttle::client_address(peer, &headers);
+        return crate::reset::handle(&app, &cmd, &args, from).await;
+    }
+    if cmd.starts_with("mfa_") {
+        return crate::mfa::handle(&app, &cmd, &args, token.as_deref()).await;
+    }
+    if cmd == "history" {
+        return history(&app, &arg("kind"), &arg("id"), token.as_deref()).await;
+    }
     if cmd.starts_with("admin_") || cmd == "integrity" {
+        if token.as_deref().is_some_and(crate::tokens::is_token) {
+            return reply(Err((StatusCode::FORBIDDEN, "The server is managed in the Server console, not with an API token".into())), 0, None);
+        }
         let touch = arg("background") != "1";
         return admin::handle(&app, &cmd, &args, token.as_deref(), touch).await;
     }
@@ -344,6 +357,20 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
     } else {
         None
     };
+    // The second factor, for those who switched it on.
+    if let Some(u) = signing_in.as_ref().filter(|u| app.mfa_on(u.id)) {
+        let code = arg("code");
+        if let Err(e) = crate::mfa::check_login(&app, u, &code).await {
+            // Asking for the code is not a failure; a wrong code is.
+            if !code.trim().is_empty() {
+                app.events.warn("A sign-in failed (wrong two-factor code)");
+                app.metrics.sign_in(false);
+                app.throttle.failed(from);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            return reply(Err((StatusCode::UNAUTHORIZED, e)), 0, None);
+        }
+    }
     // A whole copy of the company takes a processor and a lot of memory
     // until it is written out: only a few at a time (waited for before
     // taking the data, never while holding it).
@@ -420,6 +447,37 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
         .unwrap_or_else(|e| Err(crashed(e))),
     };
     reply_body(result, rev, cookie)
+}
+
+/// `history`: the changes of one record, newest first, as the user may see
+/// them. The whole log stays in the database; memory holds only the newest.
+async fn history(app: &App, kind: &str, id: &str, token: Option<&str>) -> Response {
+    let (Some(kind), Ok(id)) = (EntityKind::parse(kind), id.parse::<Id>()) else {
+        return reply(Err((StatusCode::BAD_REQUEST, "Bad request: kind and id".into())), 0, None);
+    };
+    let allowed = {
+        let data = app.data.read().await;
+        app.session_user(&data.db, token, true).is_some_and(|u| u.role.sees(kind))
+    };
+    if !allowed {
+        return reply(Err((StatusCode::FORBIDDEN, "Your role cannot see this record".into())), 0, None);
+    }
+    let stored = match app.side.audit_of(id, 1000).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!("cannot read the history of a record: {e}");
+            Vec::new()
+        }
+    };
+    let mut log: Vec<AuditEntry> = stored.iter().filter_map(|s| serde_json::from_str(s).ok()).collect();
+    let data = app.data.read().await;
+    let Some(user) = app.session_user(&data.db, token, false) else {
+        return reply(Err((StatusCode::UNAUTHORIZED, "Please sign in again".into())), data.rev, None);
+    };
+    let known: std::collections::HashSet<Id> = log.iter().map(|a| a.id).collect();
+    log.extend(data.db.audit_log.iter().filter(|a| a.entity_id == Some(id) && !known.contains(&a.id)).cloned());
+    let list = data.db.history_for(&user, kind, id, &log);
+    reply(json(&list), data.rev, None)
 }
 
 /// A reply to `/api/...`: ready, or data still to be written out as JSON.

@@ -11,6 +11,14 @@
 //!   full health check of the books and records
 //! * [`table`]   – record lists that journal what a command changed, so it
 //!   can be validated, stored ([`store`]) and taken back cheaply
+//! * [`accounting`] – finance settings: bank, cash and card accounts,
+//!   payment terms, dunning levels, matching rules, the accounts of each
+//!   role, fiscal year, asset classes and recurring entries;
+//!   [`banking`] – bank statements (CAMT.053, MT940, CSV), matching open
+//!   items, reversals and write-offs, payment runs and direct debits (SEPA)
+//!   and dunning; [`ledger`] – year-end closing, accruals and deferred
+//!   revenue, fixed assets from bills, the general ledger, statements of
+//!   account, cash flow and the exports for tax advisers and auditors
 //! * [`finance`], [`sales`], [`supply`], [`people`], [`hiring`] – the
 //!   workflows of each business area (posting, order to cash, purchasing and
 //!   manufacturing, payroll, recruiting)
@@ -19,6 +27,9 @@
 //!   travel expenses
 //! * [`payroll`] – payroll by the rules of a country, templates and payment
 //!   files; [`payroll_import`] reads the results of a payroll provider
+//! * [`tax`]     – tax codes, tax positions, VAT IDs, the VAT return by box,
+//!   the EU sales list and the legal details of invoices; [`einvoice`] –
+//!   e-invoices (EN 16931 in CII and UBL), written and read
 //! * [`money`]   – exact decimal arithmetic and rounding for amounts
 //! * [`numbering`] – document numbers given when invoices, credit notes and
 //!   bills are posted, from sequences without gaps
@@ -28,6 +39,15 @@
 //! * [`reports`] – financial statements, aging, KPIs, stock levels
 //! * [`crm`]     – lead conversion, quotes from opportunities, forecasts
 //!   and service cases
+//! * [`customers`] – customer and vendor numbers, addresses, quotation
+//!   validity and versions, merging duplicates, personal data (export,
+//!   anonymization, retention) and meetings as calendar files;
+//!   [`sales_analysis`] – revenue, cost and margin by customer, product,
+//!   category, salesperson or month; [`lang`] – the languages of documents
+//! * [`stock`]   – order progress and back orders, units of measure, lots,
+//!   serial numbers, bins, reservation, stock counts, vendor prices and the
+//!   inventory reports; [`logistics`] – deliveries, goods receipts, returns
+//!   to vendors, three-way matching of bills and landed costs
 //! * [`ops`]     – bank reconciliation, dunning, budgets, VAT, price lists,
 //!   returns, contracts, requisitions, MRP, maintenance, project billing
 //! * [`import`]  – bringing master data and opening balances over from a
@@ -45,10 +65,14 @@
 //! WebAssembly (inside the browser build), so every platform runs the exact
 //! same rules.
 
+pub mod accounting;
 pub mod auth;
 pub mod automation;
+pub mod banking;
 pub mod crm;
+pub mod customers;
 pub mod db;
+pub mod einvoice;
 pub mod files;
 pub mod finance;
 pub mod hiring;
@@ -56,6 +80,9 @@ pub mod holidays;
 pub mod hr;
 pub mod import;
 pub mod integrity;
+pub mod lang;
+pub mod ledger;
+pub mod logistics;
 pub mod model;
 pub mod money;
 pub mod numbering;
@@ -66,18 +93,28 @@ pub mod people;
 pub mod records;
 pub mod reports;
 pub mod sales;
+pub mod sales_analysis;
 pub mod schema;
 pub mod seed;
+pub mod stock;
 pub mod store;
 pub mod supply;
 pub mod sync;
+pub mod tax;
 pub mod table;
 pub mod util;
 pub mod validation;
 
+pub use accounting::{
+    default_dunning_levels, role_info, AccountRole, AssetClass, BankAccount, ChartTemplate, CsvProfile, DunningLevel, FinanceAction, FinanceSettings, ItemRest,
+    LineRest, MatchRule, PaymentTerm, RecurringEntry, RecurringLine, RoleAccount, RoleInfo, SettleItem, YearEnd, ROLES,
+};
 pub use auth::*;
+pub use banking::{parse_camt053, parse_csv_statement, parse_mt940, DebitProposal, DunningRow, MatchSuggestion, PaymentProposal, StatementLine};
+pub use ledger::{months_between, CashFlow, ChecklistItem, ExportFile, GeneralLedger, GlRow, PartnerLine, PartnerStatement};
 pub use automation::*;
 pub use crm::*;
+pub use customers::{default_stages, SalesSettings, StageSetting, MERGEABLE};
 pub use db::*;
 pub use files::{FileLimits, NewFile};
 pub use hiring::*;
@@ -91,6 +128,13 @@ pub use payroll::{iban, payroll_templates, PayrollRun, SalaryTransfer};
 pub use payroll_import::{PayrollFile, PayrollInput, PayrollLine};
 pub use records::{Hooks, Record};
 pub use reports::*;
+pub use sales_analysis::{SalesGroup, SalesRow};
 pub use schema::*;
+pub use stock::{serials, StockAgeRow, LineProgress, LotRow, MovementRow, TraceRow, ValuationRow, STOCK_AGE_BUCKETS, PRICE_VARIANCE, QUARANTINE_BIN};
 pub use sync::{Delta, SyncResult};
+pub use einvoice::{EInvoiceData, EInvoiceImport};
+pub use tax::{
+    check_vat_id, country_iso, legal_footer, legal_problems, normalize_vat_id, vat_breakdown, DimensionRow, EInvoiceFormat, EuSalesRow, LegalSettings,
+    TaxCode, TaxKind, TaxMapping, TaxPosition, TaxRole, TaxSettings, TaxTag, TaxTemplate, VatBoxReport, VatBoxRow, VatCodeRow,
+};
 pub use integrity::{AreaReport, Finding, IntegrityReport, Severity};

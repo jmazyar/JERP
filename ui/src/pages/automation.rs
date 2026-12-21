@@ -7,26 +7,33 @@ use leptos::prelude::*;
 use crate::api;
 use crate::icons::Icon;
 
-/// The template of `doc` in the settings (the default text when there is none).
-fn template(s: &Settings, doc: DocMail) -> (String, String) {
-    s.mail
-        .templates
-        .iter()
-        .find(|t| t.doc == doc)
-        .map(|t| (t.subject.clone(), t.body.clone()))
-        .unwrap_or_else(|| {
-            let (subject, body) = doc.default_template();
-            (subject.to_string(), body.to_string())
-        })
+/// JERP's standard text of `doc` in a language (English when it has none).
+fn standard(doc: DocMail, lang: &str) -> (&'static str, &'static str) {
+    jerp_core::lang::default_mail_template(doc, lang).unwrap_or_else(|| doc.default_template())
 }
 
-/// Changes the template of `doc`, adding it when missing.
-fn edit_template(s: &mut Settings, doc: DocMail, f: impl FnOnce(&mut DocTemplate)) {
-    if !s.mail.templates.iter().any(|t| t.doc == doc) {
-        let (subject, body) = doc.default_template();
-        s.mail.templates.push(DocTemplate { doc, subject: subject.into(), body: body.into() });
+/// Whether a template is the one of `doc` in `lang` (empty language: English).
+fn is_of(t: &DocTemplate, doc: DocMail, lang: &str) -> bool {
+    t.doc == doc && jerp_core::lang::code(&t.language) == lang
+}
+
+/// The template of `doc` in a language in the settings (the standard text
+/// when there is none).
+fn template(s: &Settings, doc: DocMail, lang: &str) -> (String, String) {
+    s.mail.templates.iter().find(|t| is_of(t, doc, lang)).map(|t| (t.subject.clone(), t.body.clone())).unwrap_or_else(|| {
+        let (subject, body) = standard(doc, lang);
+        (subject.to_string(), body.to_string())
+    })
+}
+
+/// Changes the template of `doc` in a language, adding it when missing.
+fn edit_template(s: &mut Settings, doc: DocMail, lang: &str, f: impl FnOnce(&mut DocTemplate)) {
+    if !s.mail.templates.iter().any(|t| is_of(t, doc, lang)) {
+        let (subject, body) = standard(doc, lang);
+        let language = if lang == "en" { String::new() } else { lang.to_string() };
+        s.mail.templates.push(DocTemplate { doc, subject: subject.into(), body: body.into(), language });
     }
-    if let Some(t) = s.mail.templates.iter_mut().find(|t| t.doc == doc) {
+    if let Some(t) = s.mail.templates.iter_mut().find(|t| is_of(t, doc, lang)) {
         f(t);
     }
 }
@@ -44,6 +51,7 @@ fn server_note() -> impl IntoView {
 pub fn MailSettingsCard(settings: RwSignal<Settings>) -> impl IntoView {
     let s = settings;
     let chosen = RwSignal::new(DocMail::Invoice);
+    let language = RwSignal::new("en");
     // Drawn again when another document is chosen or the text is reset, not while typing.
     let drawn = RwSignal::new(0u32);
     let docs = DocMail::ALL
@@ -53,21 +61,22 @@ pub fn MailSettingsCard(settings: RwSignal<Settings>) -> impl IntoView {
     let editor = move || {
         drawn.track();
         let doc = chosen.get();
-        let (subject, body) = s.with_untracked(|x| template(x, doc));
+        let lang = language.get();
+        let (subject, body) = s.with_untracked(|x| template(x, doc, lang));
         view! {
             <label class="field">
                 <span class="label">"Subject"</span>
                 <input type="text" prop:value=subject
-                    on:input=move |ev| { let v = event_target_value(&ev); s.update(|x| edit_template(x, doc, |t| t.subject = v)); }/>
+                    on:input=move |ev| { let v = event_target_value(&ev); s.update(|x| edit_template(x, doc, lang, |t| t.subject = v)); }/>
             </label>
             <label class="field">
                 <span class="label">"Text"</span>
                 <textarea rows="8" prop:value=body
-                    on:input=move |ev| { let v = event_target_value(&ev); s.update(|x| edit_template(x, doc, |t| t.body = v)); }></textarea>
+                    on:input=move |ev| { let v = event_target_value(&ev); s.update(|x| edit_template(x, doc, lang, |t| t.body = v)); }></textarea>
             </label>
             <button type="button" class="btn ghost sm" on:click=move |_| {
-                let (subject, body) = doc.default_template();
-                s.update(|x| edit_template(x, doc, |t| { t.subject = subject.into(); t.body = body.into(); }));
+                let (subject, body) = standard(doc, lang);
+                s.update(|x| edit_template(x, doc, lang, |t| { t.subject = subject.into(); t.body = body.into(); }));
                 drawn.update(|n| *n += 1);
             }><Icon name="undo"/><span>"Use the standard text"</span></button>
         }
@@ -86,8 +95,14 @@ pub fn MailSettingsCard(settings: RwSignal<Settings>) -> impl IntoView {
                     }
                 }>{docs}</select>
             </label>
+            <label class="field">
+                <span class="label">"Language (customers get the text in their language; without one, English)"</span>
+                <select on:change=move |ev| language.set(jerp_core::lang::code(&event_target_value(&ev)))>
+                    {jerp_core::lang::LANGUAGES.iter().map(|(code, name)| view! { <option value=*code prop:selected={*code == "en"}>{*name}</option> }).collect_view()}
+                </select>
+            </label>
             <div class="stack">{editor}</div>
-            <p class="muted small">"Placeholders: {number} {date} {due_date} {delivery_date} {total} {open_amount} {credit_note} {reminder_level} {name} {contact} {company} {sender} {currency}"</p>
+            <p class="muted small">"Placeholders: {number} {date} {due_date} {delivery_date} {valid_until} {reference} {total} {open_amount} {credit_note} {reminder_level} {name} {contact} {company} {sender} {currency}"</p>
             <label class="field">
                 <span class="label">"Signature (below every e-mail)"</span>
                 <textarea rows="4" prop:value=s.with_untracked(|x| x.mail.signature.clone())
@@ -186,6 +201,9 @@ pub fn JobSettingsCard(settings: RwSignal<Settings>) -> impl IntoView {
                 DailyJob::Mrp => "Suggests purchases and production for what will be short.",
                 DailyJob::Maintenance => "Plans the preventive maintenance of the next two weeks.",
                 DailyJob::Digests => "Sends the daily e-mail of notifications to everyone who chose it.",
+                DailyJob::ExpireQuotes => "Marks quotations whose validity date has passed as expired.",
+                DailyJob::PurgePersonalData => "Anonymizes contacts and leads untouched for the retention period of the sales settings (privacy).",
+                DailyJob::RecurringEntries => "Posts the recurring journal entries that are due, with the reversal of accruals, and releases deferred revenue month by month (Company settings → Finance).",
             };
             view! {
                 <label class="setting-row">

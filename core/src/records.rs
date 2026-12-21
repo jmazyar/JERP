@@ -83,6 +83,10 @@ record!(Product, products, Product);
 record!(Warehouse, warehouses, Warehouse);
 record!(StockMove, stock_moves, StockMove);
 record!(Transfer, transfers, Transfer);
+record!(Delivery, deliveries, Delivery);
+record!(Receipt, receipts, Receipt);
+record!(StockCount, stock_counts, StockCount);
+record!(VendorPrice, vendor_prices, VendorPrice);
 record!(Bom, boms, Bom);
 record!(WorkOrder, work_orders, WorkOrder);
 record!(Account, accounts, Account);
@@ -146,6 +150,10 @@ macro_rules! with_type {
             EntityKind::Warehouse => { type $t = Warehouse; $e }
             EntityKind::StockMove => { type $t = StockMove; $e }
             EntityKind::Transfer => { type $t = Transfer; $e }
+            EntityKind::Delivery => { type $t = Delivery; $e }
+            EntityKind::Receipt => { type $t = Receipt; $e }
+            EntityKind::StockCount => { type $t = StockCount; $e }
+            EntityKind::VendorPrice => { type $t = VendorPrice; $e }
             EntityKind::Bom => { type $t = Bom; $e }
             EntityKind::WorkOrder => { type $t = WorkOrder; $e }
             EntityKind::Account => { type $t = Account; $e }
@@ -282,8 +290,77 @@ impl Hooks for Customer {
         self.name.clone()
     }
     fn check(&mut self, db: &Database) -> Result<(), String> {
-        check_partner(&self.name, &self.email, &mut self.payment_terms_days, db)
+        check_partner(&self.name, &self.email, &mut self.payment_terms_days, db)?;
+        crate::tax::check_partner_tax(self.tax_position, &mut self.tax_id, db)?;
+        self.buyer_reference = self.buyer_reference.trim().to_string();
+        if self.public_sector && self.buyer_reference.is_empty() {
+            return Err("A public authority needs its buyer reference (routing ID) for e-invoices".into());
+        }
+        self.number = self.number.trim().to_string();
+        if !self.number.is_empty() && db.customers.iter().any(|c| c.id != self.id && c.number == self.number) {
+            return Err(format!("Customer number {} is already in use", self.number));
+        }
+        self.language = self.language.trim().to_lowercase();
+        if !self.language.is_empty() && crate::lang::language_name(&self.language).is_none() {
+            return Err(format!("Documents cannot be printed in '{}' yet", self.language));
+        }
+        check_payment_term(&mut self.payment_term, db)?;
+        check_mandate(self)?;
+        check_addresses(&mut self.addresses)
     }
+}
+
+/// A payment term must be one of Company settings → Finance (any case).
+fn check_payment_term(code: &mut String, db: &Database) -> Result<(), String> {
+    let c = code.trim();
+    if c.is_empty() {
+        code.clear();
+        return Ok(());
+    }
+    let t = db.payment_term(c).ok_or_else(|| format!("Payment term '{c}' does not exist. Choose one from Company settings → Finance"))?;
+    *code = t.code.trim().to_string();
+    Ok(())
+}
+
+/// A SEPA direct debit mandate in use needs its reference, the date it was
+/// signed and the account to collect from.
+fn check_mandate(c: &mut Customer) -> Result<(), String> {
+    c.mandate_reference = c.mandate_reference.trim().to_string();
+    c.mandate_bic = c.mandate_bic.trim().to_uppercase();
+    if !c.mandate_iban.trim().is_empty() {
+        c.mandate_iban = crate::payroll::iban(&c.mandate_iban).ok_or("The IBAN of the direct debit mandate is not valid")?;
+    }
+    crate::payroll::checked_bic(&c.mandate_bic, "the direct debit mandate")?;
+    if !c.mandate_active {
+        return Ok(());
+    }
+    if c.mandate_reference.is_empty() || c.mandate_reference.len() > 35 {
+        return Err("A direct debit mandate needs its reference (up to 35 characters)".into());
+    }
+    c.mandate_signed_on = crate::util::canonical_date(&c.mandate_signed_on).ok_or("Enter the date the direct debit mandate was signed")?;
+    if c.mandate_iban.is_empty() {
+        return Err("A direct debit mandate needs the IBAN to collect from".into());
+    }
+    Ok(())
+}
+
+/// Addresses need a street or a city; one default per kind at most (the
+/// first marked one wins).
+fn check_addresses(addresses: &mut Vec<Address>) -> Result<(), String> {
+    addresses.retain(|a| !(a.name.trim().is_empty() && a.street.trim().is_empty() && a.city.trim().is_empty() && a.postcode.trim().is_empty()));
+    for a in addresses.iter() {
+        if a.street.trim().is_empty() && a.city.trim().is_empty() {
+            return Err("Each address needs a street or a city".into());
+        }
+    }
+    for kind in AddressKind::ALL.iter().filter_map(|k| AddressKind::parse(k)) {
+        let mut seen = false;
+        for a in addresses.iter_mut().filter(|a| a.kind == kind && a.is_default) {
+            a.is_default = !seen;
+            seen = true;
+        }
+    }
+    Ok(())
 }
 
 impl Hooks for Vendor {
@@ -291,7 +368,20 @@ impl Hooks for Vendor {
         self.name.clone()
     }
     fn check(&mut self, db: &Database) -> Result<(), String> {
-        check_partner(&self.name, &self.email, &mut self.payment_terms_days, db)
+        check_partner(&self.name, &self.email, &mut self.payment_terms_days, db)?;
+        crate::tax::check_partner_tax(self.tax_position, &mut self.tax_id, db)?;
+        self.number = self.number.trim().to_string();
+        if !self.number.is_empty() && db.vendors.iter().any(|v| v.id != self.id && v.number == self.number) {
+            return Err(format!("Vendor number {} is already in use", self.number));
+        }
+        check_payment_term(&mut self.payment_term, db)?;
+        // Paid by bank transfer (payment runs).
+        if !self.iban.trim().is_empty() {
+            self.iban = crate::payroll::iban(&self.iban).ok_or("The vendor's IBAN is not valid")?;
+        }
+        self.bic = self.bic.trim().to_uppercase();
+        crate::payroll::checked_bic(&self.bic, "the vendor")?;
+        Ok(())
     }
 }
 
@@ -385,7 +475,7 @@ impl Hooks for Opportunity {
         self.probability = match self.stage {
             OppStage::ClosedWon => 100.0,
             OppStage::ClosedLost => 0.0,
-            s if self.probability <= 0.0 => s.probability(),
+            s if self.probability <= 0.0 => db.stage_probability(s),
             _ => self.probability.clamp(0.0, 100.0),
         };
         if self.stage == OppStage::ClosedLost && self.lost_reason.trim().is_empty() {
@@ -428,6 +518,19 @@ impl Hooks for Activity {
         if self.kind == ActivityKind::Note {
             self.status = ActivityStatus::Done;
         }
+        // "2026-12-03 09:30" and "2026-12-03T09:30" both work; a bare date
+        // reminds in the morning.
+        self.remind_at = self.remind_at.trim().replacen(' ', "T", 1);
+        if self.remind_at.len() == 10 {
+            self.remind_at.push_str("T08:00");
+        }
+        self.attendee_ids.sort_unstable();
+        self.attendee_ids.dedup();
+        self.attendee_user_ids.sort_unstable();
+        self.attendee_user_ids.dedup();
+        // Attendees removed since are left out.
+        self.attendee_ids.retain(|id| db.get::<Contact>(*id).is_some());
+        self.attendee_user_ids.retain(|id| db.users.iter().any(|u| u.id == *id));
         // Roll the activity up to its account so it shows on the account timeline.
         if self.customer_id.is_none() {
             self.customer_id = self
@@ -502,10 +605,26 @@ impl Hooks for SalesOrder {
         need(&self.customer_id, "Customer")?;
         required(&self.date, "Date")?;
         check_lines(&mut self.lines, db)?;
+        db.apply_units(&mut self.lines)?;
         db.apply_prices(self.customer_id, &self.date, &mut self.lines);
+        db.apply_tax_codes(&mut self.lines, db.customer_position(self.customer_id), false)?;
         if self.warehouse_id.is_none() {
             self.warehouse_id = db.warehouses.first().map(|w| w.id);
         }
+        db.complete_parties(self.customer_id, self.contact_id, &mut self.owner_id, &mut self.billing_address, &mut self.ship_address)?;
+        self.customer_reference = self.customer_reference.trim().to_string();
+        let days = db.settings.sales.quote_validity_days;
+        if self.status == OrderStatus::Quotation && self.valid_until.is_empty() && days > 0 {
+            self.valid_until = add_days(&self.date, days as i64);
+        }
+        if !self.valid_until.is_empty() && self.valid_until < self.date {
+            // A quotation dated later keeps its validity period.
+            if self.status != OrderStatus::Quotation || days == 0 {
+                return Err("A quotation cannot be valid only until before its date".into());
+            }
+            self.valid_until = add_days(&self.date, days as i64);
+        }
+        self.version = self.version.max(1);
         Ok(())
     }
     fn assign_number(&mut self, id: Id) {
@@ -521,10 +640,27 @@ impl Hooks for SalesOrder {
                 self.invoice_id = o.invoice_id;
                 self.number = o.number.clone();
                 self.opportunity_id = o.opportunity_id;
+                self.back_order_closed = o.back_order_closed;
+                self.version = o.version;
+                self.supersedes_id = o.supersedes_id;
+                self.superseded_by_id = o.superseded_by_id;
+                // Another customer: its own addresses, not the old one's.
+                if self.customer_id != o.customer_id {
+                    if self.billing_address == o.billing_address {
+                        self.billing_address.clear();
+                    }
+                    if self.ship_address == o.ship_address {
+                        self.ship_address.clear();
+                    }
+                }
             }
             None => {
                 self.status = OrderStatus::Quotation;
                 self.invoice_id = None;
+                self.back_order_closed = false;
+                self.supersedes_id = None;
+                self.superseded_by_id = None;
+                self.version = 1;
             }
         }
     }
@@ -538,6 +674,9 @@ impl Hooks for PurchaseOrder {
         need(&self.vendor_id, "Vendor")?;
         required(&self.date, "Date")?;
         check_lines(&mut self.lines, db)?;
+        db.apply_units(&mut self.lines)?;
+        db.apply_vendor_prices(self.vendor_id, &self.date, &mut self.lines);
+        db.apply_tax_codes(&mut self.lines, db.vendor_position(self.vendor_id), true)?;
         if self.warehouse_id.is_none() {
             self.warehouse_id = db.warehouses.first().map(|w| w.id);
         }
@@ -555,10 +694,12 @@ impl Hooks for PurchaseOrder {
                 self.status = o.status;
                 self.bill_id = o.bill_id;
                 self.number = o.number.clone();
+                self.back_order_closed = o.back_order_closed;
             }
             None => {
                 self.status = PoStatus::Draft;
                 self.bill_id = None;
+                self.back_order_closed = false;
             }
         }
     }
@@ -581,8 +722,17 @@ impl Hooks for Product {
         if self.unit.trim().is_empty() {
             self.unit = "pcs".into();
         }
+        db.check_product_units(self)?;
         if self.sale_price < 0.0 || self.cost_price < 0.0 {
             return Err("Prices cannot be negative".into());
+        }
+        for (what, code) in [("sales", &mut self.sales_tax_code), ("purchases", &mut self.purchase_tax_code)] {
+            if code.trim().is_empty() {
+                code.clear();
+                continue;
+            }
+            let found = db.tax_code(code).ok_or_else(|| format!("Tax code '{}' for {what} does not exist (Company settings → Taxes)", code.trim()))?;
+            *code = found.code.clone();
         }
         // Goods in stock are in the books (account 1200) at quantity × cost.
         // Changing either side here would leave the account behind.
@@ -815,6 +965,10 @@ impl Hooks for JournalEntry {
                 self.reversed_by = None;
             }
         }
+        // Only closing a fiscal year writes its entries (period reports leave them out).
+        if self.source == crate::ledger::YEAR_END_SOURCE && old.is_none_or(|o| o.source != self.source) {
+            self.source = "Manual".into();
+        }
     }
 }
 
@@ -833,6 +987,20 @@ impl Hooks for Invoice {
         if self.sales_order_id.is_none() {
             db.apply_prices(self.customer_id, &self.date, &mut self.lines);
         }
+        db.check_invoice_fields(self)?;
+        db.complete_parties(self.customer_id, self.contact_id, &mut self.owner_id, &mut self.billing_address, &mut self.ship_address)?;
+        self.customer_reference = self.customer_reference.trim().to_string();
+        // The payment term: due date and early-payment discounts.
+        let partner = self.customer_id.and_then(|id| db.get::<Customer>(id)).map(|c| c.payment_term.clone()).unwrap_or_default();
+        db.apply_term(
+            &mut self.payment_term,
+            &partner,
+            &self.date,
+            &self.date,
+            &mut self.due_date,
+            (&mut self.early_pct, &mut self.early_until),
+            (&mut self.early2_pct, &mut self.early2_until),
+        )?;
         if self.due_date.is_empty() {
             let terms = self.customer_id.and_then(|id| db.get::<Customer>(id)).map(|c| c.payment_terms_days);
             self.due_date = due_after_terms(&self.date, terms, db);
@@ -855,6 +1023,18 @@ impl Hooks for Invoice {
                 self.project_id = o.project_id;
                 self.credit_note = o.credit_note.clone();
                 self.credit_note_date = o.credit_note_date.clone();
+                self.collected_on = o.collected_on.clone();
+                self.deferrals = o.deferrals.clone();
+                self.deferral_journal_id = o.deferral_journal_id;
+                // Another customer: its own addresses, not the old one's.
+                if self.customer_id != o.customer_id {
+                    if self.billing_address == o.billing_address {
+                        self.billing_address.clear();
+                    }
+                    if self.ship_address == o.ship_address {
+                        self.ship_address.clear();
+                    }
+                }
             }
             None => {
                 self.status = InvoiceStatus::Draft;
@@ -866,6 +1046,9 @@ impl Hooks for Invoice {
                 self.number.clear();
                 self.credit_note.clear();
                 self.credit_note_date.clear();
+                self.collected_on.clear();
+                self.deferrals.clear();
+                self.deferral_journal_id = None;
             }
         }
     }
@@ -879,6 +1062,7 @@ impl Hooks for Bill {
         need(&self.vendor_id, "Vendor")?;
         required(&self.date, "Date")?;
         check_lines(&mut self.lines, db)?;
+        db.check_bill_fields(self)?;
         if self.total() < 0.0 {
             return Err(if self.credit_note {
                 "A vendor credit note cannot total below zero: enter what the vendor credits as positive amounts".into()
@@ -902,6 +1086,19 @@ impl Hooks for Bill {
         } else {
             self.credits_bill_id = None;
         }
+        // The vendor's payment term counts from the date of their invoice.
+        if !self.credit_note {
+            let partner = self.vendor_id.and_then(|id| db.get::<Vendor>(id)).map(|v| v.payment_term.clone()).unwrap_or_default();
+            db.apply_term(
+                &mut self.payment_term,
+                &partner,
+                &self.vendor_invoice_date,
+                &self.date,
+                &mut self.due_date,
+                (&mut self.early_pct, &mut self.early_until),
+                (&mut self.early2_pct, &mut self.early2_until),
+            )?;
+        }
         if self.due_date.is_empty() {
             let terms = self.vendor_id.and_then(|id| db.get::<Vendor>(id)).map(|v| v.payment_terms_days);
             self.due_date = due_after_terms(&self.date, terms, db);
@@ -919,6 +1116,11 @@ impl Hooks for Bill {
                 self.journal_id = o.journal_id;
                 self.number = o.number.clone();
                 (self.credited, self.refunded) = (o.credited, o.refunded);
+                (self.match_journal_id, self.landed_journal_id) = (o.match_journal_id, o.landed_journal_id);
+                self.purchase_order_id = o.purchase_order_id.or(self.purchase_order_id.filter(|_| o.status == InvoiceStatus::Draft));
+                // An approval of price differences holds for the lines approved.
+                self.variance_approved_by = if self.lines == o.lines { o.variance_approved_by.clone() } else { String::new() };
+                self.payment_run = o.payment_run.clone();
             }
             None => {
                 self.status = InvoiceStatus::Draft;
@@ -926,6 +1128,9 @@ impl Hooks for Bill {
                 self.journal_id = None;
                 self.number.clear();
                 (self.credited, self.refunded) = (0.0, 0.0);
+                (self.match_journal_id, self.landed_journal_id) = (None, None);
+                self.variance_approved_by.clear();
+                self.payment_run.clear();
             }
         }
     }
@@ -956,6 +1161,24 @@ impl Hooks for Asset {
         if self.salvage_value > self.cost {
             return Err("Salvage value cannot exceed cost".into());
         }
+        // The asset class gives the useful life when none is entered.
+        self.asset_class = self.asset_class.trim().to_string();
+        if !self.asset_class.is_empty() {
+            let class = db
+                .settings
+                .finance
+                .asset_classes
+                .iter()
+                .find(|c| c.code.trim().eq_ignore_ascii_case(&self.asset_class))
+                .ok_or_else(|| format!("Asset class {} does not exist. Choose one from Company settings → Finance", self.asset_class))?;
+            self.asset_class = class.code.trim().to_string();
+            if self.useful_life_months == 0 {
+                self.useful_life_months = class.useful_life_months;
+            }
+            if self.category.trim().is_empty() {
+                self.category = class.name.clone();
+            }
+        }
         if self.useful_life_months == 0 {
             return Err("Useful life (months) is required".into());
         }
@@ -965,9 +1188,10 @@ impl Hooks for Asset {
                 || o.salvage_value != self.salvage_value
                 || o.useful_life_months != self.useful_life_months
                 || o.purchase_date != self.purchase_date
+                || o.asset_class != self.asset_class
             {
                 return Err(format!(
-                    "{} has been depreciated (last month {}): its cost, salvage value, useful life and purchase date can no longer change. Set it to Disposed and enter it again instead.",
+                    "{} has been depreciated (last month {}): its cost, salvage value, useful life, purchase date and asset class can no longer change. Set it to Disposed and enter it again instead.",
                     o.code, o.last_depreciation_period
                 ));
             }
@@ -978,9 +1202,28 @@ impl Hooks for Asset {
         number("FA", id, &mut self.code)
     }
     fn guard(&mut self, old: Option<&Self>) {
-        if let Some(o) = old {
-            self.accumulated_depreciation = o.accumulated_depreciation;
-            self.last_depreciation_period = o.last_depreciation_period.clone();
+        match old {
+            Some(o) => {
+                self.accumulated_depreciation = o.accumulated_depreciation;
+                self.last_depreciation_period = o.last_depreciation_period.clone();
+                // Bought with a bill, sold or scrapped: through commands only.
+                (self.bill_id, self.bill_line) = (o.bill_id, o.bill_line);
+                self.disposed_on = o.disposed_on.clone();
+                self.disposal_journal_id = o.disposal_journal_id;
+                // The sale price may be entered before the asset is sold.
+                if o.disposal_journal_id.is_some() || !self.proceeds.is_finite() || self.proceeds < 0.0 {
+                    self.proceeds = o.proceeds;
+                }
+                if o.disposal_journal_id.is_some() {
+                    self.status = o.status;
+                }
+            }
+            None => {
+                (self.bill_id, self.bill_line) = (None, None);
+                self.disposed_on.clear();
+                self.proceeds = 0.0;
+                self.disposal_journal_id = None;
+            }
         }
     }
 }
@@ -1550,6 +1793,7 @@ impl Hooks for BankTransaction {
         // Matching and booking happen through commands only.
         self.status = old.map(|o| o.status).unwrap_or(BankStatus::Unmatched);
         self.payment_id = old.and_then(|o| o.payment_id);
+        self.payment_ids = old.map(|o| o.payment_ids.clone()).unwrap_or_default();
         self.journal_id = old.and_then(|o| o.journal_id);
         if old.is_none() {
             self.account_id = None;

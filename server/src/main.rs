@@ -12,7 +12,18 @@
 //!   database again, which it retries every few seconds.
 //! * **Sign-in** is checked here and kept in an HttpOnly cookie. A session ends
 //!   after a period without use, when the password changes, and for everybody
-//!   when a backup is restored or the demo data is loaded.
+//!   when a backup is restored or the demo data is loaded. Sessions are kept
+//!   in the database too, so a restart does not sign anybody out. Two-factor
+//!   sign-in (authenticator apps, [`mfa`]) and password links by e-mail
+//!   ([`reset`]) follow the company settings.
+//! * **Other systems** use API tokens (`Authorization: Bearer jerp_…`, see
+//!   [`tokens`]) on the same requests and on `GET /api/v1/<kind>[/<id>]`, and
+//!   hear about changes through signed webhooks ([`webhooks`]).
+//! * **E-mail** ([`mail`]): documents, daily notifications and password
+//!   links go through a queue to the company's mail server.
+//! * **Daily jobs** ([`scheduler`]): contract billing, depreciation, payment
+//!   reminder proposals, candidate retention, MRP, maintenance plans and
+//!   notification e-mails, each switched on in the company settings.
 //! * **No lost updates.** Every change gets a revision number, stored with each
 //!   record. Commands on an existing record (and company settings) must say
 //!   which revision the screen showed; if someone else changed it since, the
@@ -57,18 +68,28 @@
 //! | `JERP_BACKUP_DIR` | Folder of the backups (exports written here, database dumps listed) | `/app/backups` |
 //! | `JERP_BACKUP_EXPORT_AT` | Daily automatic export at `HH:MM` (empty or `off`: none) | `02:30` |
 //! | `JERP_BACKUP_EXPORT_KEEP` | How many automatic exports are kept | `14` |
+//! | `JERP_SMTP_HOST` … `JERP_SMTP_TLS` | The mail server (see [`mail`]) | no e-mail |
+//! | `JERP_PUBLIC_URL` | The address people open, for links in e-mails | `https://<JERP_DOMAIN>` |
 
 mod admin;
 mod api;
 mod backup;
 mod commands;
+mod console;
 mod idempotency;
+mod mail;
 mod metrics;
+mod mfa;
 mod pg;
+mod reset;
+mod scheduler;
 mod session;
+mod side;
 mod throttle;
+mod tokens;
+mod webhooks;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -185,6 +206,22 @@ struct App {
     /// One backup or restore at a time.
     backup_ops: Arc<tokio::sync::Mutex<()>>,
     started_at: String,
+    /// The server's own tables (sessions, e-mail queue, tokens …).
+    side: Arc<side::SideDb>,
+    /// The mail server (`None`: no e-mail).
+    mail: Option<Arc<mail::MailConfig>>,
+    /// Wakes the e-mail worker when something was queued.
+    mail_wake: Arc<tokio::sync::Notify>,
+    /// Who signs in with a second factor.
+    mfa_users: Arc<Mutex<HashSet<Id>>>,
+    /// The API tokens that work, by hash.
+    tokens: Arc<Mutex<HashMap<String, tokens::ApiToken>>>,
+    /// The webhooks.
+    hooks: Arc<Mutex<Vec<side::HookRow>>>,
+    /// Wakes the webhook worker when a call was queued.
+    hook_wake: Arc<tokio::sync::Notify>,
+    /// Password links asked for lately, per address.
+    resets: Arc<throttle::Applications>,
 }
 
 fn now() -> String {
@@ -291,6 +328,12 @@ async fn run() -> Result<(), String> {
         return Err("The user 'admin' still has the password 'admin'. Start once with JERP_MODE=development, change the password, then restart.".into());
     }
     let committed = store.committed_rev().await?.max(clock);
+    // The server's own tables (after the one-server lock was taken).
+    let side = side::SideDb::new(&url);
+    side.init().await?;
+    let mail_config = mail::MailConfig::from_env()?;
+    // TLS for e-mail and webhooks.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut data = Data { db: Database::default(), store, rev: 0, changed_at: pg::Revisions::new(), recent: Vec::new(), floor: 0, broken: None, sign_out_on_recover: false };
     data.reloaded(db, changed_at, committed);
 
@@ -310,8 +353,34 @@ async fn run() -> Result<(), String> {
         backups: Arc::new(backup::Config::from_env()),
         backup_ops: Arc::default(),
         started_at: now(),
+        side: Arc::new(side),
+        mail: mail_config.map(Arc::new),
+        mail_wake: Arc::default(),
+        mfa_users: Arc::default(),
+        tokens: Arc::default(),
+        hooks: Arc::default(),
+        hook_wake: Arc::default(),
+        resets: Arc::default(),
     };
     app.events.info(format!("JERP server {} started", env!("CARGO_PKG_VERSION")));
+    match app.load_sessions().await {
+        Ok(n) if n > 0 => tracing::info!("{n} session(s) continue from before the restart"),
+        Ok(_) => {}
+        Err(e) => app.events.warn(format!("Sessions from before the restart could not be read: {e}")),
+    }
+    app.load_tokens().await?;
+    app.load_hooks().await?;
+    let with_mfa = app.side.mfa_users().await?;
+    if let Ok(mut m) = app.mfa_users.lock() {
+        m.extend(with_mfa);
+    }
+    match &app.mail {
+        Some(m) => app.events.info(format!("E-mail goes through {}", m.describe())),
+        None => tracing::info!("no mail server set up (JERP_SMTP_HOST): e-mail is off"),
+    }
+    tokio::spawn(mail::worker(app.clone()));
+    tokio::spawn(webhooks::worker(app.clone()));
+    tokio::spawn(scheduler::task(app.clone()));
     let dir = app.backups.dir.clone();
     if let Ok(Err(e)) = tokio::task::spawn_blocking(move || backup::check_writable(&dir)).await {
         app.events.warn(e);
@@ -325,6 +394,8 @@ async fn run() -> Result<(), String> {
         .route("/api/apply", post(api::apply_request))
         .route("/files/{id}", get(api::download))
         .route("/api/{cmd}", post(api::request).layer(DefaultBodyLimit::max(api::SMALL_REQUEST)))
+        .route("/api/v1/{kind}", get(tokens::read_list))
+        .route("/api/v1/{kind}/{id}", get(tokens::read_one))
         .route("/health/live", get(|| async { "live" }))
         .route("/health/ready", get(ready))
         .route("/version", get(version))

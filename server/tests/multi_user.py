@@ -6,7 +6,7 @@
 The server must run with JERP_MODE=development JERP_START=demo on an empty
 database. Optional shell commands enable more tests:
 
-    RESTART_CMD        restarts the server (revisions survive, sessions end)
+    RESTART_CMD        restarts the server (revisions and sessions survive)
     DB_STOP_CMD and DB_START_CMD
                        stop and start PostgreSQL (no unsaved data is shown,
                        the server recovers by itself)
@@ -20,10 +20,13 @@ The server's backup folder (JERP_BACKUP_DIR) must be writable.
 """
 
 import base64
+import hashlib
+import hmac
 import http.client
 import http.cookiejar
 import json
 import os
+import struct
 import subprocess
 import sys
 import time
@@ -253,6 +256,145 @@ def hold_records(psql, seconds):
             return holder
         time.sleep(0.1)
     sys.exit("The records table could not be locked for the test")
+
+
+def bearer(token, path, payload=None):
+    """A request of another system with an API token: GET without payload."""
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(BASE + path, data=data, method="GET" if data is None else "POST",
+                                 headers={"authorization": f"Bearer {token}", "content-type": "application/json"})
+    try:
+        r = urllib.request.urlopen(req, timeout=30)
+        return r.status, int(r.headers.get("x-jerp-rev") or 0), r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, 0, e.read().decode()
+
+
+def bearer_run(token, cmd, rev):
+    """Run a command with an API token, like another system would."""
+    args = {"req": json.dumps({"user": "", "now": "", "cmd": cmd}), "rev": str(rev), "request_id": str(uuid.uuid4())}
+    return bearer(token, "execute", args)
+
+
+def totp(secret, steps_ahead=0):
+    """The code of an authenticator app (RFC 6238: SHA-1, 6 digits, 30 seconds)."""
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    mac = hmac.new(key, struct.pack(">Q", int(time.time()) // 30 + steps_ahead), hashlib.sha1).digest()
+    at = mac[-1] & 15
+    return f"{(struct.unpack('>I', mac[at:at + 4])[0] & 0x7FFFFFFF) % 1_000_000:06d}"
+
+
+def automation(admin, paul):
+    """API tokens, webhooks, two-factor sign-in, e-mail (without a mail
+    server), the daily jobs and the history of a record."""
+    print("API tokens")
+    db = admin.load()
+    admin_id = next(u["id"] for u in db["users"] if u["username"] == "admin")
+    status, _, body = admin.call("admin_token_create", name="Reporting", user_id=str(admin_id), read_only="1")
+    check(status == 200, f"an administrator creates a read-only API token ({status} {body[:200]})")
+    reader = json.loads(body)["token"] if status == 200 else ""
+    status, _, body = admin.call("admin_token_create", name="Shop", user_id=str(admin_id), read_only="0")
+    writer = json.loads(body)["token"] if status == 200 else ""
+    check(reader.startswith("jerp_") and writer.startswith("jerp_") and reader != writer, "each token is shown once")
+    status, _, body = admin.call("admin_tokens")
+    listed = json.loads(body) if status == 200 else []
+    check(any(t["name"] == "Reporting" and reader.startswith(t["prefix"]) for t in listed) and reader not in body and "hash" not in body,
+          "the list shows the start of a token, never the token")
+    status, _, body = bearer(reader, "v1/Customer")
+    check(status == 200 and json.loads(body)["total"] == len(db["customers"]), f"GET /api/v1/Customer with a token ({status})")
+    first = db["customers"][0]
+    status, _, body = bearer(reader, f"v1/customer/{first['id']}")
+    check(status == 200 and json.loads(body)["name"] == first["name"], f"GET /api/v1/customer/<id> ({status})")
+    status, rev, body = bearer(reader, "load", {})
+    check(status == 200 and rev > 0, "a token reads all the data it may see (/api/load)")
+    status, _, body = bearer_run(reader, {"type": "Save", "kind": "Customer", "record": dict(first, notes="By a reader")}, rev)
+    check(status == 403, f"a read-only token cannot change anything ({status})")
+    status, _, body = bearer_run(writer, {"type": "Save", "kind": "Customer", "record": dict(first, notes="By the shop")}, rev)
+    check(status == 200, f"a token with write access runs commands ({status} {body[:200]})")
+    check(bearer(writer, "admin_status", {})[0] == 403, "a token cannot manage the server")
+    check(bearer("jerp_" + "0" * 48, "v1/Customer")[0] == 401, "an unknown token is refused")
+    status, _, body = admin.call("admin_tokens")
+    reader_id = next((t["id"] for t in json.loads(body) if t["name"] == "Reporting"), 0)
+    check(admin.call("admin_token_revoke", id=str(reader_id))[0] == 200, "a token is revoked")
+    check(bearer(reader, "v1/Customer")[0] == 401, "a revoked token stops working at once")
+
+    print("History of a record")
+    status, _, body = admin.call("history", kind="Customer", id=str(first["id"]))
+    entries = json.loads(body) if status == 200 else []
+    check(any(c["field"] == "notes" and c["new"] == "By the shop" for e in entries[:1] for c in e.get("changes", [])),
+          f"the history shows the changed field, old and new ({status})")
+    check(paul.call("history", kind="Customer", id=str(first["id"]))[0] == 403, "only for those who see the record")
+
+    print("Webhooks")
+    status, _, body = admin.call("admin_webhook_save", url="http://127.0.0.1:9/jerp-hook", events="customer.*,invoice.posted", secret="", active="1")
+    saved = json.loads(body) if status == 200 else {}
+    check(len(saved.get("secret", "")) >= 32, f"a new webhook gets a signing secret, shown once ({status} {body[:200]})")
+    status, _, body = admin.call("admin_webhooks")
+    check(status == 200 and "127.0.0.1:9/jerp-hook" in body and saved.get("secret", "-") not in body, "the list never shows the secret")
+    admin.load()
+    status, _ = admin.run({"type": "Save", "kind": "Customer", "record": dict(first, notes="Tell the webhook")})
+    check(admin.call("admin_webhook_test", id=str(saved.get("id", 0)))[0] == 200, "a test event is queued")
+    deliveries = []
+    for _ in range(20):
+        time.sleep(0.5)
+        deliveries = json.loads(admin.call("admin_webhooks")[2])["deliveries"]
+        if {"customer.updated", "ping"} <= {d["event"] for d in deliveries if d["attempts"] > 0}:
+            break
+    tried = [d for d in deliveries if d["event"] in ("customer.updated", "ping")]
+    check(len(tried) >= 2 and all(d["attempts"] > 0 and d["last_error"] for d in tried),
+          f"changes are sent to the webhook, and failed calls are logged to be tried again ({tried[:2]})")
+    check(admin.call("admin_webhook_delete", id=str(saved.get("id", 0)))[0] == 200, "a webhook is deleted")
+
+    print("E-mail without a mail server")
+    status, _, body = admin.call("admin_mail")
+    check(status == 200 and json.loads(body)["configured"] is False, "the console says e-mail is not set up")
+    invoice = next(i for i in admin.load()["invoices"] if i["status"] not in ("Draft", "Cancelled"))
+    status, body = admin.run({"type": "SendDocument", "doc": "Invoice", "id": invoice["id"], "to": "billing@customer.example",
+                              "subject": "Invoice", "body": "Attached", "attachment": "<html></html>"})
+    check(status == 422 and "JERP_SMTP_HOST" in str(body), f"sending a document says what to set up ({status})")
+    check(admin.call("admin_mail_test", to="me@example.com")[0] == 503, "a test e-mail is refused too")
+    status, _, body = Client().call("auth_options")
+    check(status == 200 and json.loads(body)["password_reset"] is False, "no password links without e-mail")
+    check(Client().call("password_reset_request", username="paul")[0] == 403, "and none can be asked for")
+
+    print("Daily jobs and notifications")
+    status, _, body = admin.call("admin_jobs")
+    jobs = json.loads(body) if status == 200 else {}
+    check(len(jobs.get("jobs", [])) == 7 and jobs.get("run_time") == "06:00" and jobs.get("next_run"), f"the console lists the daily jobs ({status})")
+    status, _, body = admin.call("admin_job_run", job="dunning_proposals")
+    check(status == 200 and json.loads(body)["ok"] is True, f"a job is started by hand ({body[:200]})")
+    status, _, body = admin.call("admin_job_run", job="digests")
+    check(status == 200 and json.loads(body)["ok"] is False and "JERP_SMTP_HOST" in body, "e-mails cannot go out without a mail server")
+    status, _, body = admin.call("admin_jobs")
+    last = next((j["last_run"] for j in json.loads(body)["jobs"] if j["job"] == "dunning_proposals"), None)
+    check(bool(last) and last["ok"], "the console shows the last run")
+    check(paul.call("admin_jobs")[0] == 403, "only administrators see the jobs")
+    status, _ = paul.run({"type": "SetNotifyPrefs", "prefs": {"overdue": "Off", "approval": "Digest"}})
+    check(status == 200, f"everybody chooses their own notifications ({status})")
+
+    print("Two-factor sign-in")
+    lukas = Client()
+    lukas.login("lukas", "demo")
+    status, _, body = lukas.call("mfa_setup")
+    secret = json.loads(body)["secret"] if status == 200 else "A" * 32
+    check(status == 200 and "otpauth://totp/" in body and "<svg" in body, f"setting up shows the secret, the app link and a QR code ({status})")
+    check(lukas.call("mfa_enable", code="000000" if totp(secret) != "000000" else "111111")[0] == 422, "a wrong code does not switch it on")
+    status, _, body = lukas.call("mfa_enable", code=totp(secret))
+    codes = json.loads(body).get("recovery_codes", []) if status == 200 else []
+    check(status == 200 and len(codes) == 10, f"the right code switches it on and gives 10 recovery codes ({status})")
+    status, _, body = Client().call("login", username="lukas", password="demo")
+    check(status == 401 and "TWO_FACTOR:" in body, "the password alone no longer signs in")
+    check(Client().call("login", username="lukas", password="demo", code=totp(secret, 1))[0] == 200, "password and code sign in")
+    if codes:
+        check(Client().call("login", username="lukas", password="demo", code=codes[0])[0] == 200, "a recovery code signs in")
+        check(Client().call("login", username="lukas", password="demo", code=codes[0])[0] == 401, "but only once")
+    status, _, body = lukas.call("mfa_status")
+    check(status == 200 and json.loads(body)["enabled"] is True and json.loads(body)["recovery_left"] == 9, "the status counts the recovery codes left")
+    lukas_id = next(u["id"] for u in db["users"] if u["username"] == "lukas")
+    status, _, body = admin.call("admin_mfa_users")
+    check(status == 200 and lukas_id in json.loads(body), "administrators see who uses it")
+    check(admin.call("admin_mfa_reset", user_id=str(lukas_id))[0] == 200, "and reset it after a lost phone")
+    check(Client().call("login", username="lukas", password="demo")[0] == 200, "then the password signs in again")
 
 
 def wait_until_up(seconds=90):
@@ -561,6 +703,8 @@ def main():
           f"importing in the app first writes a safety backup, named in the reply ({made_now} / {message!r})")
     admin.login("admin", "admin")
     hannah.login("hannah", "demo")
+    paul.login("paul", "demo")
+    automation(admin, paul)
 
     second = os.environ.get("SECOND_SERVER_CMD")
     if second:
@@ -663,6 +807,9 @@ def main():
         print("After a restart")
         stale = hannah.rev
         admin.run({"type": "Save", "kind": "Customer", "record": dict(fresh, notes="Before restart")})
+        signed_in = Client()
+        signed_in.login("paul", "demo")
+        time.sleep(1)  # the session is stored in the database meanwhile
         subprocess.run(restart, shell=True, check=True)
         wait_until_up()
         admin2 = Client()
@@ -673,7 +820,8 @@ def main():
         hannah2.login("hannah", "demo")
         status, _ = hannah2.run({"type": "Save", "kind": "Customer", "record": dict(kept, notes="Stale")}, stale)
         check(status == 409, "an older copy is still refused after the restart")
-        check(hannah.call("session")[2] == "null", "sessions end with a restart")
+        status, _, body = signed_in.call("session")
+        check(status == 200 and body != "null" and json.loads(body)["username"] == "paul", "sessions survive a restart")
 
     print()
     if FAILURES:

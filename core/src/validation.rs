@@ -216,9 +216,50 @@ impl Database {
         let ctx = (self, before, changes);
         let posted_doc = |s: InvoiceStatus| s != InvoiceStatus::Draft;
         frozen(ctx, |j: &JournalEntry| j.status != DocStatus::Draft, |j| (j.date.clone(), j.lines.clone()), "Journal entry", &mut out);
-        frozen(ctx, |i: &Invoice| posted_doc(i.status), |i| (i.date.clone(), i.customer_id, i.lines.clone()), "Invoice", &mut out);
-        frozen(ctx, |b: &Bill| posted_doc(b.status), |b| (b.date.clone(), b.vendor_id, b.lines.clone()), "Bill", &mut out);
-        frozen(ctx, |_: &Payment| true, Payment::clone, "Payment", &mut out);
+        // The partner of a posted document only changes when duplicates are
+        // merged: the old partner is then gone and the document moves to the
+        // one kept.
+        frozen(ctx, |i: &Invoice| posted_doc(i.status), |i| (i.date.clone(), i.lines.clone()), "Invoice", &mut out);
+        frozen(ctx, |b: &Bill| posted_doc(b.status), |b| (b.date.clone(), b.lines.clone()), "Bill", &mut out);
+        for &id in changes.changed(EntityKind::Invoice) {
+            if changes.added.contains(&(EntityKind::Invoice, id)) {
+                continue;
+            }
+            let (Some(o), Some(n)) = (before.get::<Invoice>(id), self.get::<Invoice>(id)) else { continue };
+            if posted_doc(o.status) && n.customer_id != o.customer_id && o.customer_id.and_then(|c| self.get::<Customer>(c)).is_some() {
+                out.push(format!("Invoice {} is posted and cannot be changed; reverse it and enter a correction", o.title()));
+            }
+        }
+        for &id in changes.changed(EntityKind::Bill) {
+            if changes.added.contains(&(EntityKind::Bill, id)) {
+                continue;
+            }
+            let (Some(o), Some(n)) = (before.get::<Bill>(id), self.get::<Bill>(id)) else { continue };
+            if posted_doc(o.status) && n.vendor_id != o.vendor_id && o.vendor_id.and_then(|v| self.get::<Vendor>(v)).is_some() {
+                out.push(format!("Bill {} is posted and cannot be changed; reverse it and enter a correction", o.title()));
+            }
+        }
+        // A payment's customer or vendor moves only with a merge, like the
+        // documents'. What of an unapplied payment was set against invoices,
+        // and the reversal that took it back, are filled in later.
+        frozen(
+            ctx,
+            |_: &Payment| true,
+            |p| Payment { customer_id: None, vendor_id: None, applied: 0.0, reversed_by_payment: None, ..p.clone() },
+            "Payment",
+            &mut out,
+        );
+        for &id in changes.changed(EntityKind::Payment) {
+            if changes.added.contains(&(EntityKind::Payment, id)) {
+                continue;
+            }
+            let (Some(o), Some(n)) = (before.get::<Payment>(id), self.get::<Payment>(id)) else { continue };
+            let customer_moved = n.customer_id != o.customer_id && o.customer_id.and_then(|c| self.get::<Customer>(c)).is_some();
+            let vendor_moved = n.vendor_id != o.vendor_id && o.vendor_id.and_then(|v| self.get::<Vendor>(v)).is_some();
+            if customer_moved || vendor_moved {
+                out.push(format!("Payment {} is posted and cannot be changed; reverse it and enter a correction", o.title()));
+            }
+        }
         // A payroll that is taken back goes with the reversal of its entry.
         let undone = |p: &Payslip| {
             self.get::<Payslip>(p.id).is_none() && p.journal_id.and_then(|j| self.get::<JournalEntry>(j)).is_some_and(|j| j.reversed_by.is_some())
@@ -233,7 +274,9 @@ impl Database {
                 let added = changes.added.contains(&(EntityKind::JournalEntry, id));
                 let old = if added { None } else { before.get::<JournalEntry>(id) };
                 let posted_now = old.is_none_or(|o| o.status == DocStatus::Draft || o.date != je.date || o.lines != je.lines);
-                if posted_now && parse_date(&je.date).is_some_and(|d| d <= closed) {
+                // The closing of a fiscal year (and taking it back) belongs to its last day.
+                let year_end = je.source == crate::ledger::YEAR_END_SOURCE;
+                if posted_now && !year_end && parse_date(&je.date).is_some_and(|d| d <= closed) {
                     out.push(format!("Journal entry {}: the books are closed up to {}", je.title(), fmt_iso(closed)));
                 }
             }
@@ -267,6 +310,8 @@ impl Database {
                 out.push(format!("Journal entry {}: every line needs an account", je.number));
             }
         }
+        // No goods move in a warehouse while it is being counted.
+        out.extend(self.frozen_moves(changed(K::StockMove)));
         let mut paid_within = |number: &str, paid: f64, total: f64| {
             if cents(paid) < 0 || cents(paid) > cents(total) {
                 out.push(format!("{number}: settled amount {paid:.2} must be between 0 and the total {total:.2}"));
@@ -489,15 +534,6 @@ pub(crate) fn line_key(l: &DocLine) -> LineKey {
     }
 }
 
-/// Total quantity per line key.
-pub(crate) fn quantities<'a>(lines: impl IntoIterator<Item = &'a DocLine>) -> HashMap<LineKey, f64> {
-    let mut m: HashMap<LineKey, f64> = HashMap::new();
-    for l in lines {
-        *m.entry(line_key(l)).or_default() += l.quantity;
-    }
-    m
-}
-
 /// Fields that hold a date (`YYYY-MM-DD`; only timestamp fields, see
 /// [`is_timestamp_field`], keep a time of day).
 pub(crate) fn is_date_field(k: &str) -> bool {
@@ -542,6 +578,20 @@ fn check_settings(s: &Settings) -> Vec<String> {
     if s.candidate_retention_months > MAX_RETENTION_MONTHS {
         out.push(format!("Rejected candidates can be kept for at most {MAX_RETENTION_MONTHS} months"));
     }
+    let st = &s.stock;
+    for (name, pct) in [
+        ("Over-delivery tolerance", st.over_delivery_pct),
+        ("Over-receipt tolerance", st.over_receipt_pct),
+        ("Bill quantity tolerance", st.bill_quantity_tolerance_pct),
+        ("Bill price tolerance", st.price_tolerance_pct),
+    ] {
+        if !pct.is_finite() || !(0.0..=100.0).contains(&pct) {
+            out.push(format!("{name} must be between 0 and 100 %"));
+        }
+    }
+    if st.expiry_warning_days > 3650 {
+        out.push("Warn about expiring lots at most 3650 days ahead".into());
+    }
     out
 }
 
@@ -572,12 +622,13 @@ pub(crate) fn reference(field: &str) -> Option<EntityKind> {
         "owner_id" | "recruiter_id" | "user_id" | "requested_by" => K::User,
         "manager_id" | "hiring_manager_id" | "interviewer_id" | "assignee_id" | "assigned_to" | "referred_by" | "inspector_id"
         | "reviewer_id" => K::Employee,
-        "journal_id" | "reversed_by" => K::JournalEntry,
+        "journal_id" | "reversed_by" | "match_journal_id" | "landed_journal_id" => K::JournalEntry,
         "quote_id" => K::SalesOrder,
-        "expense_account_id" => K::Account,
+        "expense_account_id" | "revenue_account_id" => K::Account,
         "from_warehouse_id" | "to_warehouse_id" => K::Warehouse,
         "reverses_id" | "reversed_by_id" => K::Transfer,
         "credits_bill_id" => K::Bill,
+        "supersedes_id" | "superseded_by_id" => K::SalesOrder,
         _ => {
             let words = field.strip_suffix("_id")?.split('_');
             let name: String = words

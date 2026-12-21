@@ -43,13 +43,34 @@ pub const FILE_TYPES: &[(&str, &str)] = &[
     ("txt", "text/plain"),
     ("jpg", "image/jpeg"),
     ("png", "image/png"),
+    ("xml", "application/xml"),
 ];
 
 /// For the `accept` attribute of a file picker.
-pub const ACCEPT: &str = ".pdf,.doc,.docx,.odt,.rtf,.txt,.jpg,.jpeg,.png";
+pub const ACCEPT: &str = ".pdf,.doc,.docx,.odt,.rtf,.txt,.jpg,.jpeg,.png,.xml";
 
 /// The accepted types, for people.
-pub const TYPES_HINT: &str = "PDF, DOC, DOCX, ODT, RTF, TXT, JPG or PNG";
+pub const TYPES_HINT: &str = "PDF, DOC, DOCX, ODT, RTF, TXT, JPG, PNG or e-invoice XML";
+
+/// Is this an electronic invoice (EN 16931 as CII or UBL)? Only those XML
+/// files are accepted: no other markup.
+fn is_einvoice_xml(b: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(b) else { return false };
+    let text = text.trim_start_matches('\u{FEFF}').trim_start();
+    if !text.starts_with('<') {
+        return false;
+    }
+    let end = (0..=text.len().min(4096)).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0);
+    let head = &text[..end];
+    !head.contains("<!DOCTYPE")
+        && !head.contains("<!ENTITY")
+        && !head.contains("<html")
+        && !head.contains("<script")
+        && !head.contains("<svg")
+        && (head.contains("CrossIndustryInvoice")
+            || head.contains("urn:oasis:names:specification:ubl:schema:xsd:Invoice-2")
+            || head.contains("urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2"))
+}
 
 /// Most files sent at once (an application with its certificates).
 pub const MAX_FILES: usize = 10;
@@ -191,6 +212,8 @@ fn sniff(b: &[u8]) -> Option<&'static str> {
         } else {
             None
         }
+    } else if is_einvoice_xml(b) {
+        Some("xml")
     } else if is_plain_text(b) {
         Some("txt")
     } else {
@@ -604,6 +627,10 @@ mod tests {
         assert!(file_type("run.exe", b"MZ\x90\x00").is_err());
         assert!(file_type("cv", PDF).is_err(), "no extension");
         assert!(file_type("data.txt", &[0, 1, 2, 3]).is_err(), "binary is no text");
+        let cii = b"<?xml version=\"1.0\"?><rsm:CrossIndustryInvoice xmlns:rsm=\"urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100\"/>";
+        assert_eq!(file_type("invoice.xml", cii).unwrap(), "application/xml");
+        assert!(file_type("page.xml", b"<?xml version=\"1.0\"?><html><script>alert(1)</script></html>").is_err(), "only e-invoices");
+        assert!(file_type("bomb.xml", b"<!DOCTYPE x [<!ENTITY a \"b\">]><CrossIndustryInvoice/>").is_err());
     }
 
     #[test]
@@ -673,6 +700,6 @@ mod tests {
         assert_eq!(size_text(2 * MB + MB / 2), "2.5 MB");
         assert_eq!(size_text(1500), "2 KB");
         assert_eq!(size_text(12), "12 bytes");
-        assert_eq!(FileLimits::default().hint(), "PDF, DOC, DOCX, ODT, RTF, TXT, JPG or PNG, up to 10 MB each and 25 MB in total");
+        assert_eq!(FileLimits::default().hint(), "PDF, DOC, DOCX, ODT, RTF, TXT, JPG, PNG or e-invoice XML, up to 10 MB each and 25 MB in total");
     }
 }

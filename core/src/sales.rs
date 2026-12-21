@@ -9,6 +9,9 @@ impl Database {
 
     pub(crate) fn confirm_so(&mut self, ctx: &Ctx, id: Id) -> Result<Outcome, String> {
         let so = self.get::<SalesOrder>(id).ok_or("Sales order not found")?;
+        if matches!(so.status, OrderStatus::Expired | OrderStatus::Superseded) {
+            return Err(format!("Quotation {} is no longer valid: revise it to make a new version", so.number));
+        }
         if so.status != OrderStatus::Quotation {
             return Err("Only quotations can be confirmed".into());
         }
@@ -20,6 +23,7 @@ impl Database {
             return Err(format!("The opportunity '{}' is marked as lost. Reopen it before confirming this quote", o.name));
         }
         let credit = self.check_credit(ctx, id)?;
+        let stock = self.check_availability(id)?;
         let so = self.get_mut::<SalesOrder>(id).ok_or("Sales order not found")?;
         so.status = OrderStatus::Confirmed;
         let number = so.number.clone();
@@ -28,7 +32,7 @@ impl Database {
             Some(name) => format!("{number} confirmed — opportunity '{name}' is won"),
             None => format!("{number} confirmed"),
         };
-        Ok(Outcome::new(msg + &credit, Some(EntityKind::SalesOrder), Some(id)))
+        Ok(Outcome::new(msg + &credit + &stock, Some(EntityKind::SalesOrder), Some(id)))
     }
 
     /// What a customer owes or will owe, with tax: open invoices and confirmed
@@ -38,7 +42,7 @@ impl Database {
             .sales_orders
             .iter()
             .filter(|o| o.customer_id == Some(customer) && matches!(o.status, OrderStatus::Confirmed | OrderStatus::Delivered))
-            .map(|o| totals(&o.lines).2)
+            .map(|o| self.uninvoiced_total(o))
             .sum_exact();
         let credits = self
             .return_orders
@@ -47,6 +51,24 @@ impl Database {
             .map(|r| (r.customer_credit - r.refunded).max(0.0))
             .sum_exact();
         money::sum([self.partner_balance(true, customer), orders, -credits])
+    }
+
+    /// What is still to be invoiced of a confirmed order, with tax: what
+    /// was ordered (or delivered, when its back order was closed) and not
+    /// invoiced yet.
+    pub fn uninvoiced_total(&self, so: &SalesOrder) -> f64 {
+        let progress = self.so_progress(so);
+        let lines: Vec<DocLine> = so
+            .lines
+            .iter()
+            .zip(progress)
+            .map(|(l, p)| {
+                let due = if so.back_order_closed && self.is_stocked(l.product_id) { p.done } else { p.ordered.max(p.done) };
+                DocLine { quantity: (due - p.invoiced).max(0.0), ..l.clone() }
+            })
+            .filter(|l| l.quantity > 0.0)
+            .collect();
+        totals(&lines).2
     }
 
     /// How far confirming this quotation would take the customer over the
@@ -82,7 +104,7 @@ impl Database {
         }
     }
 
-    /// Aggregated stockable quantities of a set of lines.
+    /// Aggregated stockable quantities of a set of lines, in stock units.
     pub fn stock_needs(&self, lines: &[DocLine]) -> Vec<(Id, f64)> {
         let mut need: Vec<(Id, f64)> = Vec::new();
         for l in lines {
@@ -91,9 +113,10 @@ impl Database {
             if !stockable {
                 continue;
             }
+            let q = l.stock_quantity();
             match need.iter_mut().find(|(p, _)| *p == pid) {
-                Some(entry) => entry.1 += l.quantity,
-                None => need.push((pid, l.quantity)),
+                Some(entry) => entry.1 += q,
+                None => need.push((pid, q)),
             }
         }
         need
@@ -101,7 +124,8 @@ impl Database {
 
     pub(crate) fn ensure_stock(&self, need: &[(Id, f64)], wh: Id) -> Result<(), String> {
         for (pid, qty) in need {
-            let on = self.on_hand(*pid, Some(wh));
+            // Goods in quarantine wait for their inspection.
+            let on = self.usable(*pid, Some(wh));
             if on + 1e-6 < *qty {
                 let name = self.get::<Product>(*pid).map(|p| p.name.clone()).unwrap_or_default();
                 let whn = self.title_of(EntityKind::Warehouse, wh);
@@ -109,62 +133,5 @@ impl Database {
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn deliver_so(&mut self, ctx: &Ctx, id: Id) -> Result<Outcome, String> {
-        let so = self.get::<SalesOrder>(id).cloned().ok_or("Sales order not found")?;
-        if so.status != OrderStatus::Confirmed {
-            return Err("Confirm the order before delivering it".into());
-        }
-        let wh = self.warehouse_or_first(so.warehouse_id)?;
-        let need = self.stock_needs(&so.lines);
-        self.ensure_stock(&need, wh)?;
-        let mut cogs = 0.0;
-        for (pid, qty) in need {
-            let cost = self.get::<Product>(pid).map(|p| p.cost_price).unwrap_or(0.0);
-            cogs += cost * qty;
-            self.add(StockMove {
-                date: ctx.today.clone(),
-                product_id: Some(pid),
-                warehouse_id: Some(wh),
-                quantity: -qty,
-                unit_cost: cost,
-                kind: MoveKind::Delivery,
-                reference: so.number.clone(),
-                ..Default::default()
-            });
-        }
-        let lines = vec![(self.acct("5000")?, cogs, 0.0), (self.acct("1200")?, 0.0, cogs)];
-        self.post_je(&ctx.today, &format!("Cost of goods sold {}", so.number), "Sales", &so.number, lines)?;
-        if let Some(o) = self.get_mut::<SalesOrder>(id) {
-            o.status = OrderStatus::Delivered;
-        }
-        Ok(Outcome::new(format!("{} delivered", so.number), Some(EntityKind::SalesOrder), Some(id)))
-    }
-
-    pub(crate) fn invoice_so(&mut self, ctx: &Ctx, id: Id) -> Result<Outcome, String> {
-        let so = self.get::<SalesOrder>(id).cloned().ok_or("Sales order not found")?;
-        match so.status {
-            OrderStatus::Delivered => {}
-            OrderStatus::Confirmed if self.stock_needs(&so.lines).is_empty() => {}
-            OrderStatus::Confirmed => return Err("Deliver the goods before invoicing".into()),
-            _ => return Err("This order cannot be invoiced".into()),
-        }
-        let inv = Invoice {
-            customer_id: so.customer_id,
-            sales_order_id: Some(id),
-            date: ctx.today.clone(),
-            lines: so.lines.clone(),
-            notes: format!("Sales order {}", so.number),
-            ..Default::default()
-        };
-        let inv_id = self.insert(inv)?;
-        self.post_invoice(inv_id)?;
-        if let Some(o) = self.get_mut::<SalesOrder>(id) {
-            o.status = OrderStatus::Invoiced;
-            o.invoice_id = Some(inv_id);
-        }
-        let number = self.get::<Invoice>(inv_id).map(|i| i.number.clone()).unwrap_or_default();
-        Ok(Outcome::new(format!("Invoice {number} created and posted"), Some(EntityKind::Invoice), Some(inv_id)))
     }
 }
