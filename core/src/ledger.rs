@@ -528,7 +528,9 @@ impl Database {
             lines.push(JournalLine { account_id: Some(p.account), credit: p.amount, cost_center_id: p.cost_center, project_id: p.project, ..Default::default() });
         }
         // Net per account: a line booked to the asset account already moves nothing.
-        let mut net: BTreeMap<(Option<Id>, Option<Id>, Option<Id>), money::Total> = BTreeMap::new();
+        // Keyed by account, cost center and project.
+        type Key = (Option<Id>, Option<Id>, Option<Id>);
+        let mut net: BTreeMap<Key, money::Total> = BTreeMap::new();
         for l in &lines {
             let t = net.entry((l.account_id, l.cost_center_id, l.project_id)).or_default();
             t.push(l.debit);
