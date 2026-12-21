@@ -72,7 +72,7 @@ pub(super) fn check(db: &Database) -> AreaReport {
         + db.invoices.len()
         + db.bills.len()
         + db.journal_entries.len();
-    let merge = "Check both records; if they are the same, merge them: everything of the duplicate moves to the record kept.
+    let merge = "Check both records; if they are the same, merge them: everything of the duplicate moves to the record kept.";
 
     groups(&mut r, db.customers.iter().map(|c| (c, norm_name(&c.name))), Severity::Info, "name", merge);
     groups(&mut r, db.customers.iter().map(|c| (c, norm_email(&c.email))), Severity::Warning, "e-mail address", merge);
