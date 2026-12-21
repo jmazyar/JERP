@@ -26,7 +26,7 @@ fn execute_safely(db: &mut Database, user: &str, cmd: Command) -> Result<Outcome
     // A copy shares the records with `db` but keeps them as they are.
     let copy = db.clone();
     // Commands that replace all data are validated as a whole instead.
-    let in_place = !matches!(cmd, Command::Import { .. } | Command::ClearAll { .. } | Command::ResetDemo);
+    let in_place = !matches!(cmd, Command::Import { .. } | Command::ClearAll { .. } | Command::ResetDemo { .. });
     let env = Envelope { user: user.into(), now: format!("{TODAY}T10:00:00"), cmd };
     let result = catch_unwind(AssertUnwindSafe(|| db.execute_undoable(env))).unwrap_or_else(|_| panic!("panicked on {label}"));
     match result {
@@ -144,7 +144,7 @@ proptest! {
         let mut cmd = if cmd.is_object() { cmd } else { json!({}) };
         cmd["type"] = json!(COMMAND_TYPES[tag % COMMAND_TYPES.len()]);
         if let Ok(cmd) = serde_json::from_value::<Command>(cmd) {
-            if matches!(cmd, Command::ResetDemo) {
+            if matches!(cmd, Command::ResetDemo { .. }) {
                 return Ok(());
             }
             let mut db = Database::demo(TODAY);

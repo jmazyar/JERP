@@ -148,7 +148,7 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>, drafts:
     let is_new = id == 0;
     let user = st.user.get_untracked();
     let can_edit = match &user {
-        Some(u) if !is_new => can_change(u, kind, &v),
+        Some(u) if !is_new => st.db.with_untracked(|d| can_change(u, d, kind, &v)),
         _ => st.can_edit(kind),
     };
     // Read-only fields of a record that can be changed otherwise.
@@ -241,8 +241,12 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>, drafts:
         panel.related.track();
         st.db.with_untracked(|d| {
             let main = extras(d, panel);
-            let docs = (has_documents(kind) && st.sees(kind)).then(|| documents_view(d, panel));
-            let feed = (kind != EntityKind::Comment && st.sees(kind)).then(|| comments_view(d, panel));
+            // Self-service too: receipts and sick notes of one's own requests.
+            let sees = st.user.with_untracked(|u| u.as_ref().is_some_and(|u| d.user_sees(u, kind)));
+            let docs = (has_documents(kind) && sees).then(|| documents_view(d, panel));
+            // Comments on one's own records through self-service too.
+            let sees_it = st.user.with_untracked(|u| u.as_ref().is_some_and(|u| d.sees_record(u, kind, id)));
+            let feed = (kind != EntityKind::Comment && sees_it).then(|| comments_view(d, panel));
             view! { {main} {docs} {feed} }.into_any()
         })
     };
@@ -273,7 +277,14 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>, drafts:
                     <span class="eyebrow">{m.singular}</span>
                     <h2>{title.clone()}</h2>
                 </div>
-                {status.map(|s| view! { <Badge status=s/> })}
+                {status.map(|s| match kind {
+                    // The company's names of the pipeline stages.
+                    EntityKind::Opportunity => {
+                        let label = st.db.with_untracked(|d| d.stage_name(&s));
+                        view! { <span class={crate::fmt::badge_class(&s)}>{label}</span> }.into_any()
+                    }
+                    _ => view! { <Badge status=s/> }.into_any(),
+                })}
                 <button class="icon-btn" title="Close (Esc)" aria-label="Close" on:click=move |_| panel.close()><Icon name="x"/></button>
             </header>
             {locked.then(|| view! {

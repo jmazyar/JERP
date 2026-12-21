@@ -673,6 +673,10 @@ pub fn check_finance_settings(s: &FinanceSettings, db: &Database) -> Result<(), 
             return Err(format!("Recurring entry {}: needs two lines or more whose debits equal their credits", r.name));
         }
         for l in &r.lines {
+            // A negative amount would make every run fail (journal amounts are never negative).
+            if !l.debit.is_finite() || !l.credit.is_finite() || l.debit < 0.0 || l.credit < 0.0 {
+                return Err(format!("Recurring entry {}: amounts cannot be negative (enter them on the other side)", r.name));
+            }
             let acc = db.accounts.iter().find(|a| a.code == l.account.trim()).ok_or_else(|| format!("Recurring entry {}: account {} does not exist", r.name, l.account))?;
             if let Some(why) = db.manual_posting_refusal(acc, true) {
                 return Err(format!("Recurring entry {}: {why}", r.name));

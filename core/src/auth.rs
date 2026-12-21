@@ -470,6 +470,11 @@ impl Database {
         // since clearing or filtering it in place would first copy it whole.
         for kind in HIDEABLE {
             if hides(role, kind) {
+                // Self-service: everybody gets their own payslips (only those).
+                if kind == EntityKind::Payslip && self.self_service_sees(u, kind) {
+                    keep_only(&mut d.payslips, |p| p.employee_id.is_some() && p.employee_id == u.employee_id);
+                    continue;
+                }
                 with_type!(kind, T => *T::coll_mut(&mut d) = Default::default());
             }
         }
@@ -520,7 +525,7 @@ impl Database {
         }
         // Employment history, leavers, working time and certificates.
         self.people_view(&mut d, &sight);
-        keep_only(&mut d.comments, |c| role.sees(c.record_kind));
+        keep_only(&mut d.comments, |c| role.sees(c.record_kind) || self.self_service_record(u, c.record_kind, c.record_id));
         keep_only(&mut d.attachments, |a| self.sees_document(u, &sight, a));
         d
     }
@@ -636,6 +641,19 @@ impl Database {
     /// record these fields start empty.
     pub(crate) fn keep_hidden(&self, user: &User, kind: EntityKind, record: &mut Value) {
         let id = record.get("id").and_then(Value::as_u64).filter(|id| *id != 0);
+        // Self-service on one's own employee record: only the contact
+        // details change, everything else stays as it is stored.
+        if kind == EntityKind::Employee && !user.role.manages_people() && self.own_details(user, record) {
+            if let Some(mut kept) = id.and_then(|id| self.get_value(kind, id)) {
+                for f in crate::hr::OWN_DETAILS {
+                    if let Some(v) = record.get(f) {
+                        kept[f] = v.clone();
+                    }
+                }
+                *record = kept;
+                return;
+            }
+        }
         let mut hidden = self.hidden_fields(user, kind, id);
         if kind == EntityKind::LeaveRequest && id.is_some_and(|id| self.leave_kind_hidden(user, id)) {
             hidden.push("kind");

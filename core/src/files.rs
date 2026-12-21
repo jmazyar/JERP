@@ -350,9 +350,15 @@ pub fn attachable(kind: EntityKind) -> bool {
 /// managers (finance too for expenses) and whoever attached them; on an
 /// invoice only finance and sales.
 pub fn may_see_attachment(user: &User, a: &Attachment) -> bool {
+    attachment_seen(user, a, user.role.sees(a.record_kind))
+}
+
+/// [`may_see_attachment`], for a user who may open the record's kind
+/// (`sees`): through their role, or self-service.
+fn attachment_seen(user: &User, a: &Attachment, sees: bool) -> bool {
     use EntityKind as E;
     let role = user.role;
-    if !role.sees(a.record_kind) {
+    if !sees {
         return false;
     }
     let attached_it = !a.uploaded_by.is_empty() && a.uploaded_by == user.username;
@@ -368,8 +374,14 @@ pub fn may_see_attachment(user: &User, a: &Attachment) -> bool {
 /// May `user` delete this document? Whoever attached it, administrators, and
 /// whoever works with its record; documents on people only HR and managers.
 pub fn may_remove_attachment(user: &User, a: &Attachment) -> bool {
+    attachment_removable(user, a, user.role.sees(a.record_kind))
+}
+
+/// [`may_remove_attachment`], for a user who may open the record's kind
+/// (`sees`): through their role, or self-service.
+fn attachment_removable(user: &User, a: &Attachment, sees: bool) -> bool {
     use EntityKind as E;
-    if !may_see_attachment(user, a) {
+    if !attachment_seen(user, a, sees) {
         return false;
     }
     let attached_it = !a.uploaded_by.is_empty() && a.uploaded_by == user.username;
@@ -401,8 +413,14 @@ impl Database {
 
     /// May `user` delete this document (the same rules as the engine)?
     pub fn may_delete_document(&self, user: &User, a: &Attachment) -> bool {
-        may_remove_attachment(user, a)
+        self.may_remove_document(user, a)
             && (self.document_kept_because(a).is_none() || (user.role == Role::Admin && self.settings.admins_delete_posted_documents))
+    }
+
+    /// May `user` delete this document, leaving aside whether it is kept
+    /// with the books? As [`may_remove_attachment`] says, with self-service.
+    pub(crate) fn may_remove_document(&self, user: &User, a: &Attachment) -> bool {
+        attachment_removable(user, a, self.user_sees(user, a.record_kind))
     }
 
     /// The documents of a record, newest first.
@@ -430,7 +448,7 @@ impl Database {
         // Managers: only for the people of their team.
         let sight = self.sight(user);
         let people = |employee: Option<Id>| own(employee) || (role.manages_people() && sight.private(employee));
-        let allowed = role.sees(kind)
+        let allowed = self.user_sees(user, kind)
             && match kind {
                 E::Employee => people(Some(id)),
                 E::LeaveRequest => self.get::<LeaveRequest>(id).is_some_and(|l| people(l.employee_id)),
@@ -484,7 +502,7 @@ impl Database {
 
     pub(crate) fn sees_document(&self, user: &User, sight: &Sight, a: &Attachment) -> bool {
         use EntityKind as E;
-        if !may_see_attachment(user, a) {
+        if !attachment_seen(user, a, self.user_sees(user, a.record_kind)) {
             return false;
         }
         let attached_it = !a.uploaded_by.is_empty() && a.uploaded_by == user.username;
@@ -496,6 +514,8 @@ impl Database {
                 E::Employment => self.get::<Employment>(a.record_id).is_none_or(|x| sight.private(x.employee_id)),
                 E::Termination => self.get::<Termination>(a.record_id).is_none_or(|x| sight.private(x.employee_id)),
                 E::ExpenseClaim => self.get::<ExpenseClaim>(a.record_id).is_none_or(|c| sight.expense(c.employee_id)),
+                // Self-service: of payslips, only one's own.
+                E::Payslip => sight.sees_pay() || self.get::<Payslip>(a.record_id).is_some_and(|p| p.employee_id.is_some() && p.employee_id == user.employee_id),
                 _ => true,
             }
     }

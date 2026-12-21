@@ -437,6 +437,20 @@ async fn apply(client: &mut Client, ch: &Changes, rev: i64, request: Option<Requ
         )
         .await?;
     }
+    // An anonymized person's data leaves the older stored entries too (one
+    // scan for all of them; those already rewritten above stay as they are).
+    if !ch.audit_scrubs.is_empty() {
+        let needles = ch.scrub_needles();
+        let rows = tx
+            .query("SELECT id, data FROM audit WHERE EXISTS (SELECT 1 FROM UNNEST($1::text[]) AS n(t) WHERE strpos(data, n.t) > 0)", &[&needles])
+            .await?;
+        for row in rows {
+            let (id, data): (i64, String) = (row.get(0), row.get(1));
+            if let Some(scrubbed) = ch.scrub_stored(&data) {
+                tx.execute("UPDATE audit SET data = $2 WHERE id = $1", &[&id, &scrubbed]).await?;
+            }
+        }
+    }
     for f in files.new {
         tx.execute("INSERT INTO files (sha256, content) VALUES ($1, $2) ON CONFLICT (sha256) DO NOTHING", &[&f.sha256, &f.bytes]).await?;
     }

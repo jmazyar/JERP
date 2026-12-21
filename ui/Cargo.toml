@@ -22,5 +22,6 @@ features = [
   "HtmlAnchorElement", "Storage", "Location", "Blob", "BlobPropertyBag",
   "Url", "File", "FileList", "DragEvent", "DataTransfer", "KeyboardEvent",
   "Event", "EventTarget", "MediaQueryList", "Node", "NodeList", "FocusOptions",
-  "DomRectList",
+  "DomRectList", "IdbFactory", "IdbDatabase", "IdbObjectStore", "IdbTransaction",
+  "IdbRequest", "IdbOpenDbRequest", "IdbTransactionMode", "DomException",
 ]

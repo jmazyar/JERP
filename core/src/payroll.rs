@@ -436,6 +436,7 @@ impl Database {
         if s.currency != "EUR" {
             return Err("SEPA transfers are in euros only. Use the payment list instead".into());
         }
+        let company = sepa_company(&s.company_name)?;
         let from = iban(&s.bank_iban).ok_or("Enter a valid IBAN for the company in Company settings")?;
         let transfers = self.salary_transfers(period)?;
         let month = AccountingPeriod::parse(period).map(|m| m.to_string()).unwrap_or_default();
@@ -444,7 +445,6 @@ impl Database {
         let stamp: String = now.chars().filter(char::is_ascii_digit).collect();
         let total = transfers.iter().map(|t| t.amount).sum_exact();
         let head = format!("<NbOfTxs>{}</NbOfTxs><CtrlSum>{total:.2}</CtrlSum>", transfers.len());
-        let company = sepa_text(&s.company_name);
         let agent = |tag: &str, bic: &str| match bic.split_whitespace().collect::<String>().to_uppercase() {
             b if b.is_empty() => String::new(),
             b => format!("<{tag}><FinInstnId><BICFI>{b}</BICFI></FinInstnId></{tag}>"),
@@ -533,6 +533,15 @@ pub(crate) fn checked_bic<'a>(bic: &'a str, whose: &str) -> Result<&'a str, Stri
     match matches!(b.len(), 0 | 8 | 11) && b.bytes().all(|c| c.is_ascii_alphanumeric()) {
         true => Ok(bic),
         false => Err(format!("The BIC of {whose} is not valid. Leave it empty or enter 8 or 11 characters")),
+    }
+}
+
+/// The company's name as a SEPA file names it: a file without one is
+/// refused by the bank.
+pub(crate) fn sepa_company(name: &str) -> Result<String, String> {
+    match sepa_text(name) {
+        n if n.trim().is_empty() => Err("Enter the company name in Company settings".into()),
+        n => Ok(n),
     }
 }
 

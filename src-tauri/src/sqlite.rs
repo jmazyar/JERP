@@ -162,6 +162,24 @@ fn apply(conn: &mut Connection, ch: &Changes, files: FileChanges<'_>) -> Result<
         for (id, data) in &ch.audit {
             au.execute(params![*id as i64, data])?;
         }
+        // An anonymized person's data leaves the older stored entries too.
+        let mut found: std::collections::BTreeMap<i64, String> = std::collections::BTreeMap::new();
+        if !ch.audit_scrubs.is_empty() {
+            let mut look = tx.prepare_cached("SELECT id, data FROM audit WHERE instr(data, ?1) > 0")?;
+            for needle in ch.scrub_needles() {
+                let rows = look.query_map([needle], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+                for row in rows {
+                    let (id, data) = row?;
+                    found.insert(id, data);
+                }
+            }
+        }
+        let mut rewrite = tx.prepare_cached("UPDATE audit SET data = ?2 WHERE id = ?1")?;
+        for (id, data) in &found {
+            if let Some(scrubbed) = ch.scrub_stored(data) {
+                rewrite.execute(params![id, scrubbed])?;
+            }
+        }
         let mut put = tx.prepare_cached("INSERT OR IGNORE INTO files (sha256, content) VALUES (?1, ?2)")?;
         for f in files.new {
             put.execute(params![f.sha256, f.bytes])?;

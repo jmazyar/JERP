@@ -476,6 +476,9 @@ impl Database {
     // ───────────────────────── privacy ─────────────────────────
 
     pub(crate) fn anonymize_candidate(&mut self, id: Id) -> Result<Outcome, String> {
+        let before = self.get_value(EntityKind::Candidate, id).unwrap_or_default();
+        let full_name: Vec<String> = self.get::<Candidate>(id).map(|c| c.full_name()).into_iter().collect();
+        let comments: Vec<Id> = self.comments.iter().filter(|m| m.record_kind == EntityKind::Candidate && m.record_id == id).map(|m| m.id).collect();
         let c = self.get_mut::<Candidate>(id).ok_or("Candidate not found")?;
         if c.employee_id.is_some() {
             return Err("Hired candidates are kept with their employee record".into());
@@ -501,6 +504,21 @@ impl Database {
         self.comments.retain(|m| !(m.record_kind == EntityKind::Candidate && m.record_id == id));
         // The CV, certificates and other documents go (their contents with them).
         self.attachments.retain(|a| !(a.record_kind == EntityKind::Candidate && a.record_id == id));
+        // The audit log keeps who changed what and when, without the values.
+        use crate::automation::AuditScrub;
+        let after = self.get_value(EntityKind::Candidate, id).unwrap_or_default();
+        self.scrub_audit(AuditScrub::of_change(EntityKind::Candidate, id, &before, &after, &full_name));
+        let offers: Vec<Id> = self.offers.iter().filter(|o| o.candidate_id == Some(id)).map(|o| o.id).collect();
+        let interviews: Vec<Id> = self.interviews.iter().filter(|i| i.candidate_id == Some(id)).map(|i| i.id).collect();
+        for o in offers {
+            self.scrub_audit(AuditScrub::fields(EntityKind::Offer, o, ["terms"]));
+        }
+        for i in interviews {
+            self.scrub_audit(AuditScrub::fields(EntityKind::Interview, i, ["feedback"]));
+        }
+        for m in comments {
+            self.scrub_audit(AuditScrub::fields(EntityKind::Comment, m, ["body"]));
+        }
         Ok(Outcome::new(format!("Candidate #{id} anonymized"), Some(EntityKind::Candidate), Some(id)))
     }
 

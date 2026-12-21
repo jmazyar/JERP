@@ -1876,6 +1876,26 @@ impl Hooks for ReturnOrder {
                 l.source_line = None;
             }
             self.restock = false;
+            // Within what is still creditable on the invoice (its total less
+            // earlier credit notes), unless the company allows more.
+            if let Some(inv) = self.invoice_id.and_then(|i| db.get::<Invoice>(i)) {
+                let total = totals(&self.lines).2;
+                let before = crate::money::sum(
+                    db.return_orders
+                        .iter()
+                        .filter(|o| o.id != self.id && o.invoice_id == Some(inv.id) && o.status == ReturnStatus::Credited)
+                        .map(|o| db.credited_amounts(o).2),
+                );
+                let left = crate::money::add(inv.total(), -before).max(0.0);
+                let rounding = 0.01 * self.lines.len() as f64 + 0.001;
+                if !db.settings.sales.credit_notes_above_invoice && total > left + rounding {
+                    return Err(format!(
+                        "This credit note of {total:.2} is more than is still creditable on invoice {}: {left:.2} (the invoice total {:.2} less {before:.2} already credited). Company settings can allow credit notes above the invoice, the excess becoming customer credit.",
+                        inv.number,
+                        inv.total()
+                    ));
+                }
+            }
         } else if let Some(inv) = self.invoice_id.and_then(|i| db.get::<Invoice>(i)) {
             // Each line takes back a line of the invoice (split over several
             // when the product is on the invoice more than once), and is

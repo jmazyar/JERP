@@ -406,6 +406,8 @@ impl Database {
                 let s = OppStage::parse(stage).ok_or("Unknown stage")?;
                 let confirmed = self.confirmed_value(id);
                 let probability = self.stage_probability(s);
+                // The company's name of the stage (Company settings → Sales & CRM).
+                let label = self.stage_label(s);
                 let o = self.get_mut::<Opportunity>(id).ok_or("Opportunity not found")?;
                 o.stage = s;
                 o.won_amount = confirmed.filter(|_| s == OppStage::ClosedWon);
@@ -419,7 +421,7 @@ impl Database {
                 let mut msg = match s {
                     OppStage::ClosedWon => format!("'{}' won 🎉", o.name),
                     OppStage::ClosedLost => format!("'{}' marked as lost", o.name),
-                    _ => format!("'{}' moved to {}", o.name, humanize(s.as_str()).to_lowercase()),
+                    _ => format!("'{}' moved to {label}", o.name),
                 };
                 if s == OppStage::ClosedLost {
                     let n = self.cancel_open_quotes(id);

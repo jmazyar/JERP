@@ -274,8 +274,15 @@ impl Database {
         }
         let entries = self.settings.finance.recurring.clone();
         let (mut posted, mut reversed) = (0, 0);
+        let mut empty = Vec::new();
         for (i, r) in entries.iter().enumerate() {
             if !r.active || parse_date(&r.next_date).is_none() {
+                continue;
+            }
+            // Without amounts nothing is posted: the entry stays due (it is
+            // not run), and the user is told.
+            if r.next_date.as_str() <= date.as_str() && r.lines.iter().all(|l| money::cents(l.debit) == 0 && money::cents(l.credit) == 0) {
+                empty.push(r.name.clone());
                 continue;
             }
             let start = r.next_date.clone();
@@ -292,7 +299,9 @@ impl Database {
                     lines.push(JournalLine { account_id: Some(acc), description: l.description.clone(), debit: l.debit, credit: l.credit, ..Default::default() });
                 }
                 let je = self.post_je_lines(&next, &r.name, RECURRING_SOURCE, &format!("REC-{}", period_of(&next)), lines)?;
-                posted += 1;
+                if je.is_some() {
+                    posted += 1;
+                }
                 if r.reverse_next_period && je.is_some() {
                     let on = add_months(&month_start(&next), 1);
                     self.reverse_je(je, &on, &format!("Reversal of accrual {}", r.name))?;
@@ -317,7 +326,10 @@ impl Database {
         if released > 0 {
             parts.push(format!("deferred revenue of {released} months released"));
         }
-        let message = if parts.is_empty() { format!("Nothing due up to {date}") } else { parts.join(", ") };
+        let mut message = if parts.is_empty() { format!("Nothing due up to {date}") } else { parts.join(", ") };
+        if !empty.is_empty() {
+            message.push_str(&format!(". Skipped, without amounts: {} (enter the amounts in Company settings → Finance)", empty.join(", ")));
+        }
         Ok(Outcome::new(message, Some(EntityKind::JournalEntry), None))
     }
 
@@ -362,11 +374,14 @@ impl Database {
                 ..Default::default()
             });
             total = money::add(total, amount);
-            let share = money::prorate(amount, 1.0, n as f64);
-            let mut left = amount;
+            // Each month the cents of `amount × months so far / n` not yet
+            // released: never below zero, and the months add up exactly.
             for (k, p) in periods.iter().enumerate() {
-                let x = if k + 1 == n { round2(left) } else { share };
-                left = money::add(left, -x);
+                let x = money::add(money::prorate(amount, (k + 1) as f64, n as f64), -money::prorate(amount, k as f64, n as f64));
+                // A month of less than a cent has nothing to release (an entry of zero is never posted).
+                if money::cents(x) == 0 {
+                    continue;
+                }
                 schedule.push(Deferral { period: p.clone(), account_id: Some(account), cost_center_id: cc, project_id: project, amount: x, journal_id: None });
             }
         }
@@ -566,7 +581,7 @@ impl Database {
     /// books, the book value is an expense and the net proceeds (with VAT
     /// when a tax code is given) are income, paid into a bank account.
     pub(crate) fn dispose_asset(&mut self, ctx: &Ctx, id: Id, date: &str, proceeds: f64, tax_code: &str, bank: &str) -> Result<Outcome, String> {
-        let a = self.get::<Asset>(id).cloned().ok_or("Asset not found")?;
+        let mut a = self.get::<Asset>(id).cloned().ok_or("Asset not found")?;
         if a.status != AssetStatus::Active || a.disposal_journal_id.is_some() {
             return Err(format!("{} is already disposed of", a.code));
         }
@@ -581,12 +596,22 @@ impl Database {
             return Err("The proceeds cannot be negative".into());
         }
         let proceeds = round2(proceeds);
-        // Months not yet depreciated: charge them first.
-        if a.useful_life_months > 0 && round2(a.cost - a.salvage_value - a.accumulated_depreciation) > 0.004 {
-            let due = AccountingPeriod::of_date(&date).map(|p| p.to_string()).unwrap_or_default();
-            if !a.last_depreciation_period.is_empty() && a.last_depreciation_period.as_str() < due.as_str() && period_of(&a.purchase_date) < due {
-                return Err(format!("Run the depreciation up to {due} first (last run for this asset: {})", a.last_depreciation_period));
+        // Months not yet depreciated, the month of the disposal included, are
+        // charged first (as the depreciation run would), so that the book
+        // value and with it the gain or loss are right.
+        let mut caught_up = String::new();
+        let due = if a.useful_life_months > 0 { AccountingPeriod::of_date(&date) } else { None };
+        if let Some((month, amount)) = due.and_then(|m| crate::finance::depreciation_due(&a, m).map(|x| (m, x))).filter(|(_, x)| *x > 0.0) {
+            let (_, accumulated, expense) = self.asset_accounts(&a.asset_class)?;
+            let memo = format!("Depreciation of {} up to {month} (disposal)", a.code);
+            self.post_je(&date, &memo, ASSET_SOURCE, &a.code, vec![(expense, amount, 0.0), (accumulated, 0.0, amount)])?;
+            a.accumulated_depreciation = round2(a.accumulated_depreciation + amount);
+            a.last_depreciation_period = month.to_string();
+            if let Some(x) = self.get_mut::<Asset>(id) {
+                x.accumulated_depreciation = a.accumulated_depreciation;
+                x.last_depreciation_period = a.last_depreciation_period.clone();
             }
+            caught_up = format!(" (depreciation of {amount:.2} charged up to {month} first)");
         }
         let (asset_acct, accumulated_acct, _) = self.asset_accounts(&a.asset_class)?;
         let mut parts = vec![Part::plain(accumulated_acct, a.accumulated_depreciation), Part::plain(asset_acct, -a.cost)];
@@ -638,7 +663,7 @@ impl Database {
         }
         let result = round2(proceeds - book_value);
         let gain = if result >= 0.0 { format!("gain {result:.2}") } else { format!("loss {:.2}", -result) };
-        Ok(Outcome::new(format!("{} disposed of on {date}{note}: book value {book_value:.2}, {gain}", a.code), Some(EntityKind::Asset), Some(id)))
+        Ok(Outcome::new(format!("{} disposed of on {date}{note}{caught_up}: book value {book_value:.2}, {gain}", a.code), Some(EntityKind::Asset), Some(id)))
     }
 
     // ───────────────────────── closing checklist ─────────────────────────
@@ -990,6 +1015,12 @@ impl Database {
                 if !i.credit_note.is_empty() {
                     map.insert(i.credit_note.clone(), (true, c));
                 }
+            }
+        }
+        // Credit notes of customer returns post to receivables too.
+        for r in &self.return_orders {
+            if let Some(c) = r.customer_id.or_else(|| r.invoice_id.and_then(|i| self.get::<Invoice>(i)).and_then(|i| i.customer_id)) {
+                map.insert(r.credit_number.clone(), (true, c));
             }
         }
         for b in &self.bills {

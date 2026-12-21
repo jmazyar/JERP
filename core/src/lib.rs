@@ -119,7 +119,7 @@ pub use db::*;
 pub use files::{FileLimits, NewFile};
 pub use hiring::*;
 pub use holidays::{easter, public_holidays, region_name, HOLIDAY_REGIONS};
-pub use hr::{CertificateAlert, HrSettings, LeaveBalance, LeavePolicy, Overtime};
+pub use hr::{CertificateAlert, HrSettings, LeaveBalance, LeavePolicy, Overtime, OWN_DETAILS, SELF_SERVICE};
 pub use import::{read_csv, CellType, ColumnMatch, CsvTable, ImportColumn, ImportKind, ImportReport, RowAction, RowResult, MAX_IMPORT_ROWS, OPENING_ACCOUNT};
 pub use model::*;
 pub use numbering::{format_number, DocSeq};

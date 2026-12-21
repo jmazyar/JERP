@@ -64,6 +64,16 @@ pub struct HrSettings {
     pub receipt_required_above: f64,
     /// The VAT on expense receipts is booked as input tax (account 1400).
     pub expense_vat_reclaim: bool,
+    /// Self-service: every user linked to an employee requests their own
+    /// time off, files their own expense claims, records their own working
+    /// time and certificates, sees their own payslips and keeps their own
+    /// contact details, whatever their role. Never anything of colleagues.
+    pub self_service: bool,
+    /// What self-service covers besides payslips, certificates and contact
+    /// details: time off, expense claims and working time.
+    pub self_service_leave: bool,
+    pub self_service_expenses: bool,
+    pub self_service_time: bool,
 }
 
 /// The allowance of a leave type.
@@ -119,6 +129,10 @@ impl Default for HrSettings {
             receipt_required: false,
             receipt_required_above: 25.0,
             expense_vat_reclaim: false,
+            self_service: true,
+            self_service_leave: true,
+            self_service_expenses: true,
+            self_service_time: true,
         }
     }
 }
@@ -1168,6 +1182,105 @@ impl Database {
             EntityKind::Training => v["issued_on"] = today.into(),
             EntityKind::ExpenseClaim => v["km_rate"] = s.mileage_rate.into(),
             _ => {}
+        }
+    }
+}
+
+// ───────────────────────────── self-service ─────────────────────────────
+
+/// Records that every employee keeps for themselves through self-service,
+/// whatever their role (Company settings → People → Self-service).
+pub const SELF_SERVICE: [EntityKind; 4] = [EntityKind::LeaveRequest, EntityKind::ExpenseClaim, EntityKind::Attendance, EntityKind::Training];
+
+/// What employees change on their own employee record through self-service.
+pub const OWN_DETAILS: [&str; 3] = ["phone", "address", "emergency_contact"];
+
+impl HrSettings {
+    /// Does self-service cover records of `kind` (the employee's own)?
+    pub fn self_service_covers(&self, kind: EntityKind) -> bool {
+        use EntityKind as E;
+        self.self_service
+            && match kind {
+                E::LeaveRequest => self.self_service_leave,
+                E::ExpenseClaim => self.self_service_expenses,
+                E::Attendance => self.self_service_time,
+                // Their employment history too, to read (HR keeps it).
+                E::Training | E::Payslip | E::Employee | E::Employment => true,
+                _ => false,
+            }
+    }
+}
+
+impl Database {
+    /// Does `user` keep their own records of `kind` through self-service,
+    /// where their role alone would not let them? Only their own: the
+    /// checks of one's own records apply as for every employee.
+    pub fn self_service(&self, user: &User, kind: EntityKind) -> bool {
+        SELF_SERVICE.contains(&kind) && self.self_service_sees(user, kind)
+    }
+
+    /// Does `user` get their own records of `kind` through self-service
+    /// (those they keep, their payslips, their employee record and its
+    /// documents), where their role alone would not give them any?
+    pub fn self_service_sees(&self, user: &User, kind: EntityKind) -> bool {
+        user.employee_id.is_some() && !user.role.sees(kind) && self.settings.hr.self_service_covers(kind)
+    }
+
+    /// May `user` open records of `kind`? Their role says so, or
+    /// self-service does (for their own records).
+    pub fn user_sees(&self, user: &User, kind: EntityKind) -> bool {
+        user.role.sees(kind) || self.self_service_sees(user, kind)
+    }
+
+    /// May `user` see this record (its history and comments)? Their role
+    /// sees records of `kind`, or self-service gives them this one: their
+    /// own employee record, time off, expenses, working time, certificates,
+    /// payslips or employment history.
+    pub fn sees_record(&self, user: &User, kind: EntityKind, id: Id) -> bool {
+        user.role.sees(kind) || self.self_service_record(user, kind, id)
+    }
+
+    /// May `user` open this one record (its history, say)? Seeing the kind is
+    /// not enough: the record must be among those their screen gets, so an
+    /// employee does not read the history of a colleague's time off. Admins
+    /// also open records that were deleted.
+    pub fn may_open_record(&self, user: &User, kind: EntityKind, id: Id) -> bool {
+        if user.role == Role::Admin {
+            return true;
+        }
+        self.sees_record(user, kind, id) && self.view_for(Some(user)).get_value(kind, id).is_some()
+    }
+
+    /// Is this record the user's own, which self-service gives them where
+    /// their role does not?
+    pub fn self_service_record(&self, user: &User, kind: EntityKind, id: Id) -> bool {
+        let Some(me) = user.employee_id else { return false };
+        if !self.self_service_sees(user, kind) {
+            return false;
+        }
+        let owner = match kind {
+            EntityKind::Employee => self.get::<Employee>(id).map(|e| e.id),
+            _ => self.get_value(kind, id).and_then(|v| v.get("employee_id").and_then(Value::as_u64)),
+        };
+        owner == Some(me)
+    }
+
+    /// Is this record the user's own employee record, which they may keep
+    /// their contact details on ([`OWN_DETAILS`])?
+    pub fn own_details(&self, user: &User, record: &Value) -> bool {
+        let id = record.get("id").and_then(Value::as_u64).filter(|i| *i != 0);
+        self.settings.hr.self_service && id.is_some_and(|i| Some(i) == user.employee_id && self.get::<Employee>(i).is_some())
+    }
+
+    /// Commands on records the user keeps through self-service: their role
+    /// has no access to the module, and whether the records are their own
+    /// is checked as for everybody.
+    pub(crate) fn self_serves(&self, user: &User, cmd: &Command) -> bool {
+        match cmd {
+            // Documents of their own employee record too (checked with the document).
+            Command::Attach { kind: EntityKind::Employee, .. } => self.self_service_sees(user, EntityKind::Employee),
+            Command::Save { kind, .. } | Command::Delete { kind, .. } | Command::Attach { kind, .. } => self.self_service(user, *kind),
+            _ => false,
         }
     }
 }

@@ -77,6 +77,17 @@ pub fn SalesSettingsCard(settings: RwSignal<Settings>) -> impl IntoView {
                 </label>
                 {whole("Remove personal data of contacts and leads untouched for (months; 0: never)", |x| x.sales.personal_data_retention_months, |x, v| x.sales.personal_data_retention_months = v)}
             </div>
+            <label class="setting-row">
+                <span class="setting-text">
+                    <strong>"Allow credit notes above the invoice (excess becomes customer credit)"</strong>
+                    <span class="muted small">"Off: a credit note only (no goods back) credits at most what is still open to credit on its invoice, the invoice total less earlier credit notes. On: a goodwill credit can go above it; the excess is kept as the customer's credit."</span>
+                </span>
+                <span class="switch">
+                    <input type="checkbox" aria-label="Allow credit notes above the invoice" prop:checked=s.with_untracked(|x| x.sales.credit_notes_above_invoice)
+                        on:change=move |ev| { let v = event_target_checked(&ev); s.update(|x| x.sales.credit_notes_above_invoice = v); }/>
+                    <span class="slider"></span>
+                </span>
+            </label>
             <p class="muted small pad">"Personal data is removed by the daily job \"Anonymize inactive contacts and leads\" (see Daily jobs below) or from a contact's or lead's page. Contacts with open deals or cases are kept; invoices and other accounting documents are never changed."</p>
             <h4 class="pad">"Pipeline stages"</h4>
             <p class="muted small pad">"Rename the stages of the pipeline, set the probability new deals get in each, and hide stages you do not use. Won and lost always count 100 % and 0 %."</p>

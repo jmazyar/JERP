@@ -80,6 +80,9 @@ fn cell<T: 'static>(settings: RwSignal<Settings>, put: fn(&mut Settings) -> &mut
     }
 }
 
+/// An extra button under a table: its label and what it does.
+type Extra = (&'static str, fn(&mut Settings));
+
 /// A table of settings rows that can be added and removed.
 #[allow(clippy::too_many_arguments)]
 fn table<T: Clone + 'static>(
@@ -90,7 +93,7 @@ fn table<T: Clone + 'static>(
     put: fn(&mut Settings) -> &mut Vec<T>,
     cols: Vec<Col<T>>,
     new: fn(&Settings) -> T,
-    extra: Option<(&'static str, fn(&mut Settings))>,
+    extra: Option<Extra>,
 ) -> impl IntoView {
     // Draws the rows again when their number changes, not while typing.
     let drawn = RwSignal::new(0u32);

@@ -177,7 +177,8 @@ def main():
             line.get_by_role("button", name="Approve").click(), toast(hannah, "approved")))
 
         print("Approval limits")
-        limit = admin.locator(".limit-row")
+        # Approval limits only: the leave policies use the same row style.
+        limit = admin.locator(".limit-row:not(.policy-row)")
         step("admin adds a limit, and it is still there after a reload", lambda: (
             admin.goto(URL + "#settings"), admin.get_by_role("button", name="Add limit").click(),
             limit.locator("select").first.select_option(label="Purchase requests"),
@@ -302,7 +303,7 @@ def main():
              for path, kind in (("manifest.webmanifest", "json"), ("icon-180.png", "image/png"), ("icon-512.png", "image/png"))
              for r in [phone.request.get(phone_url.rstrip("/") + "/" + path)] if r.status != 200 or kind not in r.headers.get("content-type", "")]))
         step("paul signs in", lambda: login(phone, "paul", "demo", phone_url))
-        for page_name in ("dashboard", "leave", "expenses", "timesheets", "tasks", "calendar", "approvals", "projects"):
+        for page_name in ("dashboard", "me", "leave", "expenses", "timesheets", "tasks", "calendar", "approvals", "projects"):
             step(f"{page_name} fits the screen", lambda: (
                 phone.goto(phone_url + "#" + page_name), expect(phone.locator(".page").first).to_be_visible(), phone.wait_for_timeout(300), fits()))
         step("paul logs time, in fields Safari does not zoom into", lambda: (

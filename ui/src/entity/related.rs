@@ -823,12 +823,15 @@ fn mini_list(title: &'static str, rows: Vec<MiniRow>, panel: Panel) -> AnyView {
     if rows.is_empty() {
         return view! { <span></span> }.into_any();
     }
+    let st = crate::state::use_app();
     let n = rows.len();
     let list = rows
         .into_iter()
         .map(|r| {
             let (k, rid) = (r.kind, r.id);
-            let badge = (!r.status.is_empty()).then(|| view! { <span class={fmt::badge_class(&r.status)}>{fmt::humanize(&r.status)}</span> });
+            // Deals show the company's names of the pipeline stages.
+            let label = if r.kind == EntityKind::Opportunity { st.db.with_untracked(|d| d.stage_name(&r.status)) } else { fmt::humanize(&r.status) };
+            let badge = (!r.status.is_empty()).then(|| view! { <span class={fmt::badge_class(&r.status)}>{label}</span> });
             view! {
                 <button class="mini-row link" on:click=move |_| panel.go_to(k, rid, None)>
                     <span>{r.text}</span>

@@ -145,22 +145,37 @@ fn norm_date(s: &str) -> Option<String> {
 
 /// `1,234.56`, `1.234,56`, `-45`, `€ 12,00` → number. With one kind of
 /// separator, groups of three digits are thousands: `1,500` and `1.234.567`.
+/// Negative as banks and accounting programs write it too: `12,00-`,
+/// `(12.00)`, `EUR -12,00`, `-12,00 EUR`.
 pub(crate) fn parse_amount(s: &str) -> Option<f64> {
-    let mut t: String = s.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+')).collect();
-    if t.is_empty() {
+    let signs: String = s.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+' | '(' | ')')).collect();
+    // `(12.00)`; other brackets (`12.50 (net)`) say nothing about the sign.
+    let parens = signs.starts_with('(') && signs.ends_with(')');
+    let kept: String = signs.chars().filter(|c| !matches!(c, '(' | ')')).collect();
+    let (trailing, body) = match kept.strip_suffix('-') {
+        Some(b) => (true, b),
+        None => (false, kept.as_str()),
+    };
+    let (leading, body) = match body.strip_prefix('-') {
+        Some(b) => (true, b),
+        None => (false, body.strip_prefix('+').unwrap_or(body)),
+    };
+    if body.is_empty() || body.contains(['-', '+']) {
         return None;
     }
+    let mut t = body.to_string();
     match (t.rfind('.'), t.rfind(',')) {
         (Some(d), Some(c)) if c > d => t = t.replace('.', "").replace(',', "."),
         (Some(_), Some(_)) => t = t.replace(',', ""),
         _ => {
-            let mut groups = t.trim_start_matches(['-', '+']).split(['.', ',']);
+            let mut groups = t.split(['.', ',']);
             let first = groups.next().unwrap_or("");
             let grouped = (1..=3).contains(&first.len()) && !first.starts_with('0') && groups.all(|g| g.len() == 3);
             t = if grouped { t.replace(['.', ','], "") } else { t.replace(',', ".") };
         }
     }
-    t.parse::<f64>().ok().map(round2)
+    let x = t.parse::<f64>().ok()?;
+    Some(round2(if parens || trailing || leading { -x } else { x }))
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -806,8 +821,15 @@ impl Database {
         let lines = || earlier.iter().flat_map(|o| &o.lines).chain(&r.lines);
         let rounding = 0.01 * (lines().count() + inv.lines.len()) as f64;
         if before + total > inv_total + rounding + 0.001 {
+            // A goodwill credit note above the invoice, when the company
+            // allows it: credited in full, the excess kept as customer credit.
+            if r.credit_only && self.settings.sales.credit_notes_above_invoice {
+                return Ok((sub, tax, total));
+            }
+            let left = add(inv_total, -before).max(0.0);
+            let hint = if r.credit_only { " (Company settings can allow credit notes above the invoice, the excess becoming customer credit)" } else { "" };
             return Err(format!(
-                "Credits for invoice {} would exceed its total {inv_total:.2} ({before:.2} already credited)",
+                "Credits for invoice {} would exceed its total {inv_total:.2} ({before:.2} already credited): at most {left:.2} can still be credited{hint}",
                 inv.number
             ));
         }
@@ -1784,6 +1806,16 @@ mod tests {
             assert_eq!(parse_amount(text), Some(n), "{text}");
         }
         assert_eq!(norm_date("01.12.2026").as_deref(), Some("2026-12-01"));
+        // Negative as banks and accounting programs write it, with a currency too.
+        for text in ["12,00-", "(12.00)", "EUR -12,00", "-12,00 EUR", "€ (12,00)", "-12.00"] {
+            assert_eq!(parse_amount(text), Some(-12.0), "{text}");
+        }
+        assert_eq!(parse_amount("EUR 1.234,56"), Some(1234.56));
+        assert_eq!(parse_amount("+7"), Some(7.0));
+        assert_eq!(parse_amount("12.50 (net)"), Some(12.5));
+        for text in ["", "EUR", "-", "()", "1-2", "--5"] {
+            assert_eq!(parse_amount(text), None, "{text}");
+        }
     }
 
     #[test]

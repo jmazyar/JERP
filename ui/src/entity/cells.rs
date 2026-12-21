@@ -172,6 +172,11 @@ pub fn cell(d: &Database, sums: &Sums, kind: EntityKind, f: &Field, v: &Value) -
         },
         // An approved claim that was paid out shows so.
         FieldKind::Status if kind == EntityKind::ExpenseClaim && !vstr(v, "paid_on").is_empty() => Cell::text("Paid".into()),
+        // The company's names of the pipeline stages (lists and their CSV export).
+        FieldKind::Select(_) | FieldKind::Status if kind == EntityKind::Opportunity && f.key == "stage" => {
+            let raw = vstr(v, f.key);
+            Cell { text: d.stage_name(&raw), sort: SortKey::Text(raw.clone()), raw, numeric: false }
+        }
         FieldKind::Select(_) | FieldKind::Status => {
             let raw = vstr(v, f.key);
             Cell { text: fmt::humanize(&raw), sort: SortKey::Text(raw.clone()), raw, numeric: false }

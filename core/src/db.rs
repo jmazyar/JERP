@@ -40,6 +40,13 @@ pub struct Database {
     pub next_ids: std::collections::BTreeMap<String, Id>,
     pub users: Table<User>,
     pub audit_log: Vec<AuditEntry>,
+    /// Anonymizations of the command being run, for the store (see
+    /// [`crate::automation::AuditScrub`]); never saved.
+    #[serde(skip)]
+    pub(crate) audit_scrubs: Vec<crate::automation::AuditScrub>,
+    /// The audit entries those changed, as they were.
+    #[serde(skip)]
+    pub(crate) audit_unscrubbed: Vec<AuditEntry>,
     // finance
     pub accounts: Table<Account>,
     pub cost_centers: Table<CostCenter>,
@@ -428,7 +435,11 @@ pub enum Command {
     // admin
     SetPassword { user_id: Id, password: String },
     UpdateSettings { settings: Settings },
-    ResetDemo,
+    /// Load the demo company again. `confirm`: as for [`Command::ClearAll`].
+    ResetDemo {
+        #[serde(default)]
+        confirm: String,
+    },
     /// Start fresh. `confirm`: the company name, typed by the administrator
     /// when the books hold postings (see [`Database::confirm_replacing`]).
     ClearAll {
@@ -540,7 +551,7 @@ impl Command {
             | C::SetNotifyPrefs { .. }
             | C::ImportRecords { .. }
             | C::UpdateSettings { .. }
-            | C::ResetDemo
+            | C::ResetDemo { .. }
             | C::PayExpenses { .. }
             | C::ClearAll { .. }
             | C::Import { .. } => return None,
@@ -642,7 +653,7 @@ impl Command {
             C::SetPassword { .. } => "Set password".into(),
             C::Finance { action } => action.label(),
             C::UpdateSettings { .. } => "Update settings".into(),
-            C::ResetDemo => "Reset demo data".into(),
+            C::ResetDemo { .. } => "Reset demo data".into(),
             C::ClearAll { .. } => "Clear all data".into(),
             C::Import { .. } => "Import backup".into(),
         }
@@ -720,7 +731,7 @@ impl Command {
             | C::EmailCandidate { .. }
             | C::AnonymizeCandidate { .. }
             | C::PurgeCandidates { .. } => Module::Recruiting,
-            C::UpdateSettings { .. } | C::ResetDemo | C::ClearAll { .. } | C::Import { .. } => Module::Admin,
+            C::UpdateSettings { .. } | C::ResetDemo { .. } | C::ClearAll { .. } | C::Import { .. } => Module::Admin,
             C::Attach { kind, .. } => kind.module(),
             C::ImportRecords { kind, .. } => kind.module(),
             // Interviewers without access to recruiting too: see authorize_own.
@@ -1259,6 +1270,9 @@ Probation period: 6 months. Vacation: 30 days per year."
 
     fn run_undoable(&mut self, env: Envelope, check: bool) -> Result<(Outcome, Undo), String> {
         let ctx = Ctx::new(&env.user, &env.now);
+        // Anonymizations of an earlier command are stored by now.
+        self.audit_scrubs.clear();
+        self.audit_unscrubbed.clear();
         if check {
             self.authorize(&ctx, &env.cmd)?;
         }
@@ -1268,7 +1282,7 @@ Probation period: 6 months. Vacation: 30 days per year."
         // Replacing the whole data set (an admin action, audited and done after
         // a checkpoint on the server) validates the new data as a whole: posted
         // documents may go, as long as what is left is consistent.
-        if matches!(env.cmd, Command::Import { .. } | Command::ClearAll { .. } | Command::ResetDemo) {
+        if matches!(env.cmd, Command::Import { .. } | Command::ClearAll { .. } | Command::ResetDemo { .. }) {
             // A backup import replaces the audit log too.
             let replaced_log = matches!(env.cmd, Command::Import { .. }).then(|| self.audit_log.clone());
             // The copy shares the records (see [`Table`]); the audit log is
@@ -1312,6 +1326,7 @@ Probation period: 6 months. Vacation: 30 days per year."
         if dry_run {
             let result = result.and_then(|out| self.validate_since(&journal).map(|_| out));
             journal.restore(self);
+            self.unscrub_audit();
             let nothing = Journal::begin(self).finish(self);
             let undo = Undo { before: Before(Was::Changed(Box::new(nothing))), audit_last, audit_dropped: Vec::new(), replaced_log: None };
             return result.map(|out| (out, undo));
@@ -1333,6 +1348,7 @@ Probation period: 6 months. Vacation: 30 days per year."
             }
             Err(e) => {
                 journal.restore(self);
+                self.unscrub_audit();
                 Err(e)
             }
         }
@@ -1340,6 +1356,7 @@ Probation period: 6 months. Vacation: 30 days per year."
 
     /// Take back the command that returned `undo` (nothing may have run since).
     pub fn undo(&mut self, undo: Undo) {
+        self.unscrub_audit();
         let mut log = std::mem::take(&mut self.audit_log);
         match undo.before.0 {
             Was::All(before) => *self = *before,
@@ -1384,6 +1401,9 @@ Probation period: 6 months. Vacation: 30 days per year."
             Command::InvoiceProject { id } if user.role.can(Module::Projects) && !self.may_invoice_project(user, *id) => {
                 Err("Only finance and the manager of this project can create its invoices".into())
             }
+            // Self-service: everybody keeps the contact details of their own
+            // employee record (only those change, see `keep_hidden`).
+            Command::Save { kind: EntityKind::Employee, record } if !user.role.manages_people() && self.own_details(user, record) => Ok(()),
             // Employees use the HR module for their own time off and expenses,
             // but only managers and HR maintain people records.
             Command::Save { kind: EntityKind::Employee | EntityKind::Department | EntityKind::Review, .. }
@@ -1401,6 +1421,9 @@ Probation period: 6 months. Vacation: 30 days per year."
             {
                 Err("You can only delete your own comments".into())
             }
+            // Self-service: their own time off, expenses, working time and
+            // certificates, whatever their role.
+            _ if self.self_serves(user, cmd) => self.authorize_own(user, cmd),
             _ => match cmd.module() {
                 Some(m) if !user.role.can(m) => Err(format!(
                     "Your role ({}) has no access to {}",
@@ -1535,7 +1558,7 @@ Probation period: 6 months. Vacation: 30 days per year."
             }
             Command::Attach { kind, id, .. } => self.check_attach(user, *kind, *id),
             Command::Delete { kind: E::Attachment, id } => match self.get::<Attachment>(*id) {
-                Some(a) if crate::files::may_remove_attachment(user, a) && self.may_see_document(user, a) => {
+                Some(a) if self.may_remove_document(user, a) && self.may_see_document(user, a) => {
                     match self.document_kept_because(a) {
                         Some(why) if !(user.role == Role::Admin && self.settings.admins_delete_posted_documents) => Err(format!(
                             "This document belongs to {why}, so it is kept with the books. An administrator can allow deleting such documents in Company settings"
@@ -1553,7 +1576,8 @@ Probation period: 6 months. Vacation: 30 days per year."
                 if c.id != 0 && c.author != user.username && user.role != Role::Admin {
                     return Err("You can only edit your own comments".into());
                 }
-                if !user.role.sees(c.record_kind) {
+                // Their own records through self-service too (time off, expenses …).
+                if !self.sees_record(user, c.record_kind, c.record_id) {
                     return Err(format!("Your role ({}) cannot see the record you comment on", user.role));
                 }
                 Ok(())
@@ -1800,7 +1824,8 @@ Probation period: 6 months. Vacation: 30 days per year."
                 self.settings = s;
                 Ok(Outcome::new("Settings saved", None, None))
             }
-            C::ResetDemo => {
+            C::ResetDemo { confirm } => {
+                self.confirm_replacing(&confirm, "load the demo company")?;
                 let log = std::mem::take(&mut self.audit_log);
                 *self = Database::demo(&ctx.today);
                 self.audit_log = log;
@@ -2070,7 +2095,7 @@ impl Database {
         since_reset.iter().all(|a| HARMLESS.contains(&a.action.as_str()))
     }
 
-    /// Must an administrator type the company name before Start fresh or a
+    /// Must an administrator type the company name before Start fresh, a demo reset or a
     /// backup replaces these books? When they hold posted entries, unless
     /// they are the untouched demo or the company settings allow it.
     pub fn replacing_needs_name(&self) -> bool {

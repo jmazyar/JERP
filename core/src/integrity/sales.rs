@@ -89,7 +89,20 @@ pub(super) fn check(db: &Database) -> AreaReport {
             let sum = credited.entry(inv.id).or_default();
             *sum += money::dec(total);
             let sum = money::num(*sum);
-            if money::cents(sum) > money::cents(inv.total()) {
+            // A credit note only (goodwill) may go above the invoice when the
+            // company allows it: the excess was kept as customer credit.
+            if money::cents(sum) > money::cents(inv.total()) && ret.credit_only {
+                r.add(
+                    Finding::new(
+                        Severity::Info,
+                        AREA,
+                        format!("Credit notes on invoice {} add up to {}, more than the invoice total of {}: credit note {} credited more than the invoice, the excess kept as customer credit.", inv.number, amount(sum), amount(inv.total()), ret.number),
+                    )
+                    .on(ret)
+                    .values(format!("at most {}", amount(inv.total())), amount(sum))
+                    .fix("Nothing to do if the goodwill credit was intended (Company settings → Sales & CRM allows credit notes above the invoice)."),
+                );
+            } else if money::cents(sum) > money::cents(inv.total()) {
                 r.add(
                     Finding::new(
                         Severity::Critical,

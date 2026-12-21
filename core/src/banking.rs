@@ -13,7 +13,7 @@ use crate::db::{Ctx, Database, Outcome};
 use crate::model::*;
 use crate::money::{self, SumExact};
 use crate::ops::{parse_amount, split_csv};
-use crate::payroll::{checked_bic, iban, sepa_text};
+use crate::payroll::{checked_bic, iban, sepa_company, sepa_text};
 use crate::records::Hooks;
 use crate::tax::{Part, TaxRole, TaxTag};
 use crate::util::*;
@@ -135,8 +135,13 @@ pub fn parse_camt053(xml: &str) -> Result<(String, Vec<StatementLine>), String> 
     let mut account = String::new();
     let mut out = Vec::new();
     for stmt in statements {
+        // One account per file: the lines of every statement go into the
+        // bank account chosen for the import.
+        let own = text_at(stmt, &["Acct", "Id", "IBAN"]);
         if account.is_empty() {
-            account = text_at(stmt, &["Acct", "Id", "IBAN"]);
+            account = own;
+        } else if !own.is_empty() && plain_iban(&own) != plain_iban(&account) {
+            return Err(format!("The file holds statements of the accounts {account} and {own}: import each account's statement on its own"));
         }
         for ntry in blocks(stmt, "Ntry") {
             let status = first(ntry, "Sts").unwrap_or("");
@@ -144,10 +149,9 @@ pub fn parse_camt053(xml: &str) -> Result<(String, Vec<StatementLine>), String> 
                 continue;
             }
             let Some(amount) = text_at(ntry, &["Amt"]).parse::<f64>().ok().map(round2) else { continue };
-            let mut credit = text_at(ntry, &["CdtDbtInd"]) == "CRDT";
-            if text_at(ntry, &["RvslInd"]).eq_ignore_ascii_case("true") {
-                credit = !credit;
-            }
+            // The indicator is the side of this entry, also of a reversal
+            // (`RvslInd`): a returned direct debit is a debit (DBIT).
+            let credit = text_at(ntry, &["CdtDbtInd"]) == "CRDT";
             let date = match camt_date(ntry, "BookgDt") {
                 d if d.is_empty() => camt_date(ntry, "ValDt"),
                 d => d,
@@ -220,6 +224,9 @@ pub fn parse_mt940(text: &str) -> Result<(String, Vec<StatementLine>), String> {
             "25" => {
                 let v = value.trim();
                 if let Some(i) = iban(v) {
+                    if !account.is_empty() && account != i {
+                        return Err(format!("The file holds statements of the accounts {account} and {i}: import each account's statement on its own"));
+                    }
                     account = i;
                 }
             }
@@ -333,8 +340,9 @@ fn statement_date(s: &str, day_first: bool) -> Option<String> {
 
 /// An amount of a CSV statement, written as the profile says.
 fn statement_amount(s: &str, decimal_comma: bool) -> Option<f64> {
-    let s = s.trim();
-    let negative = s.ends_with('-') || s.starts_with('-');
+    // `-12,00`, `12,00-`, `(12,00)`, also with a currency: `EUR -12,00`.
+    let signs: String = s.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '(' | ')')).collect();
+    let negative = signs.ends_with('-') || signs.starts_with('-') || (signs.starts_with('(') && signs.ends_with(')'));
     let t: String = s.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',')).collect();
     if t.is_empty() {
         return None;
@@ -342,6 +350,13 @@ fn statement_amount(s: &str, decimal_comma: bool) -> Option<f64> {
     let t = if decimal_comma { t.replace('.', "").replace(',', ".") } else { t.replace(',', "") };
     let x: f64 = t.parse().ok()?;
     Some(round2(if negative { -x } else { x }))
+}
+
+/// The dunning level of a reminder at `level` (from 1): a reminder past the
+/// company's last level (fewer levels set up since) is one of the last level,
+/// for its letter as for its fee and interest.
+fn dunning_level(levels: &[DunningLevel], level: u32) -> Option<&DunningLevel> {
+    levels.get((level.max(1) as usize).min(levels.len()).max(1) - 1)
 }
 
 /// The cell in column `c` (from 1; 0: none).
@@ -452,6 +467,28 @@ fn plain_iban(s: &str) -> String {
     s.split_whitespace().collect::<String>().to_uppercase()
 }
 
+/// An id of a SEPA file (end-to-end id): at most 35 characters a bank
+/// accepts, never empty.
+fn sepa_id(s: &str) -> String {
+    match sepa_text(s).chars().take(35).collect::<String>().trim() {
+        "" => "NOTPROVIDED".to_string(),
+        t => t.to_string(),
+    }
+}
+
+/// The execution or collection date of a SEPA file, as `2026-12-31`.
+fn sepa_date(d: &str, what: &str) -> Result<String, String> {
+    canonical_date(d.trim()).ok_or_else(|| format!("Enter the {what} date of the payment file like 2026-12-31"))
+}
+
+/// A document chosen twice would be paid or collected twice.
+fn no_twice(ids: &[Id], what: &str) -> Result<(), String> {
+    match ids.iter().enumerate().find(|(i, id)| ids[..*i].contains(*id)) {
+        Some((_, id)) => Err(format!("The same {what} (#{id}) is chosen twice")),
+        None => Ok(()),
+    }
+}
+
 /// A summary of a bank import.
 #[derive(Default)]
 struct ImportCount {
@@ -556,6 +593,12 @@ impl Database {
             let amount = self.get::<BankTransaction>(id).map_or(0.0, |t| t.amount.abs());
             let sure: Vec<MatchSuggestion> = self.open_item_suggestions(id).into_iter().filter(|s| s.score >= 80).collect();
             let [s] = sure.as_slice() else { continue };
+            // A line of a closed period (or of closed receivables or
+            // payables) is left to settle by hand, without failing the import.
+            let date = self.get::<BankTransaction>(id).map(|t| t.date.clone()).unwrap_or_default();
+            if self.check_open(&date).is_err() || self.check_subledger_open(s.invoice_id.is_some(), &date).is_err() {
+                continue;
+            }
             let exact = same_amount(amount, s.open);
             let less_discount = s.discount > 0.0 && same_amount(amount, s.open - s.discount);
             if !exact && !less_discount {
@@ -589,6 +632,10 @@ impl Database {
         let mut n = 0;
         for &id in ids {
             let Some(t) = self.get::<BankTransaction>(id).filter(|t| t.status == BankStatus::Unmatched).cloned() else { continue };
+            // Lines of a closed period are booked by hand (a later date).
+            if self.check_open(&t.date).is_err() {
+                continue;
+            }
             let Some(rule) = self.rule_for(&t).filter(|r| r.auto || !only_auto).cloned() else { continue };
             let acc = self.code_acct(rule.account.trim())?;
             let je = self.book_line_amount(&t, t.amount, acc, &rule.tax_code)?;
@@ -1205,6 +1252,7 @@ impl Database {
         if let Some(x) = self.get_mut::<Payment>(id) {
             x.reversed_by_payment = Some(rid);
         }
+        let line_note = self.reopen_statement_lines(id, &date)?;
         let doc = match (p.invoice_id, p.bill_id) {
             (Some(i), _) => Some(Doc::Invoice(i)),
             (None, Some(b)) => Some(Doc::Bill(b)),
@@ -1217,7 +1265,45 @@ impl Database {
             }
             None => format!("{} reversed: {:.2} paid back", p.number, p.amount),
         };
-        Ok(Outcome::new(msg, Some(EntityKind::Payment), Some(id)))
+        Ok(Outcome::new(format!("{msg}{line_note}"), Some(EntityKind::Payment), Some(id)))
+    }
+
+    /// After payment `id` was reversed: the statement lines it settled are
+    /// open again (Unmatched, without links), to be settled anew, once none
+    /// of their payments is left; an amount the line booked besides (bank
+    /// fees, an account) is reversed with them. Returns a note for the user.
+    fn reopen_statement_lines(&mut self, id: Id, date: &str) -> Result<String, String> {
+        let lines: Vec<BankTransaction> = self
+            .bank_transactions
+            .iter()
+            .filter(|t| t.status == BankStatus::Matched && (t.payment_id == Some(id) || t.payment_ids.contains(&id)))
+            .cloned()
+            .collect();
+        let mut note = String::new();
+        for t in lines {
+            let left = t
+                .payment_ids
+                .iter()
+                .copied()
+                .chain(t.payment_id)
+                .filter(|p| self.get::<Payment>(*p).is_some_and(|p| p.reversed_by_payment.is_none()))
+                .count();
+            if left > 0 {
+                note = format!("; the statement line of {} stays settled until its other payments are reversed too", t.date);
+                continue;
+            }
+            let reference = if t.reference.trim().is_empty() { format!("BANK-{}", t.id) } else { t.reference.clone() };
+            self.reverse_je(t.journal_id, date, &format!("Reversal of statement line {reference}"))?;
+            if let Some(x) = self.get_mut::<BankTransaction>(t.id) {
+                x.status = BankStatus::Unmatched;
+                x.payment_id = None;
+                x.payment_ids = Vec::new();
+                x.journal_id = None;
+                x.account_id = None;
+            }
+            note = format!("; the statement line of {} is open again", t.date);
+        }
+        Ok(note)
     }
 
     pub(crate) fn write_off_invoice(&mut self, ctx: &Ctx, id: Id, date: &str, bad_debt: bool) -> Result<Outcome, String> {
@@ -1289,11 +1375,15 @@ impl Database {
         if self.settings.currency != "EUR" {
             return Err("SEPA transfers are in euros only".into());
         }
+        let company = sepa_company(&self.settings.company_name)?;
         let account = self.bank_account(bank);
         let from = iban(&account.iban).or_else(|| iban(&self.settings.bank_iban)).ok_or_else(|| format!("Enter the IBAN of {} in Company settings → Finance", account.label()))?;
         let bic = if account.iban.trim().is_empty() { self.settings.bank_bic.clone() } else { account.bic.clone() };
+        let pay_date = sepa_date(pay_date, "execution")?;
+        let pay_date = pay_date.as_str();
         let rows = self.payment_proposal(pay_date, "9999-12-31");
         let mut chosen = Vec::new();
+        no_twice(bill_ids, "bill")?;
         for id in bill_ids {
             let r = rows.iter().find(|r| r.bill_id == *id).ok_or_else(|| {
                 let n = self.get::<Bill>(*id).map(|b| b.title()).unwrap_or_else(|| format!("#{id}"));
@@ -1301,6 +1391,9 @@ impl Database {
             })?;
             if !r.problem.is_empty() {
                 return Err(format!("{}: {}", r.number, r.problem));
+            }
+            if money::cents(r.pay) <= 0 {
+                return Err(format!("{}: nothing is left to transfer after the discount", r.number));
             }
             chosen.push(r.clone());
         }
@@ -1311,7 +1404,6 @@ impl Database {
         let stamp: String = now.chars().filter(char::is_ascii_digit).collect();
         let total = chosen.iter().map(|r| r.pay).sum_exact();
         let head = format!("<NbOfTxs>{}</NbOfTxs><CtrlSum>{total:.2}</CtrlSum>", chosen.len());
-        let company = sepa_text(&self.settings.company_name);
         let agent = |tag: &str, bic: &str| match bic.split_whitespace().collect::<String>().to_uppercase() {
             b if b.is_empty() => String::new(),
             b => format!("<{tag}><FinInstnId><BICFI>{b}</BICFI></FinInstnId></{tag}>"),
@@ -1328,7 +1420,7 @@ impl Database {
             let purpose = if b.vendor_reference.trim().is_empty() { b.number.clone() } else { format!("{} {}", b.vendor_reference.trim(), b.number) };
             payments += &format!(
                 "<CdtTrfTxInf><PmtId><EndToEndId>{}</EndToEndId></PmtId><Amt><InstdAmt Ccy=\"EUR\">{:.2}</InstdAmt></Amt>{}<Cdtr><Nm>{}</Nm></Cdtr><CdtrAcct><Id><IBAN>{to}</IBAN></Id></CdtrAcct><RmtInf><Ustrd>{}</Ustrd></RmtInf></CdtTrfTxInf>\n",
-                sepa_text(&b.number),
+                sepa_id(&b.number),
                 r.pay,
                 agent("CdtrAgt", checked_bic(&v.bic, &v.name)?),
                 sepa_text(&v.name),
@@ -1350,6 +1442,7 @@ impl Database {
             x => canonical_date(x).ok_or_else(|| format!("'{x}' is not a valid date; enter it like 2026-12-31"))?,
         };
         let key = self.bank_key(bank)?;
+        no_twice(bill_ids, "bill")?;
         let rows = self.payment_proposal(&date, "9999-12-31");
         let book = self.settings.finance.payment_run_marks_paid;
         let mut total = 0.0;
@@ -1418,6 +1511,7 @@ impl Database {
         if self.settings.currency != "EUR" {
             return Err("SEPA direct debits are in euros only".into());
         }
+        let company = sepa_company(&self.settings.company_name)?;
         let creditor_id: String = self.settings.finance.creditor_id.split_whitespace().collect::<String>().to_uppercase();
         if creditor_id.len() < 8 || !creditor_id.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Err("Enter your SEPA creditor identifier in Company settings → Finance".into());
@@ -1425,8 +1519,11 @@ impl Database {
         let account = self.bank_account(bank);
         let to = iban(&account.iban).or_else(|| iban(&self.settings.bank_iban)).ok_or_else(|| format!("Enter the IBAN of {} in Company settings → Finance", account.label()))?;
         let bic = if account.iban.trim().is_empty() { self.settings.bank_bic.clone() } else { account.bic.clone() };
+        let collect_date = sepa_date(collect_date, "collection")?;
+        let collect_date = collect_date.as_str();
         let rows = self.direct_debit_proposal("9999-12-31");
         let mut chosen: Vec<DebitProposal> = Vec::new();
+        no_twice(invoice_ids, "invoice")?;
         for id in invoice_ids {
             let r = rows.iter().find(|r| r.invoice_id == *id).ok_or_else(|| {
                 let n = self.get::<Invoice>(*id).map(|i| i.title()).unwrap_or_else(|| format!("#{id}"));
@@ -1443,7 +1540,6 @@ impl Database {
         let now = now.get(..19).ok_or("The time is not valid")?;
         let stamp: String = now.chars().filter(char::is_ascii_digit).collect();
         let total = chosen.iter().map(|r| r.open).sum_exact();
-        let company = sepa_text(&self.settings.company_name);
         let creditor_agent = match bic.split_whitespace().collect::<String>().to_uppercase() {
             b if b.is_empty() => "<CdtrAgt><FinInstnId><Othr><Id>NOTPROVIDED</Id></Othr></FinInstnId></CdtrAgt>".to_string(),
             b => format!("<CdtrAgt><FinInstnId><BICFI>{}</BICFI></FinInstnId></CdtrAgt>", checked_bic(&b, "the company")?),
@@ -1473,7 +1569,7 @@ impl Database {
                 let holder = if m.holder.trim().is_empty() { &c.name } else { &m.holder };
                 tx += &format!(
                     "<DrctDbtTxInf><PmtId><EndToEndId>{}</EndToEndId></PmtId><InstdAmt Ccy=\"EUR\">{:.2}</InstdAmt><DrctDbtTx><MndtRltdInf><MndtId>{}</MndtId><DtOfSgntr>{}</DtOfSgntr></MndtRltdInf></DrctDbtTx>{debtor_agent}<Dbtr><Nm>{}</Nm></Dbtr><DbtrAcct><Id><IBAN>{}</IBAN></Id></DbtrAcct><RmtInf><Ustrd>{}</Ustrd></RmtInf></DrctDbtTxInf>\n",
-                    sepa_text(&inv.number),
+                    sepa_id(&inv.number),
                     r.open,
                     sepa_text(&m.reference),
                     canonical_date(&m.signed_on).unwrap_or_default(),
@@ -1507,6 +1603,7 @@ impl Database {
             return Err("Choose the invoices to collect".into());
         }
         let key = self.bank_key(bank)?;
+        no_twice(invoice_ids, "invoice")?;
         let rows = self.direct_debit_proposal("9999-12-31");
         let book = self.settings.finance.direct_debit_marks_paid;
         let mut total = 0.0;
@@ -1546,7 +1643,7 @@ impl Database {
     /// for an invoice on `today`.
     pub fn reminder_cost(&self, inv: &Invoice, level: u32, today: &str) -> (f64, f64) {
         let levels = self.dunning_levels();
-        let Some(l) = levels.get(level.max(1) as usize - 1) else { return (0.0, 0.0) };
+        let Some(l) = dunning_level(&levels, level) else { return (0.0, 0.0) };
         let days = days_between(&inv.due_date, today).max(0) as f64;
         let interest = money::prorate(inv.open_amount(), l.interest_pct * days, 36_500.0);
         (round2(l.fee), interest)
@@ -1559,7 +1656,7 @@ impl Database {
             return None;
         }
         let levels = self.dunning_levels();
-        let l = levels.get((level as usize).min(levels.len()).max(1) - 1)?;
+        let l = dunning_level(&levels, level)?;
         let (fee, interest) = self.reminder_cost(inv, level, today);
         let cur = &self.settings.currency;
         let open = inv.open_amount();

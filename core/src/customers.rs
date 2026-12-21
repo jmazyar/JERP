@@ -69,6 +69,10 @@ pub struct SalesSettings {
     /// Contacts and leads with no activity for this many months are
     /// anonymized by the daily job (0: never).
     pub personal_data_retention_months: u32,
+    /// A credit note only (no goods back) may credit more than is still
+    /// open to credit on its invoice; the excess becomes customer credit.
+    /// Off: credits stay within the invoice total less earlier credits.
+    pub credit_notes_above_invoice: bool,
 }
 
 impl Default for SalesSettings {
@@ -80,6 +84,7 @@ impl Default for SalesSettings {
             stages: default_stages(),
             default_language: "en".into(),
             personal_data_retention_months: 0,
+            credit_notes_above_invoice: false,
         }
     }
 }
@@ -210,6 +215,15 @@ impl Database {
         match self.stage_setting(stage).map(|s| s.label.trim()).filter(|l| !l.is_empty()) {
             Some(l) => l.to_string(),
             None => crate::schema::humanize(stage.as_str()),
+        }
+    }
+
+    /// The company's name of a pipeline stage given as text (`"Proposal"`),
+    /// as [`Database::stage_label`]; any other text is humanized.
+    pub fn stage_name(&self, stage: &str) -> String {
+        match OppStage::parse(stage) {
+            Some(s) => self.stage_label(s),
+            None => crate::schema::humanize(stage),
         }
     }
 
@@ -593,6 +607,20 @@ impl Database {
     pub(crate) fn anonymize_person(&mut self, ctx: &Ctx, kind: EntityKind, id: Id) -> Result<Outcome, String> {
         let s = Some(id);
         let files = self.attachments.iter().filter(|a| a.record_kind == kind && a.record_id == id).count();
+        let before = self.get_value(kind, id).unwrap_or_default();
+        let full_name = match kind {
+            EntityKind::Contact => self.get::<Contact>(id).map(|c| c.full_name()),
+            EntityKind::Lead => self.get::<Lead>(id).map(|l| l.full_name()),
+            _ => None,
+        };
+        // Activities whose notes go, and the comments deleted below: their
+        // texts leave the audit log too.
+        let cleared: Vec<Id> = match kind {
+            EntityKind::Contact => self.activities.iter().filter(|a| a.contact_id == s).map(|a| a.id).collect(),
+            EntityKind::Lead => self.activities.iter().filter(|a| a.lead_id == s && a.customer_id.is_none()).map(|a| a.id).collect(),
+            _ => Vec::new(),
+        };
+        let comments: Vec<Id> = self.comments.iter().filter(|c| c.record_kind == kind && c.record_id == id).map(|c| c.id).collect();
         match kind {
             EntityKind::Contact => {
                 let c = self.get::<Contact>(id).cloned().ok_or("Contact not found")?;
@@ -660,6 +688,16 @@ impl Database {
             _ => return Err("Only contacts and leads can be anonymized here".into()),
         }
         self.comments.retain(|c| !(c.record_kind == kind && c.record_id == id));
+        // The audit log keeps who changed what and when, without the values.
+        use crate::automation::AuditScrub;
+        let after = self.get_value(kind, id).unwrap_or_default();
+        self.scrub_audit(AuditScrub::of_change(kind, id, &before, &after, &full_name.into_iter().collect::<Vec<_>>()));
+        for a in cleared {
+            self.scrub_audit(AuditScrub::fields(EntityKind::Activity, a, ["subject", "notes", "location"]));
+        }
+        for c in comments {
+            self.scrub_audit(AuditScrub::fields(EntityKind::Comment, c, ["body"]));
+        }
         let name = crate::schema::meta(kind).singular.to_lowercase();
         let mut message = format!("Personal data of {name} #{id} removed");
         if files > 0 {

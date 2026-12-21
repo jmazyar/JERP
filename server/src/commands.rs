@@ -93,7 +93,7 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
     if request_id.is_empty() && idempotency::needs_request_id(&env.cmd) {
         return Err(failure(StatusCode::PRECONDITION_REQUIRED, "This change needs a request id; reload the page and try again"));
     }
-    if app.cfg.production && matches!(env.cmd, Command::ResetDemo) {
+    if app.cfg.production && matches!(env.cmd, Command::ResetDemo { .. }) {
         let msg = "Demo data cannot be loaded on a company server in production: it would replace your company's data.";
         return Err(failure(StatusCode::FORBIDDEN, msg));
     }
@@ -117,7 +117,7 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
         }
     }
 
-    let everyone_out = matches!(env.cmd, Command::Import { .. } | Command::ResetDemo);
+    let everyone_out = matches!(env.cmd, Command::Import { .. } | Command::ResetDemo { .. });
     // Told to webhooks, and the e-mail to send, once the change is saved.
     let event = webhooks::event_of(&env.cmd);
     let by = env.user.clone();
@@ -183,7 +183,7 @@ fn check_account(app: &App, data: &Data, user: Option<&User>, token: Option<&str
         if app.api_token(t).is_none_or(|t| t.read_only) {
             return Err(failure(StatusCode::FORBIDDEN, "This API token may only read"));
         }
-        if matches!(cmd, Command::Import { .. } | Command::ClearAll { .. } | Command::ResetDemo | Command::SetPassword { .. }) {
+        if matches!(cmd, Command::Import { .. } | Command::ClearAll { .. } | Command::ResetDemo { .. } | Command::SetPassword { .. }) {
             return Err(failure(StatusCode::FORBIDDEN, "API tokens cannot replace the company data or set passwords"));
         }
         return Ok(());

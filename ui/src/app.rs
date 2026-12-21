@@ -17,7 +17,7 @@ use crate::pages::{
     payroll::{Payroll, PayrollRulesPage}, reports::Reports, server::ServerConsole,
     stock::StockPage,
 };
-use crate::state::{hash_page, interviews_only, nav_groups, use_app, AppState, Modal, Page};
+use crate::state::{hash_page, nav_groups, opens, use_app, AppState, Modal, Page};
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -324,9 +324,7 @@ fn page_view(page: Page) -> AnyView {
         }
         .into_any();
     }
-    let allowed = st.user.with_untracked(|u| {
-        u.as_ref().is_some_and(|u| page.allowed(u.role) || (page == Page::Interviews && st.db.with_untracked(|d| interviews_only(u, d))))
-    });
+    let allowed = st.user.with_untracked(|u| u.as_ref().is_some_and(|u| st.db.with_untracked(|d| opens(u, d, page))));
     if !allowed {
         return view! {
             <div class="page">
@@ -415,6 +413,7 @@ fn page_view(page: Page) -> AnyView {
         Page::StockCounts => view! { <EntityPage kind=E::StockCount/> }.into_any(),
         Page::VendorPrices => view! { <EntityPage kind=E::VendorPrice/> }.into_any(),
         Page::InventoryReports => view! { <crate::pages::stock::InventoryReports/> }.into_any(),
+        Page::Me => view! { <crate::pages::me::MePage/> }.into_any(),
     }
 }
 
@@ -648,6 +647,7 @@ fn page_synonyms(page: Page) -> &'static str {
         Page::Cases => "tickets support service requests helpdesk",
         Page::WorkOrders => "production orders manufacturing orders fertigungsaufträge",
         Page::Boms => "bill of materials stücklisten",
+        Page::Me => "self-service employee self service ess my profile my payslips my time off my expenses mein bereich gehaltsabrechnung urlaubsantrag",
         _ => "",
     }
 }

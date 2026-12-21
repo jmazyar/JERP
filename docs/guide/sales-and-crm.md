@@ -65,7 +65,7 @@ Entered the same customer, vendor, contact or lead twice? Open the record to kee
 Contacts and leads carry their **consent**: the date, where it came from (web form, event, phone …) and its purpose. Under **Personal data** on a contact or lead:
 
 - **Export (JSON)** or **Export (CSV)** gives the person a copy of everything JERP stores about them: the record, its activities, comments, attached files (by name), deals, cases and documents.
-- **Anonymize** removes the name, e-mail, phone and notes from the record and the notes of its activities, and deletes the comments on it. Deals, cases and accounting documents stay; the audit log names the person only by number.
+- **Anonymize** removes the name, e-mail, phone and notes from the record and the notes of its activities, and deletes the comments on it. Deals, cases and accounting documents stay; the audit log names the person only by number. Earlier entries of the audit log stay too (who changed what, and when), but the values they recorded are replaced by *(anonymized)*: the old and new values of the record's personal fields, the notes of its activities and the texts of its comments, and the person's name, e-mail and phone wherever an entry mentions them (a note on the customer, say). The record's **History** still opens and shows those changes without the values. Backups made before keep the old entries.
 
 To remove old data by itself, set **Remove personal data of contacts and leads untouched for (months)** in the [sales settings](#sales-and-crm-settings) and switch on the daily job **Anonymize inactive contacts and leads** (company server). A contact or lead counts as untouched when no activity, consent, deal, case, document or change in the audit log is newer than that; contacts with an open deal or case are kept. The rule is off until you set a period.
 
@@ -192,7 +192,7 @@ When you pick a product on a quote, order or invoice for that customer, the pric
 
 An invoice with returns cannot be cancelled: cancel its draft returns first, and for goods already received issue the credit note instead. Receiving and crediting a return also check its invoice again: a return whose invoice is cancelled or not posted is refused.
 
-**A credit note without goods.** For a price reduction, a service not delivered or a goodwill credit, use **Credit note** on the posted invoice. It opens a return marked **Credit note only**, with the invoice's lines: lower the quantities or prices to what you credit, remove the rest, choose the reason and click **Issue credit note**. Nothing comes back into stock, and the amounts are not limited to the invoice's prices. It settles the invoice and keeps any rest as customer credit like any credit note, and **Print credit note** prints it.
+**A credit note without goods.** For a price reduction, a service not delivered or a goodwill credit, use **Credit note** on the posted invoice. It opens a return marked **Credit note only**, with the invoice's lines: lower the quantities or prices to what you credit, remove the rest, choose the reason and click **Issue credit note**. Nothing comes back into stock, and the amounts are not limited to the invoice's prices. Together, the credit notes of an invoice never credit more than its total: a partial credit note can be at most what is still creditable, the invoice total less earlier credit notes and returns, and JERP says how much that is when it refuses one. For a goodwill credit above that, switch on **Company settings → Sales & CRM → Allow credit notes above the invoice** (off by default): the excess then becomes customer credit, and the integrity check lists it as information only. It settles the invoice and keeps any rest as customer credit like any credit note, and **Print credit note** prints it.
 
 **Cancelling a posted invoice** that has no payments and no returns issues a credit note for the whole invoice, with its own number: see [Credit notes](finance.md#credit-notes).
 
@@ -223,7 +223,8 @@ Administrators set these under **Company settings → Sales & CRM**:
 | Quotations are valid for (days) | 30 | The validity of new quotations; 0: no end date. |
 | Language of documents | English | For customers without a language of their own. |
 | Remove personal data … untouched for (months) | 0 (never) | The retention rule of the daily job *Anonymize inactive contacts and leads*. |
-| Pipeline stages | standard | A name, the probability of new deals, and whether each open stage is used. *Won* and *Lost* always count 100 % and 0 %; the forecast categories stay with the stages. |
+| Pipeline stages | standard | A name, the probability of new deals, and whether each open stage is used. *Won* and *Lost* always count 100 % and 0 %; the forecast categories stay with the stages. The names are used wherever stages show: the board, the deal list and panel, the forecast report and dashboard, and exports. |
+| Allow credit notes above the invoice | off | Off: the credit notes of an invoice credit at most its total, less earlier credit notes. On: a credit note only (goodwill) may go above it; the excess becomes customer credit. |
 
 The daily jobs *Expire old quotations* and *Anonymize inactive contacts and leads* are switched on under **Daily jobs**, and the e-mail texts per language under **E-mail** (see [Administration](administration.md#company-settings)).
 

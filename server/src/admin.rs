@@ -408,7 +408,7 @@ const CHECKPOINT_TRIES: usize = 3;
 pub fn safety_note(cmd: &Command) -> Option<&'static str> {
     match cmd {
         Command::Import { .. } => Some(backup::BEFORE_IMPORT),
-        Command::ResetDemo => Some(backup::BEFORE_DEMO),
+        Command::ResetDemo { .. } => Some(backup::BEFORE_DEMO),
         Command::ClearAll { .. } => Some(backup::BEFORE_START_FRESH),
         _ => None,
     }
@@ -438,7 +438,7 @@ pub(crate) async fn replace_all(app: &App, note: &str, token: Option<&str>, requ
         let user = app.session_user(&data.db, token, false);
         (user.is_some_and(|u| u.role == Role::Admin), data.rev)
     };
-    let refused_anyway = app.cfg.production && matches!(request.env.cmd, Command::ResetDemo);
+    let refused_anyway = app.cfg.production && matches!(request.env.cmd, Command::ResetDemo { .. });
     // A retry of a request that already ran is answered from its first run:
     // the data from before was saved then, and nothing is replaced again.
     let replay = !request.request_id.is_empty() && {

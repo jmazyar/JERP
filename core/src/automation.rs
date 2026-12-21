@@ -1092,6 +1092,9 @@ pub(crate) fn check_settings(s: &Settings) -> Result<(), String> {
     if sec.password_max_age_days > 3650 {
         return Err("Passwords cannot be kept for more than 10 years".into());
     }
+    if s.browser_documents_mb > 100_000 {
+        return Err("Documents in the browser can take at most 100000 MB".into());
+    }
     for t in &s.mail.templates {
         if t.subject.contains(['\r', '\n']) || t.subject.chars().count() > MAIL_SUBJECT_MAX {
             return Err(format!("The subject of the {} e-mail must be one line of at most {MAIL_SUBJECT_MAX} characters", t.doc.label().to_lowercase()));
@@ -1160,20 +1163,183 @@ pub fn field_changes(old: &Value, new: &Value) -> Vec<FieldChange> {
         .collect()
 }
 
+/// Shown instead of a personal value that anonymization removed.
+pub const ANONYMIZED_VALUE: &str = "(anonymized)";
+
+/// Personal data to take out of the audit log when a person is anonymized.
+/// The entries stay (who did what, when, to which record); in those about
+/// record `entity` #`entity_id` the old and new values of `fields` become
+/// [`ANONYMIZED_VALUE`], and everywhere the person's `values` (their name,
+/// e-mail, ...) are replaced where they appear in a message or a value.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AuditScrub {
+    pub entity: String,
+    pub entity_id: Id,
+    pub fields: Vec<String>,
+    pub values: Vec<String>,
+}
+
+impl AuditScrub {
+    /// The fields of record `kind` #`id` that changed from `before` to
+    /// `after` (what anonymization removed), with their old texts as values
+    /// to replace elsewhere, plus `extra` values (the full name).
+    pub fn of_change(kind: EntityKind, id: Id, before: &Value, after: &Value, extra: &[String]) -> AuditScrub {
+        let changed = field_changes(before, after);
+        let skip = |f: &str| matches!(f, "anonymized" | "anonymized_on" | "email_opt_out");
+        // Names alone ("Anna") would hit other people: only the full name goes.
+        let values = changed
+            .iter()
+            .filter(|c| !skip(c.field.as_str()) && !matches!(c.field.as_str(), "first_name" | "last_name"))
+            .filter(|c| before.get(&c.field).is_some_and(Value::is_string))
+            .map(|c| c.old.clone())
+            .chain(extra.iter().cloned());
+        let mut scrub = AuditScrub::fields(kind, id, changed.iter().map(|c| c.field.as_str()).filter(|f| !skip(*f)));
+        scrub.add_values(values);
+        scrub
+    }
+
+    /// Only the values of `fields` in the entries about one record.
+    pub fn fields<'a>(kind: EntityKind, id: Id, fields: impl IntoIterator<Item = &'a str>) -> AuditScrub {
+        AuditScrub { entity: kind.to_string(), entity_id: id, fields: fields.into_iter().map(str::to_string).collect(), values: Vec::new() }
+    }
+
+    /// Texts to replace everywhere: at least 3 characters, not a number,
+    /// longest first (a full name before a part of it).
+    fn add_values(&mut self, values: impl IntoIterator<Item = String>) {
+        for v in values {
+            let v = v.trim().trim_end_matches('…').to_string();
+            if v.chars().count() >= 3 && v.parse::<f64>().is_err() && v != ANONYMIZED_VALUE && !self.values.contains(&v) {
+                self.values.push(v);
+            }
+        }
+        self.values.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty() && self.values.is_empty()
+    }
+
+    fn about(&self, e: &AuditEntry) -> bool {
+        e.entity == self.entity && e.entity_id == Some(self.entity_id)
+    }
+
+    fn replaced(&self, text: &str) -> Option<String> {
+        let mut out: Option<String> = None;
+        for v in &self.values {
+            let cur = out.as_deref().unwrap_or(text);
+            if cur.contains(v.as_str()) {
+                out = Some(cur.replace(v.as_str(), ANONYMIZED_VALUE));
+            }
+        }
+        out
+    }
+
+    /// Would [`AuditScrub::apply`] change this entry?
+    pub fn touches(&self, e: &AuditEntry) -> bool {
+        let about = self.about(e);
+        let hit = |t: &str| self.values.iter().any(|v| t.contains(v.as_str()));
+        hit(&e.details)
+            || e.changes.iter().any(|c| {
+                let field = about && self.fields.contains(&c.field);
+                [c.old.as_str(), c.new.as_str()].into_iter().any(|t| !t.is_empty() && t != ANONYMIZED_VALUE && (field || hit(t)))
+            })
+    }
+
+    /// Take the personal data out of one entry; whether it changed.
+    pub fn apply(&self, e: &mut AuditEntry) -> bool {
+        let about = self.about(e);
+        let mut changed = false;
+        if let Some(d) = self.replaced(&e.details) {
+            e.details = d;
+            changed = true;
+        }
+        for c in &mut e.changes {
+            let field = about && self.fields.contains(&c.field);
+            for t in [&mut c.old, &mut c.new] {
+                if t.is_empty() || t.as_str() == ANONYMIZED_VALUE {
+                    continue;
+                }
+                let new = if field { Some(ANONYMIZED_VALUE.to_string()) } else { self.replaced(t.as_str()) };
+                if let Some(new) = new {
+                    *t = new;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Texts at least one of which a stored entry (as JSON) that this scrub
+    /// changes contains: a store looks for them in the entries it no longer
+    /// keeps in memory, then applies the scrub to those.
+    pub fn needles(&self) -> Vec<String> {
+        let json = |s: &str| {
+            let quoted = serde_json::to_string(s).unwrap_or_default();
+            quoted[1..quoted.len() - 1].to_string()
+        };
+        let mut out = Vec::new();
+        if !self.fields.is_empty() {
+            out.push(format!("\"entity\":\"{}\",\"entity_id\":{},", json(&self.entity), self.entity_id));
+        }
+        out.extend(self.values.iter().map(|v| json(v)).filter(|v| !v.is_empty()));
+        out
+    }
+}
+
+impl Database {
+    /// Take personal data out of the audit log (see [`AuditScrub`]). The
+    /// entries as they were are kept until the command is done, so a failed
+    /// command puts them back; the store rewrites the changed ones.
+    pub(crate) fn scrub_audit(&mut self, scrub: AuditScrub) {
+        if scrub.is_empty() {
+            return;
+        }
+        for e in self.audit_log.iter_mut().filter(|e| scrub.touches(e)) {
+            let original = e.clone();
+            if scrub.apply(e) && !self.audit_unscrubbed.iter().any(|o| o.id == original.id) {
+                self.audit_unscrubbed.push(original);
+            }
+        }
+        self.audit_scrubs.push(scrub);
+    }
+
+    /// Put back the entries [`Database::scrub_audit`] changed (a command
+    /// that failed or was taken back).
+    pub(crate) fn unscrub_audit(&mut self) {
+        for original in std::mem::take(&mut self.audit_unscrubbed) {
+            if let Some(e) = self.audit_log.iter_mut().find(|e| e.id == original.id) {
+                *e = original;
+            }
+        }
+        self.audit_scrubs.clear();
+    }
+
+    /// The anonymizations of the last command, for the store: the ids of the
+    /// entries in memory that changed, and what to look for in older ones.
+    pub fn audit_scrubs(&self) -> (Vec<Id>, &[AuditScrub]) {
+        (self.audit_unscrubbed.iter().map(|e| e.id).collect(), &self.audit_scrubs)
+    }
+}
+
 impl Database {
     /// The history of one record from `log` (a part of the audit log), newest
     /// first, as `user` may see it: nothing about records of a kind their
-    /// role does not get, and fields they may not see shown as
-    /// [`HIDDEN_VALUE`] (salaries without payroll access, private details).
+    /// role does not get (but their own through self-service), and fields
+    /// they may not see shown as [`HIDDEN_VALUE`] (salaries without payroll
+    /// access, private details).
     pub fn history_for(&self, user: &User, kind: EntityKind, id: Id, log: &[AuditEntry]) -> Vec<AuditEntry> {
-        if !user.role.sees(kind) {
+        if !self.may_open_record(user, kind, id) {
             return Vec::new();
         }
         if kind == EntityKind::ExpenseClaim && self.get::<ExpenseClaim>(id).is_some_and(|c| !self.may_see_expense(user, c)) {
             return Vec::new();
         }
         let name = kind.as_str();
-        let hidden = self.hidden_fields(user, kind, Some(id));
+        let mut hidden = self.hidden_fields(user, kind, Some(id));
+        // A colleague's time off shows as Absent: its history keeps the type back too.
+        if kind == EntityKind::LeaveRequest && self.leave_kind_hidden(user, id) {
+            hidden.push("kind");
+        }
         let mut out: Vec<AuditEntry> = log
             .iter()
             .filter(|a| a.entity == name && a.entity_id == Some(id))

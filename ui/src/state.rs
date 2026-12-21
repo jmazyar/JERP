@@ -94,6 +94,8 @@ pub enum Page {
     StockCounts,
     VendorPrices,
     InventoryReports,
+    // self-service: the signed-in employee's own time off, expenses, pay …
+    Me,
 }
 
 pub struct PageInfo {
@@ -104,7 +106,7 @@ pub struct PageInfo {
 }
 
 impl Page {
-    pub const ALL: [Page; 78] = [
+    pub const ALL: [Page; 79] = [
         Page::Dashboard, Page::Leads, Page::Opportunities, Page::Customers, Page::Contacts,
         Page::Activities, Page::Campaigns, Page::Forecast, Page::Cases, Page::SalesOrders, Page::Vendors,
         Page::PurchaseOrders, Page::Products, Page::Stock, Page::StockMoves, Page::Transfers, Page::Warehouses,
@@ -118,7 +120,7 @@ impl Page {
         Page::Inspections, Page::Equipment, Page::Maintenance, Page::Bank, Page::Budgets, Page::Reviews,
         Page::Offers, Page::EmailTemplates, Page::RecruitingReports, Page::Integrity, Page::ServerConsole,
         Page::EmploymentHistory, Page::Holidays, Page::WorkingTime, Page::Trainings, Page::Leavers, Page::OrgChart,
-        Page::Deliveries, Page::Receipts, Page::StockCounts, Page::VendorPrices, Page::InventoryReports,
+        Page::Deliveries, Page::Receipts, Page::StockCounts, Page::VendorPrices, Page::InventoryReports, Page::Me,
     ];
 
     pub fn info(self) -> PageInfo {
@@ -204,6 +206,7 @@ impl Page {
             Page::StockCounts => i("stock-counts", "Stock counts", "check-square", M::Inventory),
             Page::VendorPrices => i("vendor-prices", "Vendor prices", "tag", M::Purchasing),
             Page::InventoryReports => i("inventory-reports", "Inventory reports", "chart", M::Inventory),
+            Page::Me => i("me", "My HR", "user", M::Dashboard),
         }
     }
 
@@ -212,9 +215,11 @@ impl Page {
         self != Page::ServerConsole || api::is_server()
     }
 
-    /// May this role open the page?
+    /// May this role open the page? (Some pages depend on the user: see
+    /// [`opens`].)
     pub fn allowed(self, role: Role) -> bool {
-        role.can(self.info().module)
+        self != Page::Me
+            && role.can(self.info().module)
             && (self != Page::Reviews || role.sees(EntityKind::Review))
             // Pay and contracts, and leavers: HR (and administrators).
             && (!matches!(self, Page::EmploymentHistory | Page::Leavers) || matches!(role, Role::Admin | Role::Hr | Role::Manager | Role::Accountant))
@@ -298,6 +303,7 @@ pub fn nav_groups() -> Vec<(&'static str, Vec<Page>)> {
     use Page::*;
     vec![
         ("Overview", vec![Dashboard, Calendar, Approvals, ReportBuilder]),
+        ("Me", vec![Me]),
         (
             "Sales & CRM",
             vec![
@@ -443,6 +449,28 @@ pub fn interviews_only(user: &User, d: &Database) -> bool {
     !user.role.can(Module::Recruiting) && user.employee_id.is_some() && d.interviews.iter().any(|i| i.interviewer_id == user.employee_id)
 }
 
+/// May `user` open the page? Their role says so; interviewers outside
+/// recruiting open their own interviews; and every employee their own HR
+/// (self-service: time off, expenses, working time, certificates).
+pub fn opens(user: &User, d: &Database, page: Page) -> bool {
+    page.allowed(user.role) || (page == Page::Interviews && interviews_only(user, d)) || self_service_page(user, d, page)
+}
+
+/// Is the page open to `user` through self-service, for their own records?
+pub fn self_service_page(user: &User, d: &Database, page: Page) -> bool {
+    use EntityKind as E;
+    match page {
+        Page::Me => user.employee_id.is_some() && (d.settings.hr.self_service || user.role.can(Module::Hr)),
+        Page::Leave => d.self_service(user, E::LeaveRequest),
+        Page::Expenses => d.self_service(user, E::ExpenseClaim),
+        Page::WorkingTime => d.self_service(user, E::Attendance),
+        Page::Trainings => d.self_service(user, E::Training),
+        // Their own employment history, to read (the list holds only theirs).
+        Page::EmploymentHistory => user.employee_id.is_some() && d.user_sees(user, E::Employment),
+        _ => false,
+    }
+}
+
 /// May this role create, change and delete records of `kind`? (same rule as the engine)
 pub fn can_edit(role: Role, kind: EntityKind) -> bool {
     let people = matches!(kind, EntityKind::Employee | EntityKind::Department | EntityKind::Review | EntityKind::Holiday);
@@ -464,9 +492,15 @@ pub fn own_field(user: &User, kind: EntityKind) -> Option<(&'static str, Option<
     }
 }
 
+/// May `user` create, change and delete records of `kind`: through their
+/// role, or their own through self-service? (same rule as the engine)
+pub fn can_edit_as(user: &User, d: &Database, kind: EntityKind) -> bool {
+    can_edit(user.role, kind) || d.self_service(user, kind)
+}
+
 /// May `user` create, change or delete this record?
-pub fn can_change(user: &User, kind: EntityKind, record: &Value) -> bool {
-    can_edit(user.role, kind)
+pub fn can_change(user: &User, d: &Database, kind: EntityKind, record: &Value) -> bool {
+    can_edit_as(user, d, kind)
         && own_field(user, kind).is_none_or(|(field, me)| me.is_some() && record.get(field).and_then(Value::as_u64) == me)
 }
 
@@ -561,7 +595,13 @@ impl AppState {
     /// May the signed-in user open this page? Interviewers outside
     /// recruiting open their own interviews too.
     pub fn allows(&self, page: Page) -> bool {
-        self.user.with(|u| u.as_ref().is_some_and(|u| page.allowed(u.role) || (page == Page::Interviews && self.db.with(|d| interviews_only(u, d)))))
+        self.user.with(|u| {
+            u.as_ref().is_some_and(|u| {
+                page.allowed(u.role)
+                    || (page == Page::Interviews && self.db.with(|d| interviews_only(u, d)))
+                    || self.db.with_untracked(|d| self_service_page(u, d, page))
+            })
+        })
     }
 
     /// May the signed-in user approve requests of `kind`? (same rule as the engine)
@@ -571,7 +611,7 @@ impl AppState {
 
     /// May the signed-in user create and change records of `kind`?
     pub fn can_edit(&self, kind: EntityKind) -> bool {
-        self.user.with(|u| u.as_ref().map(|u| can_edit(u.role, kind)).unwrap_or(false))
+        self.user.with(|u| u.as_ref().is_some_and(|u| self.db.with_untracked(|d| can_edit_as(u, d, kind))))
     }
 
     /// A form announces how to tell whether it has unsaved changes; withdrawn
@@ -924,6 +964,7 @@ mod tests {
     #[test]
     fn people_change_only_their_own_requests() {
         let user = |role, employee_id| User { id: 5, role, employee_id, ..Default::default() };
+        let d = Database::default();
         let employee = user(Role::Employee, Some(9));
         let manager = user(Role::Manager, None);
         for (kind, own, other) in [
@@ -931,12 +972,37 @@ mod tests {
             (EntityKind::ExpenseClaim, json!({"employee_id": 9}), json!({"employee_id": null})),
             (EntityKind::Requisition, json!({"requested_by": 5}), json!({"requested_by": 6})),
         ] {
-            assert!(can_change(&employee, kind, &own), "{kind}");
-            assert!(!can_change(&employee, kind, &other), "{kind}");
-            assert!(can_change(&manager, kind, &other), "{kind}");
+            assert!(can_change(&employee, &d, kind, &own), "{kind}");
+            assert!(!can_change(&employee, &d, kind, &other), "{kind}");
+            assert!(can_change(&manager, &d, kind, &other), "{kind}");
         }
         // A user without an employee record has no time off of their own.
-        assert!(!can_change(&user(Role::Employee, None), EntityKind::LeaveRequest, &json!({"employee_id": null})));
+        assert!(!can_change(&user(Role::Employee, None), &d, EntityKind::LeaveRequest, &json!({"employee_id": null})));
         assert!(!Page::Reviews.allowed(Role::Employee) && Page::Reviews.allowed(Role::Hr));
+        // Self-service: a salesperson keeps their own time off and expenses,
+        // not a colleague's, and opens those pages; without an employee
+        // record, or with self-service off, they do not.
+        let sales = user(Role::Sales, Some(9));
+        for kind in [EntityKind::LeaveRequest, EntityKind::ExpenseClaim, EntityKind::Attendance] {
+            assert!(can_change(&sales, &d, kind, &json!({"employee_id": 9})), "{kind}");
+            assert!(!can_change(&sales, &d, kind, &json!({"employee_id": 8})), "{kind}");
+        }
+        assert!(opens(&sales, &d, Page::Leave) && opens(&sales, &d, Page::Me) && !opens(&sales, &d, Page::Employees));
+        assert!(!opens(&user(Role::Sales, None), &d, Page::Me) && !opens(&user(Role::Sales, None), &d, Page::Leave));
+        let mut off = Database::default();
+        off.settings.hr.self_service = false;
+        assert!(!opens(&sales, &off, Page::Leave) && !can_change(&sales, &off, EntityKind::LeaveRequest, &json!({"employee_id": 9})));
+    }
+
+    #[test]
+    fn employees_read_their_own_employment_history() {
+        let user = |role, employee_id| User { id: 5, role, employee_id, ..Default::default() };
+        let d = Database::default();
+        for role in [Role::Employee, Role::Sales] {
+            let me = user(role, Some(9));
+            assert!(opens(&me, &d, Page::EmploymentHistory), "{role}");
+            assert!(!can_change(&me, &d, EntityKind::Employment, &json!({"employee_id": 9})), "{role}: read-only");
+            assert!(!opens(&user(role, None), &d, Page::EmploymentHistory), "{role} without an employee record");
+        }
     }
 }

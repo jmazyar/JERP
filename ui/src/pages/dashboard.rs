@@ -146,7 +146,13 @@ pub fn Dashboard() -> impl IntoView {
 fn PipelineCard() -> impl IntoView {
     let st = use_app();
     let data = Memo::new(move |_| {
-        st.db.with(|d| d.pipeline_by_stage().into_iter().filter(|r| r.0 != "ClosedLost").collect::<Vec<_>>())
+        // Stages the company does not use are left out while no deal is in them.
+        st.db.with(|d| {
+            d.pipeline_by_stage()
+                .into_iter()
+                .filter(|r| r.0 != "ClosedLost" && (r.2 > 0 || jerp_core::OppStage::parse(&r.0).is_none_or(|s| d.stage_used(s))))
+                .collect::<Vec<_>>()
+        })
     });
     view! {
         <div class="card">
@@ -162,9 +168,11 @@ fn PipelineCard() -> impl IntoView {
                     rows.into_iter()
                         .map(|(stage, value, n)| {
                             let pct = value / max * 100.0;
+                            // The company's names of the pipeline stages.
+                            let label = st.db.with_untracked(|d| d.stage_name(&stage));
                             view! {
                                 <div class="stage-bar">
-                                    <div class="stage-label"><span>{fmt::humanize(&stage)}</span><span class="muted">{format!("{n} · {}", fmt::compact(value, &c))}</span></div>
+                                    <div class="stage-label"><span>{label}</span><span class="muted">{format!("{n} · {}", fmt::compact(value, &c))}</span></div>
                                     <div class="bar-track"><span class={format!("bar-fill s-{}", stage.to_lowercase())} style={format!("width:{pct:.1}%")}></span></div>
                                 </div>
                             }

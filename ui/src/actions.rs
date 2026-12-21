@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use crate::entity::{vid, vnum, vstr};
 use crate::fmt;
-use crate::state::{can_change, can_edit};
+use crate::state::{can_change, can_edit_as};
 
 #[derive(Clone)]
 pub enum ActKind {
@@ -55,21 +55,21 @@ fn confirm(label: &'static str, icon: &'static str, cmd: Command, message: &str)
 
 /// Would the engine let this user do it? (same rules as the engine; opening a
 /// record or a form needs access to its page)
-fn allowed(act: &ActKind, user: &User) -> bool {
+fn allowed(act: &ActKind, user: &User, d: &Database) -> bool {
     let role = user.role;
     match act {
         ActKind::Run(cmd) | ActKind::Confirm { cmd, .. } => match cmd {
-            Command::Save { kind, .. } | Command::Delete { kind, .. } => can_edit(role, *kind),
+            Command::Save { kind, .. } | Command::Delete { kind, .. } => can_edit_as(user, d, *kind),
             _ => cmd.module().is_none_or(|m| role.can(m)),
         },
         ActKind::Payment { .. } => role.can(Module::Finance),
         ActKind::Password { user_id, .. } => role == Role::Admin || user.id == *user_id,
         ActKind::Print { .. } | ActKind::Payslip(_) => true,
-        ActKind::Open { kind, .. } => role.sees(*kind),
+        ActKind::Open { kind, .. } => d.user_sees(user, *kind),
         ActKind::New { kind, prefill } => match kind {
             // For another employee: only who manages people.
-            EntityKind::LeaveRequest | EntityKind::ExpenseClaim => can_change(user, *kind, prefill),
-            _ => can_edit(role, *kind),
+            EntityKind::LeaveRequest | EntityKind::ExpenseClaim => can_change(user, d, *kind, prefill),
+            _ => can_edit_as(user, d, *kind),
         },
         ActKind::Email { .. } | ActKind::Reject { .. } => role.can(EntityKind::Candidate.module()),
         // Offered only to who may (see `for_record`).
@@ -158,16 +158,16 @@ fn finance_actions(kind: EntityKind, v: &Value, d: &Database, status: &str, id: 
                     "Reverse payment",
                     "undo",
                     finance(F::ReversePayment { id, date: today.clone() }),
-                    "A mirror payment is posted today and the invoice or bill is open again (money returned by the bank, a payment booked to the wrong document).",
+                    "A mirror payment is posted today and the invoice or bill is open again (money returned by the bank, a payment booked to the wrong document). A statement line it settled is open again too.",
                 ));
             }
         }
         E::Asset if status == "Active" => {
             let proceeds = vnum(v, "proceeds");
             let (label, message) = if proceeds > 0.0 {
-                ("Sell asset", format!("The asset is sold today for {} (paid into the default bank account, without VAT): its book value goes out and the gain or loss is booked.", fmt::num(proceeds)))
+                ("Sell asset", format!("The asset is sold today for {} (paid into the default bank account, without VAT): the depreciation still due up to this month is charged first, then its book value goes out and the gain or loss is booked.", fmt::num(proceeds)))
             } else {
-                ("Scrap asset", "The asset is scrapped today: its book value is booked as a loss. To sell it, enter the price in Proceeds first.".to_string())
+                ("Scrap asset", "The asset is scrapped today: the depreciation still due up to this month is charged first, then its book value is booked as a loss. To sell it, enter the price in Proceeds first.".to_string())
             };
             a.push(confirm(label, "trash", finance(F::DisposeAsset { id, date: today.clone(), proceeds, tax_code: String::new(), bank_account: String::new() }), &message));
         }
@@ -831,7 +831,7 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
             }
         }
         E::Requisition => match status.as_str() {
-            "Draft" | "Rejected" if can_change(user, kind, v) => {
+            "Draft" | "Rejected" if can_change(user, d, kind, v) => {
                 a.push(run("Submit for approval", "send", true, Command::SubmitRequisition { id }));
             }
             "Submitted" if approver => {
@@ -842,7 +842,7 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
             }
             "Approved" => {
                 a.push(run("Create purchase order", "clipboard", true, Command::OrderRequisition { id }));
-                if can_change(user, kind, v) {
+                if can_change(user, d, kind, v) {
                     a.push(cancel("request"));
                 }
             }
@@ -975,6 +975,6 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
             a.push(act("Open opportunity", "trending-up", false, ActKind::Open { kind: E::Opportunity, id: o }));
         }
     }
-    a.retain(|x| allowed(&x.kind, user));
+    a.retain(|x| allowed(&x.kind, user, d));
     a
 }

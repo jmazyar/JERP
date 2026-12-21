@@ -373,11 +373,14 @@ pub struct Settings {
     pub numbers_restart_yearly: bool,
     /// How approved expense claims are paid out.
     pub expense_payout: ExpensePayout,
-    /// Start fresh and restoring a backup may replace posted books without
-    /// typing the company name to confirm.
+    /// Start fresh, a demo reset and restoring a backup may replace posted
+    /// books without typing the company name to confirm.
     pub allow_start_fresh_with_postings: bool,
     /// Administrators may delete documents attached to posted or paid records.
     pub admins_delete_posted_documents: bool,
+    /// Browser edition (no server): the documents kept in the browser may
+    /// take up to this many MB together (0: as much as the browser allows).
+    pub browser_documents_mb: u32,
     /// E-mail of documents: templates, signature, copies.
     pub mail: crate::automation::MailSettings,
     /// Passwords and two-factor sign-in.
@@ -460,6 +463,8 @@ pub struct ApprovalLimit {
 }
 
 pub const DEFAULT_INVOICE_NUMBER: &str = "INV-{YYYY}-{seq:5}";
+/// See [`Settings::browser_documents_mb`].
+pub const DEFAULT_BROWSER_DOCUMENTS_MB: u32 = 200;
 pub const DEFAULT_CREDIT_NOTE_NUMBER: &str = "CN-{YYYY}-{seq:5}";
 pub const DEFAULT_BILL_NUMBER: &str = "BILL-{YYYY}-{seq:5}";
 pub const DEFAULT_VENDOR_CREDIT_NUMBER: &str = "VC-{YYYY}-{seq:5}";
@@ -513,6 +518,7 @@ impl Default for Settings {
             expense_payout: ExpensePayout::Separately,
             allow_start_fresh_with_postings: false,
             admins_delete_posted_documents: false,
+            browser_documents_mb: DEFAULT_BROWSER_DOCUMENTS_MB,
             mail: Default::default(),
             security: Default::default(),
             jobs: Default::default(),

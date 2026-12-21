@@ -16,6 +16,7 @@ use std::hash::{Hash, Hasher};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::automation::AuditScrub;
 use crate::db::Database;
 use crate::model::*;
 use crate::records::{with_type, Record};
@@ -34,17 +35,44 @@ pub struct Row {
 pub struct Changes {
     pub upserts: Vec<Row>,
     pub deletes: Vec<(String, Id)>,
-    /// New audit entries `(id, json)`.
+    /// New audit entries `(id, json)`, and stored ones that anonymization
+    /// changed (written over the stored entry with the same id).
     pub audit: Vec<(Id, String)>,
     /// The audit log was replaced (backup import, reset): clear it first.
     pub audit_reset: bool,
+    /// Personal data to take out of the stored audit entries that are no
+    /// longer kept in memory: the store finds them with
+    /// [`AuditScrub::needles`], applies [`AuditScrub::apply`] and writes back
+    /// those that changed.
+    pub audit_scrubs: Vec<AuditScrub>,
     /// Settings and counters, when they changed.
     pub meta: Option<String>,
 }
 
 impl Changes {
+    /// What to look for in the stored audit entries for
+    /// [`Changes::audit_scrubs`]: an entry (as JSON) that contains none of
+    /// these stays as it is.
+    pub fn scrub_needles(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.audit_scrubs.iter().flat_map(AuditScrub::needles).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// A stored audit entry (JSON) with [`Changes::audit_scrubs`] applied,
+    /// when they change it.
+    pub fn scrub_stored(&self, data: &str) -> Option<String> {
+        let mut entry: AuditEntry = serde_json::from_str(data).ok()?;
+        let mut changed = false;
+        for s in &self.audit_scrubs {
+            changed |= s.apply(&mut entry);
+        }
+        if changed { serde_json::to_string(&entry).ok() } else { None }
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.upserts.is_empty() && self.deletes.is_empty() && self.audit.is_empty() && !self.audit_reset && self.meta.is_none()
+        self.upserts.is_empty() && self.deletes.is_empty() && self.audit.is_empty() && !self.audit_reset && self.meta.is_none() && self.audit_scrubs.is_empty()
     }
 }
 
@@ -219,23 +247,39 @@ impl Snapshot {
     /// Returns the last audit entry stored afterwards.
     fn audit_changes(&self, db: &Database, ch: &mut Changes) -> Result<Option<(Id, u64)>, String> {
         let log = &db.audit_log;
+        // Entries already stored that anonymization changed (the last stored
+        // one may be among them, so its fingerprint no longer tells).
+        let (scrubbed, scrubs) = db.audit_scrubs();
         let start = match self.audit_last {
             None if self.stored => Some(0), // the stored log is empty: just append
             None => None,
             Some((last, f)) => log
                 .iter()
                 .rposition(|a| a.id == last)
-                .filter(|p| serde_json::to_string(&log[*p]).map(|s| fingerprint(&s) == f).unwrap_or(false))
+                .filter(|p| scrubbed.contains(&last) || serde_json::to_string(&log[*p]).map(|s| fingerprint(&s) == f).unwrap_or(false))
                 .map(|p| p + 1),
         };
         ch.audit_reset = start.is_none();
+        if let Some(start) = start.filter(|_| !scrubs.is_empty()) {
+            for a in log[..start].iter().filter(|a| scrubbed.contains(&a.id)) {
+                ch.audit.push((a.id, serde_json::to_string(a).map_err(|e| e.to_string())?));
+            }
+            ch.audit_scrubs = scrubs.to_vec();
+        }
+        let rewritten = ch.audit.len();
         for a in &log[start.unwrap_or(0)..] {
             ch.audit.push((a.id, serde_json::to_string(a).map_err(|e| e.to_string())?));
         }
-        Ok(match ch.audit.last() {
+        Ok(match ch.audit[rewritten..].last() {
             Some((id, s)) => Some((*id, fingerprint(s))),
             None if ch.audit_reset => None,
-            None => self.audit_last,
+            // Only rewritten entries: the newest stored one may be among them.
+            None => match (self.audit_last, log.last()) {
+                (Some((last, _)), Some(a)) if a.id == last && rewritten > 0 => {
+                    Some((a.id, fingerprint(&serde_json::to_string(a).map_err(|e| e.to_string())?)))
+                }
+                (kept, _) => kept,
+            },
         })
     }
 
@@ -290,7 +334,7 @@ mod tests {
             Command::Save { kind: EntityKind::Customer, record: serde_json::json!({"name": "New"}) },
             Command::Delete { kind: EntityKind::Comment, id: db.comments[0].id },
             Command::CloseBooks { until: "2026-06-30".into() },
-            Command::ResetDemo,
+            Command::ResetDemo { confirm: db.settings.company_name.clone() },
         ];
         for cmd in cmds {
             let label = cmd.label();

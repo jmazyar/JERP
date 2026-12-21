@@ -1308,12 +1308,19 @@ impl Database {
         }
         // Each item's share; the last one takes what rounding leaves.
         let mut in_stock: BTreeMap<Id, f64> = BTreeMap::new();
+        // What came in of each product on the chosen receipts: the part of it
+        // still on hand (once for the product, however many lines bring it).
+        let mut came: BTreeMap<Id, f64> = BTreeMap::new();
+        for item in &items {
+            *came.entry(item.0).or_default() += item.1;
+        }
         let mut given = 0.0;
         for (k, item) in items.iter().enumerate() {
             let share = if k + 1 == items.len() { money::add(total, -given) } else { money::prorate(total, weight(item), all) };
             given = money::add(given, share);
             let on = self.on_hand(item.0, None);
-            let part = if item.1 > 0.0 { on.clamp(0.0, item.1) / item.1 } else { 0.0 };
+            let received = came.get(&item.0).copied().unwrap_or(0.0);
+            let part = if received > 0.0 { on.clamp(0.0, received) / received } else { 0.0 };
             *in_stock.entry(item.0).or_default() += round2(share * part);
         }
         let mut to_stock = 0.0;

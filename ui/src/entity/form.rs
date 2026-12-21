@@ -122,14 +122,23 @@ pub(super) fn field_view(f: Field, rec: RwSignal<Value>, st: AppState, kind: Ent
         }
         FieldKind::Select(opts) => {
             let cur = initial.as_str().unwrap_or("").to_string();
+            // A deal's stage: the company's names, without the stages it does
+            // not use (unless the deal is in one).
+            let stages = kind == EntityKind::Opportunity && key == "stage";
+            let name = move |o: &str| if stages { st.db.with_untracked(|d| d.stage_name(o)) } else { fmt::humanize(o) };
+            let shown = move |o: &str| !stages || st.db.with_untracked(|d| jerp_core::OppStage::parse(o).is_none_or(|s| d.stage_used(s)));
             // values set by workflows (e.g. a converted lead) are shown even if not selectable
             let extra = (!cur.is_empty() && !opts.contains(&cur.as_str())).then(|| {
-                let c = cur.clone();
-                view! { <option value={c.clone()} prop:selected=true>{fmt::humanize(&c)}</option> }
+                let (c, text) = (cur.clone(), name(cur.as_str()));
+                view! { <option value=c prop:selected=true>{text}</option> }
             });
             let options = opts
                 .iter()
-                .map(|o| view! { <option value={*o} prop:selected={cur == *o}>{fmt::humanize(o)}</option> })
+                .filter(|o| **o == cur.as_str() || shown(**o))
+                .map(|o| {
+                    let text = name(*o);
+                    view! { <option value={*o} prop:selected={cur == *o}>{text}</option> }
+                })
                 .collect_view();
             view! {
                 <select disabled=disabled on:change=move |ev| set(rec, key, Value::String(event_target_value(&ev)))>

@@ -11,6 +11,7 @@ pub mod finance_settings;
 pub mod hiring;
 pub mod integrity;
 pub mod ledger_reports;
+pub mod me;
 pub mod payroll;
 pub mod ops;
 pub mod people;

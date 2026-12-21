@@ -393,6 +393,55 @@ pub fn pending(d: &Database, user: &User) -> Vec<Pending> {
     v
 }
 
+/// The approved expense claims waiting to be paid out: their ids and total.
+fn claims_to_pay(d: &Database) -> (Vec<Id>, f64) {
+    let claims = d.expense_claims.iter().filter(|c| c.to_pay());
+    claims.fold((Vec::new(), 0.0), |(mut ids, total), c| {
+        ids.push(c.id);
+        (ids, jerp_core::money::add(total, c.amount))
+    })
+}
+
+/// "Pay all approved claims" (Expenses and Approvals pages): shown to who may
+/// pay (finance) while approved claims wait. The dialog names how many and
+/// the total; exactly those claims are paid, not ones approved meanwhile.
+pub fn pay_claims_button(st: crate::state::AppState) -> impl IntoView {
+    let waiting = Memo::new(move |_| st.db.with(claims_to_pay));
+    let click = move |_| {
+        let (ids, total) = waiting.get_untracked();
+        if ids.is_empty() {
+            return;
+        }
+        let (cur, with_salaries) = st.db.with_untracked(|d| (d.settings.currency.clone(), d.settings.expense_payout == jerp_core::ExpensePayout::WithSalaries));
+        let n = ids.len();
+        let note = if with_salaries { " The company usually pays claims with the next salary payment; these are paid now instead." } else { "" };
+        st.modal.set(Some(crate::state::Modal::Confirm {
+            title: format!("Pay {}?", fmt::count(n, "approved expense claim", "approved expense claims")),
+            message: format!(
+                "Pays {} with {} in total to the employees from the bank account today (employee reimbursements against the bank).{note}",
+                fmt::count(n, "claim", "claims"),
+                fmt::money(total, &cur)
+            ),
+            confirm: "Pay all".into(),
+            cmd: Command::PayExpenses { ids, date: String::new() },
+            base: api::rev(),
+            danger: false,
+            then: None,
+        }));
+    };
+    move || {
+        let n = waiting.with(|(ids, _)| ids.len());
+        (n > 0 && st.can(jerp_core::Module::Finance)).then(|| {
+            view! {
+                <button class="btn ghost" disabled=move || st.busy.get() on:click=click title="Pay every approved expense claim that is waiting, from the bank account">
+                    <Icon name="wallet"/>
+                    <span>{format!("Pay all approved claims ({n})")}</span>
+                </button>
+            }
+        })
+    }
+}
+
 #[component]
 pub fn ApprovalsPage() -> impl IntoView {
     let st = use_app();
@@ -414,7 +463,9 @@ pub fn ApprovalsPage() -> impl IntoView {
 
     view! {
         <div class="page">
-            <PageHeader title="Approvals" icon="check-circle" subtitle="Everything waiting for a decision: time off, expenses, hours, purchase requests and job offers."/>
+            <PageHeader title="Approvals" icon="check-circle" subtitle="Everything waiting for a decision: time off, expenses, hours, purchase requests and job offers.">
+                {pay_claims_button(st)}
+            </PageHeader>
             {move || {
                 let list = items.get();
                 if list.is_empty() {

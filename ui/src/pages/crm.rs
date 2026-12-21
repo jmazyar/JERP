@@ -171,7 +171,20 @@ pub fn ForecastPage() -> impl IntoView {
     });
     let owners = Memo::new(move |_| st.db.with(|d| d.sales_by_owner(&t3)));
     let sources = Memo::new(move |_| st.db.with(|d| d.leads_by_source()));
-    let stages = Memo::new(move |_| st.db.with(|d| d.pipeline_by_stage()));
+    // Stages the company does not use are left out while no deal is in them.
+    let stages = Memo::new(move |_| {
+        st.db.with(|d| d.pipeline_by_stage().into_iter().filter(|r| r.2 > 0 || jerp_core::OppStage::parse(&r.0).is_none_or(|s| d.stage_used(s))).collect::<Vec<_>>())
+    });
+    let categories = Memo::new(move |_| {
+        st.db.with(|d| {
+            let name = |s: jerp_core::OppStage| d.stage_label(s).to_lowercase();
+            format!(
+                "Commit = {}, best case = {}, pipeline = earlier stages. Open deals past their close date count in the current month.",
+                name(jerp_core::OppStage::Negotiation),
+                name(jerp_core::OppStage::Proposal)
+            )
+        })
+    });
     let cur = move || st.currency();
     let year = today.get(..4).unwrap_or("2026").to_string();
     let quotas = Memo::new(move |_| st.db.with(|d| d.quota_rows(&year)));
@@ -283,9 +296,11 @@ pub fn ForecastPage() -> impl IntoView {
         rs.into_iter()
             .map(|(stage, value, n)| {
                 let pct = value / max * 100.0;
+                // The company's names of the pipeline stages.
+                let label = st.db.with_untracked(|d| d.stage_name(&stage));
                 view! {
                     <div class="stage-bar">
-                        <div class="stage-label"><span>{fmt::humanize(&stage)}</span><span class="muted">{format!("{n} · {}", fmt::compact(value, &c))}</span></div>
+                        <div class="stage-label"><span>{label}</span><span class="muted">{format!("{n} · {}", fmt::compact(value, &c))}</span></div>
                         <div class="bar-track"><span class={format!("bar-fill s-{}", stage.to_lowercase())} style={format!("width:{pct:.1}%")}></span></div>
                     </div>
                 }
@@ -339,7 +354,7 @@ pub fn ForecastPage() -> impl IntoView {
                         </div>
                     </div>
                     <div class="chart" inner_html=move || forecast(&rows.get(), &cur())></div>
-                    <p class="muted small">"Commit = negotiation, best case = proposal, pipeline = earlier stages. Open deals past their close date count in the current month."</p>
+                    <p class="muted small">{move || categories.get()}</p>
                 </div>
                 <div class="card">
                     <div class="card-head"><h3>"Pipeline by stage"</h3></div>

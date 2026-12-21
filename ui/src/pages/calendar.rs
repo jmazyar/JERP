@@ -207,8 +207,14 @@ pub fn CalendarPage() -> impl IntoView {
     let st = use_app();
     let today = api::today();
     let month = RwSignal::new(today.get(..7).unwrap_or("2026-01").to_string());
-    // Interviewers outside recruiting see their own interviews.
-    let shown = move |l: Layer| st.can(l.module()) || (l == Layer::Recruiting && st.allows(Page::Interviews));
+    // Interviewers outside recruiting see their own interviews; every
+    // employee who and when colleagues are away (as `Absent`, unless they
+    // may know why) and their own time off with its type.
+    let employee = st.user.with_untracked(|u| u.as_ref().is_some_and(|u| u.employee_id.is_some()));
+    let shown = move |l: Layer| st.can(l.module()) || (l == Layer::Recruiting && st.allows(Page::Interviews)) || (l == Layer::People && employee);
+    // Without HR, of time off only one's own opens (a colleague's is just shown).
+    let all_leave = st.user.with_untracked(|u| u.as_ref().is_some_and(|u| u.role.sees(EntityKind::LeaveRequest)));
+    let opens = move |e: &Event| e.kind != EntityKind::LeaveRequest || all_leave || e.mine;
     let layers = RwSignal::new(Layer::ALL.iter().copied().filter(|l| shown(*l)).collect::<Vec<_>>());
     let only_mine = RwSignal::new(false);
     let selected = RwSignal::new(today.clone());
@@ -282,10 +288,10 @@ pub fn CalendarPage() -> impl IntoView {
                         // The button gives keyboard access; its click bubbles to the day.
                         <button type="button" class="cal-num" aria-label=label aria-pressed=is_selected>{num.to_string()}</button>
                         {list.into_iter().take(3).map(|e| {
-                            let (k, id) = (e.kind, e.id);
+                            let (k, id, link) = (e.kind, e.id, opens(&e));
                             view! {
                                 <button class={format!("cal-event {}", e.tone)} title=e.title.clone()
-                                    on:click=move |ev| { ev.stop_propagation(); st.open(k, id); }>
+                                    on:click=move |ev| { ev.stop_propagation(); if link { st.open(k, id); } }>
                                     {(!e.time.is_empty()).then(|| view! { <b>{e.time.clone()}</b> })}
                                     {e.title.clone()}
                                 </button>
@@ -309,10 +315,10 @@ pub fn CalendarPage() -> impl IntoView {
                     view! { <p class="muted pad">"Nothing scheduled."</p> }.into_any()
                 } else {
                     list.into_iter().map(|e| {
-                        let (k, id) = (e.kind, e.id);
+                        let (k, id, link) = (e.kind, e.id, opens(&e));
                         let icon = jerp_core::meta(k).icon;
                         view! {
-                            <button class="agenda-item" on:click=move |_| st.open(k, id)>
+                            <button class="agenda-item" on:click=move |_| { if link { st.open(k, id); } }>
                                 <span class={format!("dot {}", e.tone)}></span>
                                 <Icon name=icon/>
                                 <span class="agenda-title">{e.title.clone()}</span>

@@ -9,8 +9,9 @@
 //!
 //! Documents (a CV, a contract) travel next to the command that attaches
 //! them, as base64 texts. The company server and the desktop app store their
-//! contents; the browser edition keeps them only in memory, until the page is
-//! reloaded or closed (`localStorage` holds a few MB at most).
+//! contents; the browser edition keeps them in the browser's IndexedDB
+//! (`localStorage` holds a few MB at most; see [`crate::local_files`]), or
+//! in memory until the page is closed where it cannot.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -147,8 +148,8 @@ thread_local! {
     /// Goes up with every sign-in and sign-out: replies to requests sent
     /// before are not shown (they belong to another user's screen).
     static SESSION: Cell<u64> = const { Cell::new(0) };
-    /// Browser edition: the contents of documents, by fingerprint, until the
-    /// page is closed.
+    /// Browser edition: the contents of documents of this session, by
+    /// fingerprint (also stored in IndexedDB, see [`crate::local_files`]).
     static LOCAL_FILES: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
 }
 
@@ -596,13 +597,17 @@ pub async fn exec(user: String, cmd: Command, base: Option<u64>, audit_after: Id
 }
 
 /// Browser edition: run the command on the newest stored data and store the
-/// result. Documents are checked like on a server and kept in memory.
+/// result. Documents are checked like on a server and kept in the browser,
+/// up to the size the company settings allow.
 fn exec_local(mut env: Envelope, files: Vec<Vec<u8>>) -> Result<(Outcome, Database), String> {
     catch_up()?;
     let received = receive_files(&mut env.cmd, files, &FileLimits::default())?;
     LOCAL.with(|l| {
         let mut guard = l.borrow_mut();
         let db = guard.get_or_insert_with(|| Database::demo(&today()));
+        if !received.is_empty() {
+            browser_room(db, &received)?;
+        }
         let before = db.clone();
         let (outcome, undo) = db.execute_undoable(env)?;
         let released = released_files(undo.before(), db);
@@ -610,6 +615,7 @@ fn exec_local(mut env: Envelope, files: Vec<Vec<u8>>) -> Result<(Outcome, Databa
             *db = before; // keep memory and storage in step
             return Err(e);
         }
+        let to_store: Vec<(String, Vec<u8>)> = received.iter().map(|c| (c.sha256.clone(), c.bytes.clone())).collect();
         LOCAL_FILES.with(|f| {
             let mut f = f.borrow_mut();
             for sha in &released {
@@ -619,8 +625,34 @@ fn exec_local(mut env: Envelope, files: Vec<Vec<u8>>) -> Result<(Outcome, Databa
                 f.insert(c.sha256, c.bytes);
             }
         });
+        crate::local_files::keep(to_store, released);
         Ok((outcome, db.clone()))
     })
+}
+
+/// Browser edition: do new documents fit within the size the company
+/// settings allow for documents kept in the browser?
+fn browser_room(db: &Database, received: &[jerp_core::files::FileContent]) -> Result<(), String> {
+    let cap = u64::from(db.settings.browser_documents_mb) * 1_000_000;
+    if cap == 0 {
+        return Ok(());
+    }
+    let mut kept: HashMap<&str, u64> = HashMap::new();
+    for a in db.attachments.iter() {
+        kept.insert(a.sha256.as_str(), a.size);
+    }
+    let used: u64 = kept.values().sum();
+    let new: u64 = received.iter().filter(|c| !kept.contains_key(c.sha256.as_str())).map(|c| c.bytes.len() as u64).sum();
+    if used + new <= cap {
+        return Ok(());
+    }
+    let mb = |b: u64| b.div_ceil(1_000_000);
+    Err(format!(
+        "Not enough room for documents in this browser: they take {} MB of the {} MB allowed, and this upload needs {} MB more. Delete documents you no longer need, raise the limit in Company settings (Documents kept in this browser), or use the desktop app or a company server.",
+        mb(used),
+        db.settings.browser_documents_mb,
+        mb(new)
+    ))
 }
 
 /// How large documents may be (the company server says; elsewhere the defaults).
@@ -631,12 +663,15 @@ pub async fn upload_limits() -> FileLimits {
     call("upload_limits", &[]).await.ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-/// Where documents are kept, when it needs saying: the browser edition keeps
-/// them only until the page is closed.
-pub fn documents_note() -> Option<&'static str> {
-    (!remote()).then_some(
-        "This browser edition keeps documents only until the page is reloaded or closed. Use the desktop app or a company server to keep them.",
-    )
+/// Where documents are kept, when it needs saying: the browser edition
+/// stores them in the browser, and says so only when it cannot (no
+/// IndexedDB, or the browser's storage is full).
+pub fn documents_note() -> Option<String> {
+    if remote() {
+        return None;
+    }
+    crate::local_files::probe();
+    crate::local_files::note()
 }
 
 /// Read a file the user picked.
@@ -646,7 +681,7 @@ pub async fn read_bytes(file: &web_sys::File) -> Result<Vec<u8>, String> {
 }
 
 /// Download a document. Server: from `files/<id>` (the browser saves it).
-/// Desktop: saved to the Downloads folder. Browser edition: from memory.
+/// Desktop: saved to the Downloads folder. Browser edition: from memory or IndexedDB.
 pub async fn download_document(a: &Attachment) -> Result<String, String> {
     if is_tauri() {
         let path = invoke("save_attachment", &[("id", a.id.to_string())]).await?;
@@ -656,9 +691,13 @@ pub async fn download_document(a: &Attachment) -> Result<String, String> {
         click_link(&format!("files/{}", a.id), &a.name)?;
         return Ok(format!("Downloading {}", a.name));
     }
-    let bytes = LOCAL_FILES
-        .with(|f| f.borrow().get(&a.sha256).cloned())
-        .ok_or("This file is no longer in this browser: the browser edition keeps documents only until the page is reloaded or closed.")?;
+    let here = LOCAL_FILES.with(|f| f.borrow().get(&a.sha256).cloned());
+    let bytes = match here {
+        Some(b) => b,
+        None => crate::local_files::get(&a.sha256).await.ok_or(
+            "This file is not stored in this browser: it was uploaded in a session whose documents could not be kept (storage full, or a private window), or the browser's site data was cleared.",
+        )?,
+    };
     let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(&bytes[..]));
     let opts = web_sys::BlobPropertyBag::new();
     opts.set_type(&a.mime);

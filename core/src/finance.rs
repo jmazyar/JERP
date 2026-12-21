@@ -125,6 +125,11 @@ impl Database {
         if reopening && !self.user_by_name(&ctx.user).is_some_and(|u| u.role == Role::Admin) {
             return Err("Only an administrator can reopen a closed period".into());
         }
+        // A closed fiscal year's result is in retained earnings: postings in
+        // it would stay out of that. Its closing is taken back first.
+        if let Some(y) = self.settings.finance.year_ends.iter().filter(|y| until < y.end.as_str()).max_by_key(|y| y.year) {
+            return Err(format!("Fiscal year {} is closed (up to {}): reopen the fiscal year first", y.year, y.end));
+        }
         if !reopening {
             // Drafts in the period could never be posted afterwards.
             let closes = |date: &str| parse_date(date).is_some_and(|d| fmt_iso(d).as_str() <= until);
@@ -617,32 +622,7 @@ impl Database {
         }
         let mut by_accounts: std::collections::BTreeMap<(Id, Id), f64> = std::collections::BTreeMap::new();
         for a in self.assets.iter_mut() {
-            let bought = AccountingPeriod::of_date(&a.purchase_date);
-            let last = AccountingPeriod::parse(&a.last_depreciation_period);
-            if a.status != AssetStatus::Active || bought.is_some_and(|p| p > month) || last.is_some_and(|p| p >= month) {
-                continue;
-            }
-            let remaining = round2(a.cost - a.salvage_value - a.accumulated_depreciation);
-            if remaining <= 0.004 {
-                continue;
-            }
-            // Months in use so far, the purchase month included.
-            let age = bought.map_or(1, |b| month.months_since(b) + 1);
-            let monthly = a.monthly_depreciation();
-            let months = match last {
-                Some(l) => month.months_since(l),
-                None if a.accumulated_depreciation == 0.0 => age,
-                // Taken over with earlier depreciation: that covers as many
-                // months as it amounts to; the months since are charged now.
-                None if monthly > 0.0 => (age - ((a.accumulated_depreciation + 0.005) / monthly).floor() as i64).max(1),
-                None => 1,
-            };
-            // The last month takes the rest, with the cents lost to rounding.
-            let amount = if age >= i64::from(a.useful_life_months) {
-                remaining
-            } else {
-                round2(monthly * months as f64).min(remaining)
-            };
+            let Some(amount) = depreciation_due(a, month) else { continue };
             a.accumulated_depreciation = round2(a.accumulated_depreciation + amount);
             a.last_depreciation_period = period.to_string();
             total = money::add(total, amount);
@@ -663,4 +643,32 @@ impl Database {
         self.post_je(&period_end(period), &format!("Depreciation {period}"), "Assets", &format!("DEP-{period}"), lines)?;
         Ok(Outcome::new(format!("Depreciation for {period}: {count} assets, {total:.2}"), Some(EntityKind::Asset), None))
     }
+}
+
+/// The depreciation `a` is due for all months since its last run (or since
+/// its purchase) up to `month`; `None` when it has nothing left to charge.
+pub(crate) fn depreciation_due(a: &Asset, month: AccountingPeriod) -> Option<f64> {
+    let bought = AccountingPeriod::of_date(&a.purchase_date);
+    let last = AccountingPeriod::parse(&a.last_depreciation_period);
+    if a.status != AssetStatus::Active || bought.is_some_and(|p| p > month) || last.is_some_and(|p| p >= month) {
+        return None;
+    }
+    let remaining = round2(a.cost - a.salvage_value - a.accumulated_depreciation);
+    if remaining <= 0.004 {
+        return None;
+    }
+    // Months in use so far, the purchase month included.
+    let age = bought.map_or(1, |b| month.months_since(b) + 1);
+    let monthly = a.monthly_depreciation();
+    let months = match last {
+        Some(l) => month.months_since(l),
+        None if a.accumulated_depreciation == 0.0 => age,
+        // Taken over with earlier depreciation: that covers as many
+        // months as it amounts to; the months since are charged now.
+        None if monthly > 0.0 => (age - ((a.accumulated_depreciation + 0.005) / monthly).floor() as i64).max(1),
+        None => 1,
+    };
+    // The last month takes the rest, with the cents lost to rounding.
+    let amount = if age >= i64::from(a.useful_life_months) { remaining } else { round2(monthly * months as f64).min(remaining) };
+    Some(amount)
 }

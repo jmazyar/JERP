@@ -135,7 +135,9 @@ async fn read(app: App, kind: &str, id: Option<Id>, q: &HashMap<String, String>,
         let Some(user) = app.session_user(&data.db, token.as_deref(), false) else {
             return answer(StatusCode::UNAUTHORIZED, "Send Authorization: Bearer <API token>, or sign in".into());
         };
-        if !user.role.sees(kind) {
+        // The role's kinds, and the user's own records through self-service;
+        // the view below leaves out every record they may not see.
+        if !data.db.user_sees(&user, kind) {
             return answer(StatusCode::FORBIDDEN, format!("The role {} cannot see this kind of record", user.role));
         }
         // What the user's screen would get: hidden fields and records left out.

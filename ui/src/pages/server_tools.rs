@@ -376,7 +376,7 @@ pub fn TokensCard() -> impl IntoView {
             .filter(|u| u.active)
             .map(|u| (u.id, if u.full_name.trim().is_empty() { u.username.clone() } else { format!("{} ({})", u.full_name, u.username) }))
             .collect();
-        list.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        list.sort_by_key(|u| u.1.to_lowercase());
         list
     });
     let options = users.into_iter().map(|(id, n)| view! { <option value=id.to_string()>{n}</option> }).collect_view();

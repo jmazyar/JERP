@@ -97,7 +97,7 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::ImportPayroll { .. }
         | C::PayPayroll { .. }
         | C::UndoPayroll { .. }
-        | C::ResetDemo
+        | C::ResetDemo { .. }
         | C::ClearAll { .. }
         | C::Import { .. }
         // Sent twice by accident, the customer would get it twice.

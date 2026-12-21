@@ -24,9 +24,25 @@ Salary, job title, department, manager, contract, hours, working days and annual
 - A change that has started shows on the employee at once; one still ahead applies on its day.
 - Managers see the history of their team without the salaries.
 
+### My HR (self-service)
+
+Every user linked to an employee (**Users & roles**) opens **Me → My HR**, whatever their role: a salesperson, a warehouse worker or a recruiter keeps their own HR records like everybody else.
+
+- **Request time off** and see the balance of each type, sick days and overtime.
+- **New expense claim**: receipts, mileage and per diem, with the receipt attached under *Documents*.
+- **Record time**, when working time is recorded at all.
+- **My payslips**: the employee's own payslips, to view and print.
+- **My training & certificates**, and the documents on their own employee record.
+- **My contact details**: phone, address and emergency contact. Name, job, pay and bank details stay with HR.
+- **Employment history**: the employee's own contract changes, to read (opening one shows it read-only; HR keeps them).
+
+On their own records employees also see the **history** of changes (with what they may not see hidden) and write **comments**, for example to ask about a request or an expense claim. The **Calendar** shows every employee the *Time off* layer: their own time off with its type, colleagues' as *Absent* (unless they may know why, see below).
+
+Each list shows the employee's own records only, and the engine refuses anything for somebody else. Approving, rejecting and paying stay with managers, HR and finance. Roles without Human resources also get **Time off**, **Expenses**, **Working time** and **Training & certificates** under *People*, with their own records and colleagues' absences as *Absent*. An administrator can switch self-service off, or its time off, expenses or working time, under [Company settings → People](administration.md#people); roles with Human resources keep these pages either way.
+
 ### Who sees what about colleagues
 
-- **Salaries, bank details and payslips**: only HR, accountants (payroll) and administrators. Managers do not see them. When a manager saves an employee, these fields are left out of the form and stay as they are.
+- **Salaries, bank details and payslips**: only HR, accountants (payroll) and administrators. Managers do not see them. When a manager saves an employee, these fields are left out of the form and stay as they are. Every employee sees their own payslips ([My HR](#my-hr-self-service)).
 - **Birth date, address, emergency contact, notes and reasons for time off**: HR, administrators, the employee, and a manager for the people of their team (everyone who reports to them, directly or through others).
 - **Time off**: everybody sees who is away and when, so calendars keep working. The type of a vacation is visible to all. Any other type (sick, unpaid, parental, other) shows as **Absent**, except to HR, payroll, administrators, the employee and whoever they report to.
 - **Expense claims**: employees see their own, managers those of their team, HR, accountants and administrators all of them. Managers approve and change only their team's claims.
@@ -82,7 +98,7 @@ The dashboard and the page warn about certificates that run out within the days 
    If the company requires receipts, claims with a receipt above the set amount can only be approved with the receipt attached under *Documents*.
 2. The approver clicks **Approve**, which books the expense and the amount owed to the employee (*6300 Travel and expenses* against *2400 Employee reimbursements*), or **Reject**.
 3. The employee gets the money back. **Company settings → Approved expense claims are paid** decides how:
-   - **Separately** (the default): finance clicks **Pay out** on the approved claim. JERP registers a payment from the bank account to the employee (reimbursements against the bank), which bank reconciliation can match.
+   - **Separately** (the default): finance clicks **Pay out** on the approved claim. JERP registers a payment from the bank account to the employee (reimbursements against the bank), which bank reconciliation can match. **Pay all approved claims** on the Expenses and Approvals pages (shown to finance while claims wait) pays every waiting claim in one go: the dialog shows how many and the total first, and only those claims are paid, not ones approved while it was open.
    - **With the next salary payment**: **Pay salaries** pays the approved claims dated up to the end of that month together with the net salaries, and the salary payment file lists each claim as a transfer to the employee's bank account. **Pay out** still pays a single claim at once (for a leaver, say).
 
    A paid claim shows the status *Paid* and the date in **Paid on**; its documents (receipts) are then kept with the books.
@@ -274,7 +290,7 @@ Not only candidates have documents. The side panel of **candidates, employees, c
 - **Who sees documents**: everybody whose role may see the record, with these exceptions. An employee's documents (contract, certificates) are visible to the employee, HR and the managers of their team only. The documents of a leave request or expense claim are visible to whoever attached them, HR and the managers of the employee's team (expense receipts also to finance). Invoice documents are visible to finance and sales.
 - Deleting a record deletes its documents. **Data integrity** reports any document whose record is gone.
 
-Where the files are kept depends on the edition: on a company server in its PostgreSQL database, in the desktop app in its local database file. The plain browser edition keeps documents only until the page is reloaded or closed, and says so under the section.
+Where the files are kept depends on the edition: on a company server in its PostgreSQL database, in the desktop app in its local database file. The plain browser edition stores them in the browser itself (its IndexedDB), so they stay after a reload, up to **Company settings → Documents kept in this browser** (200 MB by default; 0: as much as the browser allows); an upload that would go above it is refused with a message. Where the browser does not allow this (some private windows) or its storage is full, documents are kept only until the page is reloaded or closed, and the section says so. Clearing the browser's site data deletes them.
 
 ### Move candidates through the pipeline
 
@@ -319,7 +335,7 @@ Click **Disqualify** on the candidate and choose a reason (dragging a card onto 
 ### Candidate privacy
 
 - Applicants agree to the privacy notice on the careers page. The date is stored as **Consent on**.
-- **Anonymize** on a candidate removes their name, contact details, résumé, cover letter, answers, notes and logged e-mails for good, and deletes all their uploaded documents (CV, certificates …) with the files. Stage, source, dates and scores stay, so the statistics stay correct. The audit log calls candidates by number (*Candidate #12*), so no name is left there either.
+- **Anonymize** on a candidate removes their name, contact details, résumé, cover letter, answers, notes and logged e-mails for good, and deletes all their uploaded documents (CV, certificates …) with the files. Stage, source, dates and scores stay, so the statistics stay correct. The audit log calls candidates by number (*Candidate #12*), and the values earlier entries recorded (the candidate's changed fields, offer terms, interview feedback, comments, and their name, e-mail and phone anywhere) become *(anonymized)*, so no name is left there either; the entries themselves (who, when, what kind of change) stay.
 - Set **Keep rejected candidates (months)** in **Company settings** (default 12, at most 1200). **Recruiting reports → Candidate privacy** shows how many rejected candidates are older than that and anonymizes them all with **Anonymize now**, which deletes their documents too.
 - Hired candidates are never anonymized: their data lives on in the employee record.
 

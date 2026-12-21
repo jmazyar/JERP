@@ -13,6 +13,7 @@ mod entity;
 mod fmt;
 mod focus;
 mod icons;
+mod local_files;
 mod modals;
 mod pages;
 mod state;

@@ -249,6 +249,7 @@ pub fn EntityPage(
                     </button>
                 })}
                 {(kind == EntityKind::Bill && creatable).then(|| crate::einvoice::import_button(st))}
+                {(kind == EntityKind::ExpenseClaim).then(|| crate::pages::ops::pay_claims_button(st))}
                 {creatable.then(|| view! {
                     <button class="btn primary" on:click=new_click>
                         <Icon name="plus"/>
@@ -294,12 +295,14 @@ pub fn EntityPage(
                                         let s2 = s.clone();
                                         let s3 = s.clone();
                                         let s4 = s.clone();
+                                        // Deals: the company's names of the pipeline stages.
+                                        let label = if kind == EntityKind::Opportunity { st.db.with_untracked(|d| d.stage_name(&s)) } else { fmt::humanize(&s) };
                                         view! {
                                             <button
                                                 class=move || if chip.with(|c| *c == s2) { "chip active" } else { "chip" }
                                                 aria-pressed=move || if chip.with(|c| *c == s4) { "true" } else { "false" }
                                                 on:click=move |_| { chip.set(s3.clone()); page_no.set(0); }
-                                            >{fmt::humanize(&s)}</button>
+                                            >{label}</button>
                                         }
                                     })
                                     .collect_view();

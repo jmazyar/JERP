@@ -602,6 +602,17 @@ pub fn PeopleSettings(settings: RwSignal<Settings>) -> impl IntoView {
             {toggle("Reclaim the VAT of expenses", "The VAT entered on a claim is booked as input VAT; the expense account gets the net amount.",
                 |x| x.hr.expense_vat_reclaim, |x, v| x.hr.expense_vat_reclaim = v)}
         </div>
+        <div class="card">
+            <div class="card-head"><h3>"People: self-service"</h3></div>
+            {toggle("Self-service for all employees", "Every user linked to an employee gets My HR, whatever their role: their own payslips, certificates and contact details, and what is switched on below. Never anything of colleagues. Off: only roles with Human resources.",
+                |x| x.hr.self_service, |x, v| x.hr.self_service = v)}
+            {toggle("Request time off", "Employees request their own time off and see their balances.",
+                |x| x.hr.self_service_leave, |x, v| x.hr.self_service_leave = v)}
+            {toggle("File expense claims", "Employees file their own receipts, mileage and per diem, with the documents.",
+                |x| x.hr.self_service_expenses, |x, v| x.hr.self_service_expenses = v)}
+            {toggle("Record working time", "Employees record their own hours (when working time is recorded at all, see above).",
+                |x| x.hr.self_service_time, |x, v| x.hr.self_service_time = v)}
+        </div>
     }
 }
 
@@ -647,7 +658,7 @@ fn LeavePolicies(settings: RwSignal<Settings>) -> impl IntoView {
                     .map(|(a, name)| view! { <option value=a.as_str() prop:selected={p.accrual == a}>{name}</option> })
                     .collect_view();
                 view! {
-                    <div class="limit-row">
+                    <div class="limit-row policy-row">
                         <label class="field">
                             <span class="label">"Type"</span>
                             <select on:change=move |ev| { if let Some(k) = LeaveKind::parse(&event_target_value(&ev)) { change(i, &|p| p.kind = k); } }>{kinds}</select>

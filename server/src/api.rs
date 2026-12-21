@@ -457,7 +457,8 @@ async fn history(app: &App, kind: &str, id: &str, token: Option<&str>) -> Respon
     };
     let allowed = {
         let data = app.data.read().await;
-        app.session_user(&data.db, token, true).is_some_and(|u| u.role.sees(kind))
+        // Their own records too, through self-service (time off, expenses …).
+        app.session_user(&data.db, token, true).is_some_and(|u| data.db.may_open_record(&u, kind, id))
     };
     if !allowed {
         return reply(Err((StatusCode::FORBIDDEN, "Your role cannot see this record".into())), 0, None);

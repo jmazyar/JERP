@@ -41,7 +41,8 @@ The **customer** and **hourly rate** of a project are changed by its project man
 **Calendar** shows one month with everything that has a date: meetings, calls and to-dos, interviews, approved time off, task and case due dates, planned maintenance and contract end dates.
 
 - Use **‹ ›** to change month and **Today** to come back.
-- The coloured chips switch layers on and off (*Sales & contracts*, *Service*, *People*, *Projects*, *Maintenance*). **Only mine** shows your own items.
+- The coloured chips switch layers on and off (*Sales & contracts*, *Service*, *Time off*, *Projects*, *Maintenance*). **Only mine** shows your own items.
+- Every user linked to an employee gets the *Time off* layer: their own time off with its type, and colleagues' as *Absent* unless they may know why (HR, payroll and the people they report to). Without Human resources only one's own time off opens from the calendar.
 - Click a day to see its agenda on the right; click an entry to open it. **New meeting** creates a meeting on the selected day.
 
 ### Approvals

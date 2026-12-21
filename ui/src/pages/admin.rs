@@ -150,10 +150,24 @@ pub fn SettingsPage() -> impl IntoView {
                         </select>
                     </label>
                 </div>
-                {toggle("Start fresh and restore without typing the company name", "Off: once the books hold postings (other than the untouched demo company), Start fresh and restoring a backup ask the administrator to type the company name first.",
+                {toggle("Start fresh, demo reset and restore without typing the company name", "Off: once the books hold postings (other than the untouched demo company), Start fresh, Reset demo company and restoring a backup ask the administrator to type the company name first.",
                     |x| x.allow_start_fresh_with_postings, |x, v| x.allow_start_fresh_with_postings = v)}
                 {toggle("Administrators may delete documents of posted records", "Off: files attached to posted invoices, bills, journal entries, payments and paid expense claims are kept with the books.",
                     |x| x.admins_delete_posted_documents, |x, v| x.admins_delete_posted_documents = v)}
+                // Browser edition only: the documents live in this browser.
+                {(!api::is_tauri() && !api::is_server()).then(|| {
+                    let initial = s.with_untracked(|x| x.browser_documents_mb).to_string();
+                    view! {
+                        <label class="setting-row">
+                            <span class="setting-text">
+                                <strong>"Documents kept in this browser (MB, 0: as much as the browser allows)"</strong>
+                                <span class="muted small">"This browser edition stores uploaded documents in the browser itself, so they stay after a reload. Uploads that would go above this are refused."</span>
+                            </span>
+                            <input type="number" min="0" max="100000" step="1" class="num" aria-label="Documents kept in this browser (MB)" prop:value=initial
+                                on:input=move |ev| { let v = event_target_value(&ev).trim().parse::<u32>().unwrap_or(0); s.update(|x| x.browser_documents_mb = v); }/>
+                        </label>
+                    }
+                })}
             </div>
             <div class="card">
                 <div class="card-head"><h3>"Recruiting & careers page"</h3></div>
@@ -489,12 +503,22 @@ pub fn DataPage() -> impl IntoView {
             <div class="card danger-zone">
                 <div class="card-head"><h3>"Danger zone"</h3></div>
                 <div class="action-tiles">
-                    <button class="tile" on:click=move |_| confirm(
-                        "Reset to demo data?",
-                        "All data is replaced with the Aurora Lighting demo company. Export a backup first if you need it.",
-                        "Reset demo",
-                        Command::ResetDemo,
-                    )>
+                    <button class="tile" on:click=move |_| {
+                        let title = "Reset to demo data?";
+                        let message = "All data is replaced with the Aurora Lighting demo company. Export a backup first if you need it.";
+                        // Posted books of a real company: the administrator types its name.
+                        match st.db.with_untracked(|d| d.replacing_needs_name().then(|| company_or_delete(d))) {
+                            Some(expected) => st.modal.set(Some(Modal::TypeToConfirm {
+                                title: title.into(),
+                                message: format!("{message} The books hold posted entries; a safety backup of them is made first where the edition supports it."),
+                                expected,
+                                confirm: "Reset demo".into(),
+                                cmd: Arc::new(|confirm| Command::ResetDemo { confirm }),
+                                base: api::rev(),
+                            })),
+                            None => confirm(title, message, "Reset demo", Command::ResetDemo { confirm: String::new() }),
+                        }
+                    }>
                         <Icon name="refresh"/>
                         <strong>"Reset demo company"</strong>
                         <span class="muted">"Start over with realistic sample data."</span>

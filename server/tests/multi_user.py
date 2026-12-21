@@ -324,6 +324,25 @@ def automation(admin, paul):
     check(any(c["field"] == "notes" and c["new"] == "By the shop" for e in entries[:1] for c in e.get("changes", [])),
           f"the history shows the changed field, old and new ({status})")
     check(paul.call("history", kind="Customer", id=str(first["id"]))[0] == 403, "only for those who see the record")
+    # Self-service: one's own records, whatever the role.
+    lukas = Client()
+    lukas.login("lukas", "demo")
+    me = next(u.get("employee_id") for u in db["users"] if u["username"] == "lukas")
+    status, out = lukas.run({"type": "Save", "kind": "LeaveRequest", "record": {
+        "id": 0, "employee_id": me, "kind": "Vacation", "start_date": "2031-03-03", "end_date": "2031-03-03"}})
+    own = out["outcome"]["id"] if status == 200 else 0
+    check(own, f"a salesperson requests time off ({status})")
+    status, _, body = lukas.call("history", kind="LeaveRequest", id=str(own))
+    check(status == 200 and len(json.loads(body)) > 0, f"and sees the history of their own request ({status})")
+    other = next((l for l in db["leave_requests"] if l.get("employee_id") not in (None, me)), None)
+    if other:
+        check(lukas.call("history", kind="LeaveRequest", id=str(other["id"]))[0] == 403, "not of a colleague's")
+    # A role that sees time off still gets only the records on its own screen.
+    paul_me = next(u.get("employee_id") for u in db["users"] if u["username"] == "paul")
+    theirs = next((l for l in db["leave_requests"] if l.get("employee_id") not in (None, paul_me)), None)
+    if theirs:
+        check(paul.call("history", kind="LeaveRequest", id=str(theirs["id"]))[0] == 403,
+              "an employee does not read the history of a colleague's time off")
 
     print("Webhooks")
     status, _, body = admin.call("admin_webhook_save", url="http://127.0.0.1:9/jerp-hook", events="customer.*,invoice.posted", secret="", active="1")
@@ -425,12 +444,14 @@ def main():
     check(all(not u["password_hash"] for u in db["users"]), "password hashes never leave the server")
     paul_emp = next(u["employee_id"] for u in paul_db["users"] if u["username"] == "paul")
     interviewees = {i["candidate_id"] for i in paul_db["interviews"]}
-    check(not paul_db["payslips"] and all(i["interviewer_id"] == paul_emp for i in paul_db["interviews"]),
-          "an employee sees no payroll, and only the interviews they hold")
+    check(all(p["employee_id"] == paul_emp for p in paul_db["payslips"]) and not paul_db["payroll_rules"]
+          and all(i["interviewer_id"] == paul_emp for i in paul_db["interviews"]),
+          "an employee sees only their own payslips, and only the interviews they hold")
     check(all(c["id"] in interviewees and not c["email"] and not c["phone"] for c in paul_db["candidates"]),
           "of candidates, only the name and job of those they interview")
-    check(not hannah_db["payslips"] and all(not e["salary"] and not e["iban"] for e in hannah_db["employees"]),
-          "managers see no salaries, bank details or payslips")
+    hannah_emp = next(u["employee_id"] for u in hannah_db["users"] if u["username"] == "hannah")
+    check(all(p["employee_id"] == hannah_emp for p in hannah_db["payslips"]) and all(not e["salary"] and not e["iban"] for e in hannah_db["employees"]),
+          "managers see no salaries, bank details or payslips but their own")
     check(all(c["employee_id"] == paul_emp for c in paul_db["expense_claims"]), "employees see only their own expense claims")
     check(all(l["kind"] in ("Vacation", "Absent") for l in paul_db["leave_requests"] if l["employee_id"] != paul_emp)
           and any(l["kind"] == "Absent" for l in paul_db["leave_requests"]), "colleagues' sick leave shows as Absent")
@@ -545,7 +566,8 @@ def main():
           and delta["db"]["customers"][0]["notes"] == "Seen as a change" and not delta["db"]["invoices"],
           "a refresh gets only the changed record")
     status, _, body = paul.call("changes", background="1", since=str(watcher.rev), audit_after="0")
-    check(not json.loads(body)["db"]["payslips"] and not json.loads(body)["db"]["audit_log"], "changes are filtered by role like a full download")
+    check(all(p["employee_id"] == paul_emp for p in json.loads(body)["db"]["payslips"]) and not json.loads(body)["db"]["audit_log"],
+          "changes are filtered by role like a full download")
     status, body = watcher.run({"type": "Save", "kind": "Customer", "record": {"name": "Sync Test Customer"}}, None, sync=True)
     new_ids = [c["id"] for c in body["delta"]["db"]["customers"]] if status == 200 else []
     check(status == 200 and not body["delta"]["full"] and len(new_ids) >= 1 and not body["delta"]["db"]["invoices"],
