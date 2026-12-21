@@ -315,7 +315,8 @@ impl Database {
     /// delivered or invoiced before deliveries were documents count as done.
     pub fn so_progress(&self, so: &SalesOrder) -> Vec<LineProgress> {
         let deliveries: Vec<&Delivery> = self.deliveries.iter().filter(|d| d.sales_order_id == Some(so.id) && d.status == ShipStatus::Done).collect();
-        let invoices: Vec<&Invoice> = self.invoices.iter().filter(|i| i.sales_order_id == Some(so.id) && i.status != InvoiceStatus::Cancelled).collect();
+        // Cancelled invoices too: they show the order is invoiced by line.
+        let invoices: Vec<&Invoice> = self.invoices.iter().filter(|i| i.sales_order_id == Some(so.id)).collect();
         self.so_progress_of(so, &deliveries, &invoices)
     }
 
@@ -337,9 +338,11 @@ impl Database {
                 out[i].done = out[i].done.max(l.quantity);
             }
         }
+        // Orders invoiced by line (even if those invoices were cancelled
+        // since) count what their invoices bill; older ones go by status.
         let tracked = invoices.iter().any(|inv| inv.lines.iter().any(|l| l.source_line.is_some()));
         if tracked {
-            for inv in invoices {
+            for inv in invoices.iter().filter(|i| i.status != InvoiceStatus::Cancelled) {
                 for l in &inv.lines {
                     if let Some(i) = l.source_line.map(|i| i as usize).filter(|i| *i < n) {
                         out[i].invoiced += l.quantity;
@@ -378,9 +381,22 @@ impl Database {
                 p.done = p.ordered;
             }
         }
+        // Goods that went back with a credit note of the vendor (they were
+        // billed) do not come again: they leave the back order.
+        for r in receipts.iter().filter(|r| r.is_return()) {
+            let Some(c) = r.bill_id.and_then(|b| self.get::<Bill>(b)).filter(|c| c.credit_note && c.status != InvoiceStatus::Cancelled) else { continue };
+            for l in &c.lines {
+                if let Some(i) = l.source_line.map(|i| i as usize).filter(|i| *i < n) {
+                    out[i].ordered = r4((out[i].ordered - l.quantity).max(0.0));
+                }
+            }
+        }
         let posted = |b: &Bill| !matches!(b.status, InvoiceStatus::Draft | InvoiceStatus::Cancelled);
-        let bills: Vec<&Bill> = self.bills.iter().filter(|b| !b.credit_note && b.purchase_order_id == Some(po.id) && posted(b)).collect();
-        let tracked = bills.iter().any(|b| b.lines.iter().any(|l| l.source_line.is_some()));
+        let of_order = |b: &&Bill| !b.credit_note && b.purchase_order_id == Some(po.id);
+        let bills: Vec<&Bill> = self.bills.iter().filter(|b| of_order(b) && posted(b)).collect();
+        // Orders billed by line (even if those bills were cancelled since)
+        // count what their bills bill; older ones go by status.
+        let tracked = self.bills.iter().filter(|b| of_order(b) && b.status != InvoiceStatus::Draft).any(|b| b.lines.iter().any(|l| l.source_line.is_some()));
         if tracked {
             for b in &bills {
                 for l in &b.lines {
@@ -640,7 +656,10 @@ impl Database {
 
     /// New stock moves into or out of a warehouse that is being counted
     /// (other than the count's own, and revaluations that move no goods).
-    pub(crate) fn frozen_moves(&self, ids: impl Iterator<Item = Id>) -> Vec<String> {
+    /// Counts for which `started_now` holds began in the same change: the
+    /// moves they find were there before them (their snapshot), as when all
+    /// data is checked at once.
+    pub(crate) fn frozen_moves(&self, ids: impl Iterator<Item = Id>, started_now: impl Fn(Id) -> bool) -> Vec<String> {
         if !self.settings.stock.freeze_during_count || !self.stock_counts.iter().any(|c| c.status == CountStatus::Counting) {
             return Vec::new();
         }
@@ -649,7 +668,7 @@ impl Database {
             if m.kind == MoveKind::Revaluation {
                 continue;
             }
-            if let Some(c) = self.count_in_progress(m.warehouse_id).filter(|c| c.number != m.reference) {
+            if let Some(c) = self.count_in_progress(m.warehouse_id).filter(|c| c.number != m.reference && !started_now(c.id)) {
                 let w = m.warehouse_id.map(|w| self.title_of(EntityKind::Warehouse, w)).unwrap_or_default();
                 let msg = format!("{w} is being counted ({}): no goods move there until the count is posted or cancelled", c.number);
                 if !out.contains(&msg) {

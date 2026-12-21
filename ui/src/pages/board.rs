@@ -338,7 +338,7 @@ pub fn Board(kind: EntityKind) -> impl IntoView {
                 let only = Signal::derive(move || filter_kind.zip(filter.get()).map(|((_, key, _), id)| (key, id)));
                 view! { <EntityPage kind=kind hide_header=true only=only/> }.into_any()
             } else {
-                view! { <div class="board">{columns}</div> }.into_any()
+                view! { <div class="board">{columns.clone()}</div> }.into_any()
             }}
             <RecordDrawer kind=kind open=open/>
         </div>

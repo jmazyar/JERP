@@ -2112,7 +2112,7 @@ fn records_that_share_an_id_are_refused_and_new_ones_get_their_own() {
     let twin = data["customers"][0].clone();
     data["customers"].as_array_mut().unwrap().push(twin);
     let e = Database::from_value(data).expect_err("two customers with one id");
-    assert!(e.contains("more than one account has the number"), "{e}");
+    assert!(e.contains("more than one customer has the number"), "{e}");
     let mut twice = db.clone();
     let again = twice.customers[0].clone();
     twice.customers.push(again);
@@ -3563,7 +3563,7 @@ fn vendor_credit_notes_settle_bills_and_are_refunded() {
     assert_eq!(c.status, InvoiceStatus::Partial);
     assert!(util::same_amount(c.credit_left(), 119.0) && c.open_amount() == 0.0);
     assert!(util::same_amount(db.balance_of_code("1450", None), 119.0));
-    assert!(util::same_amount(db.balance_of_code("2000", None) - payables, 1_190.0));
+    assert!(util::same_amount(db.balance_of_code("2000", None) - payables, -1_190.0), "the bill is no longer owed");
     assert!(util::same_amount(db.balance_of_code("1400", None) - input_vat, -209.0), "input VAT goes down");
     assert_sound(&db);
 
@@ -3606,7 +3606,7 @@ fn approved_expense_claims_are_paid_out_separately_or_with_the_salaries() {
     let (owed, bank) = (db.balance_of_code("2400", None), db.balance_of_code("1000", None));
     run(&mut db, "emma", pay_claim(first));
     assert_eq!(db.get::<ExpenseClaim>(first).unwrap().paid_on, TODAY);
-    assert!(util::same_amount(db.balance_of_code("2400", None) - owed, 80.0), "the employee is owed nothing more");
+    assert!(util::same_amount(db.balance_of_code("2400", None) - owed, -80.0), "the employee is owed nothing more");
     assert!(util::same_amount(db.balance_of_code("1000", None) - bank, -80.0));
     refused(&mut db, "emma", pay_claim(first));
     refused(&mut db, "paul", pay_claim(first));
@@ -3856,7 +3856,7 @@ fn a_dated_raise_is_paid_from_its_day() {
     for db in [&mut before, &mut after] {
         run(db, "felix", Command::RunPayroll { period: "2026-12".into() });
     }
-    let gross = |db: &Database| db.payslips.iter().find(|p| p.employee_id == Some(paul)).expect("Paul's payslip").gross;
+    let gross = |db: &Database| db.payslips.iter().find(|p| p.employee_id == Some(paul) && p.period == "2026-12").expect("Paul's payslip").gross;
     let extra = gross(&after) - gross(&before);
     assert!((extra - 12_000.0 * 15.0 / 372.0).abs() < 0.05, "paid {extra} more");
     assert_sound(&after);
@@ -3881,29 +3881,30 @@ fn a_dated_raise_is_paid_from_its_day() {
 fn time_off_counts_working_days_without_public_holidays() {
     let mut db = demo();
     assert_eq!(db.settings.hr.holiday_region, "DE-BE");
-    let mia = staff_id(&db, "mia");
+    // Emma (finance) files her own time off: every role with the HR module may.
+    let emma = staff_id(&db, "emma");
     let days = |db: &Database, id: Id| db.get::<LeaveRequest>(id).unwrap().days;
     // Good Friday and Easter Monday are not counted.
-    let easter = time_off(&mut db, "mia", mia, "Vacation", "2027-03-22", "2027-04-02", json!({}));
+    let easter = time_off(&mut db, "emma", emma, "Vacation", "2027-03-22", "2027-04-02", json!({}));
     assert_eq!(days(&db, easter), 8.0);
     // Starting at noon takes half a day less.
-    let noon = time_off(&mut db, "mia", mia, "Vacation", "2027-04-12", "2027-04-16", json!({"half_day_start": true}));
+    let noon = time_off(&mut db, "emma", emma, "Vacation", "2027-04-12", "2027-04-16", json!({"half_day_start": true}));
     assert_eq!(days(&db, noon), 4.5);
     // New Year's Day is a public holiday, New Year's Eve a company half day.
-    let new_year = time_off(&mut db, "mia", mia, "Vacation", "2026-12-28", "2027-01-01", json!({}));
+    let new_year = time_off(&mut db, "emma", emma, "Vacation", "2026-12-28", "2027-01-01", json!({}));
     assert_eq!(days(&db, new_year), 3.5);
     // Only days off: nothing to request.
-    let e = refused(&mut db, "mia", Command::Save { kind: EntityKind::LeaveRequest, record: json!({"employee_id": mia, "kind": "Vacation", "start_date": "2027-01-09", "end_date": "2027-01-10"}) });
+    let e = refused(&mut db, "emma", Command::Save { kind: EntityKind::LeaveRequest, record: json!({"employee_id": emma, "kind": "Vacation", "start_date": "2027-01-09", "end_date": "2027-01-10"}) });
     assert!(e.contains("days off"), "{e}");
     // HR may count the days by hand; the employee may not.
-    let by_hand = json!({"employee_id": mia, "kind": "Other", "start_date": "2027-05-03", "end_date": "2027-05-07", "manual_days": true, "days": 2.0});
-    refused(&mut db, "mia", Command::Save { kind: EntityKind::LeaveRequest, record: by_hand.clone() });
+    let by_hand = json!({"employee_id": emma, "kind": "Other", "start_date": "2027-05-03", "end_date": "2027-05-07", "manual_days": true, "days": 2.0});
+    refused(&mut db, "emma", Command::Save { kind: EntityKind::LeaveRequest, record: by_hand.clone() });
     let id = save(&mut db, "felix", EntityKind::LeaveRequest, by_hand);
     assert_eq!(days(&db, id), 2.0);
     // Without public holidays Easter counts in full.
     let mut none = db.clone();
     change_settings(&mut none, |s| s.hr.holiday_region = String::new());
-    let id = time_off(&mut none, "mia", mia, "Vacation", "2027-06-07", "2027-06-18", json!({}));
+    let id = time_off(&mut none, "emma", emma, "Vacation", "2027-06-07", "2027-06-18", json!({}));
     assert_eq!(days(&none, id), 10.0);
     assert_eq!(none.holiday_list("", 2027).iter().filter(|h| !h.2).count(), 0, "only the company's half days are left");
     assert!(db.holiday_list("DE-BE", 2027).iter().any(|h| h.0 == "2027-03-08"), "Women's Day is a holiday in Berlin");
@@ -3985,7 +3986,7 @@ fn a_leaver_gets_a_checklist_their_vacation_paid_and_loses_access() {
     }
     // The last salary pays the vacation left.
     run(&mut db, "felix", Command::RunPayroll { period: "2026-12".into() });
-    let slip = db.payslips.iter().find(|p| p.employee_id == Some(lea)).expect("a last payslip");
+    let slip = db.payslips.iter().find(|p| p.employee_id == Some(lea) && p.period == "2026-12").expect("a last payslip");
     assert!(slip.details.iter().any(|l| l.name.starts_with("Vacation not taken") && l.amount > 0.0), "{:?}", slip.details);
     // Recorded once per person.
     refused(&mut db, "felix", Command::Save { kind: EntityKind::Termination, record: json!({"employee_id": lea, "exit_date": "2026-12-31"}) });
@@ -4837,9 +4838,11 @@ fn stock_counts_post_their_differences_at_once() {
     // Counted with the scanner: eight.
     run(&mut db, "admin", Command::ScanItem { kind: EntityKind::StockCount, id: count, code: "counted".into(), quantity: 8.0 });
     assert_eq!(db.get::<StockCount>(count).unwrap().lines[0].counted, Some(8.0));
+    // The stock taken in above went through inventory adjustments too.
+    let before = db.balance_of_code("5100", None);
     run(&mut db, "admin", Command::PostCount { id: count });
     assert_eq!(db.on_hand(p, None), 8.0);
-    assert_eq!(db.balance_of_code("5100", None).abs(), 10.0, "two missing at 5.00");
+    assert!(util::same_amount((db.balance_of_code("5100", None) - before).abs(), 10.0), "two missing at 5.00");
     assert_stock_value(&db, 40.0);
     // Posted: goods move again.
     adjust_stock(&mut db, p, 2.0, 5.0);
@@ -5406,7 +5409,7 @@ fn accounts_of_roles_are_the_companys_own() {
     change_settings(&mut db, |s| s.finance.account_roles.push(RoleAccount { role: AccountRole::Suspense, code: "1899".into() }));
     let line = bank_line(&mut db, 42.0, "Unknown sender");
     run(&mut db, "admin", fin(FinanceAction::SettleBankLine { id: line, items: vec![], rest: LineRest::Suspense, account: String::new(), tax_code: String::new(), customer_id: None }));
-    assert!(util::same_amount(balance(&db, "1899"), 42.0));
+    assert!(util::same_amount(balance(&db, "1899"), -42.0), "money in that is not yet identified is credited to the suspense account");
     let mut settings = db.settings.clone();
     settings.finance.account_roles.push(RoleAccount { role: AccountRole::Revenue, code: "1899".into() });
     let e = refused(&mut db, "admin", Command::UpdateSettings { settings });

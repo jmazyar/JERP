@@ -311,7 +311,7 @@ impl Database {
             }
         }
         // No goods move in a warehouse while it is being counted.
-        out.extend(self.frozen_moves(changed(K::StockMove)));
+        out.extend(self.frozen_moves(changed(K::StockMove), |c| changes.added.contains(&(K::StockCount, c))));
         let mut paid_within = |number: &str, paid: f64, total: f64| {
             if cents(paid) < 0 || cents(paid) > cents(total) {
                 out.push(format!("{number}: settled amount {paid:.2} must be between 0 and the total {total:.2}"));

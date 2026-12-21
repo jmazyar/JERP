@@ -2305,6 +2305,10 @@ mod tests {
             db.execute(Envelope { user: "admin".into(), now: "2026-12-13T10:00:00".into(), cmd: Command::DecideLeave { id: req, approve: true } })
         };
         leave(&mut db, "2026-03-02", "2026-04-07", 28.0, Approval::Approved);
+        // The 5 days carried over from 2025 (the default policy) cover it.
+        decide(&mut db.clone()).expect("carried-over days are left in 2026");
+        // Without carrying over, each year's own allowance counts.
+        db.settings.hr.leave_policies[0].carry_over_days = 0.0;
         let err = decide(&mut db).unwrap_err();
         assert!(err.contains("2 vacation days left in 2026"), "{err}");
 

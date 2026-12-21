@@ -39,8 +39,8 @@ pub(super) fn field_view(f: Field, rec: RwSignal<Value>, st: AppState, kind: Ent
             });
             let known = cur.is_empty() || codes.iter().any(|(c, _)| *c == cur);
             let extra = (!known).then(|| {
-                let c = cur.clone();
-                view! { <option value=c.clone() prop:selected=true>{c}</option> }
+                let (value, label) = (cur.clone(), cur.clone());
+                view! { <option value=value prop:selected=true>{label}</option> }
             });
             let none = cur.is_empty();
             let options = codes
@@ -389,8 +389,8 @@ fn tax_code_select(
     });
     let known = cur.is_empty() || codes.iter().any(|(c, _, _)| *c == cur);
     let extra = (!known).then(|| {
-        let c = cur.clone();
-        view! { <option value=c.clone() prop:selected=true>{c}</option> }
+        let (value, label) = (cur.clone(), cur.clone());
+        view! { <option value=value prop:selected=true>{label}</option> }
     });
     let rates = StoredValue::new(codes.iter().map(|(c, _, r)| (c.clone(), *r)).collect::<HashMap<String, f64>>());
     let options = codes
