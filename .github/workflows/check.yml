@@ -173,30 +173,44 @@ jobs:
           set -o pipefail
           cargo clippy --workspace --exclude jerp-ui --all-targets -- -D warnings 2>&1 | python3 .github/scripts/annotate.py
       - name: Lints (user interface, WebAssembly)
+        # Runs even when an earlier step failed, so one run reports every problem.
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           cargo clippy -p jerp-ui --target wasm32-unknown-unknown -- -D warnings 2>&1 | python3 .github/scripts/annotate.py
       - name: Unit tests (engine, integrity checks, validation)
+        # Runs even when an earlier step failed, so one run reports every problem.
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           cargo test -p jerp-core --lib 2>&1 | python3 .github/scripts/annotate.py
       - name: Business scenarios (order to cash, procure to pay, returns, payroll, roles, backups)
+        # Runs even when an earlier step failed, so one run reports every problem.
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           cargo test -p jerp-core --test scenarios 2>&1 | python3 .github/scripts/annotate.py
       - name: Robustness (random and hostile input never crashes or corrupts)
+        # Runs even when an earlier step failed, so one run reports every problem.
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           cargo test -p jerp-core --test robustness 2>&1 | python3 .github/scripts/annotate.py
       - name: Properties (random operation sequences keep the books right)
+        # Runs even when an earlier step failed, so one run reports every problem.
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           cargo test -p jerp-core --test properties 2>&1 | python3 .github/scripts/annotate.py
       - name: Server, desktop and interface unit tests
+        # Runs even when an earlier step failed, so one run reports every problem.
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           cargo test -p jerp-server -p jerp -p jerp-ui 2>&1 | python3 .github/scripts/annotate.py
       - name: Speed with 100,000 invoices (validation per command, full integrity check; release build)
+        # Runs even when an earlier step failed, so one run reports every problem.
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           cargo test --release -p jerp-core --lib -- --ignored 2>&1 | python3 .github/scripts/annotate.py

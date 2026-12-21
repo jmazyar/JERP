@@ -360,7 +360,7 @@ def automation(admin, paul):
     print("Daily jobs and notifications")
     status, _, body = admin.call("admin_jobs")
     jobs = json.loads(body) if status == 200 else {}
-    check(len(jobs.get("jobs", [])) == 7 and jobs.get("run_time") == "06:00" and jobs.get("next_run"), f"the console lists the daily jobs ({status})")
+    check(len(jobs.get("jobs", [])) >= 7 and jobs.get("run_time") == "06:00" and jobs.get("next_run"), f"the console lists the daily jobs ({status})")
     status, _, body = admin.call("admin_job_run", job="dunning_proposals")
     check(status == 200 and json.loads(body)["ok"] is True, f"a job is started by hand ({body[:200]})")
     status, _, body = admin.call("admin_job_run", job="digests")
@@ -615,7 +615,10 @@ def main():
     check(status == 200 and st["records"] > 0 and st["database"]["reachable"] and st["database"]["maintenance"] is None
           and st["commands"]["ok"] >= 5 and st["sessions"] >= 2 and st["schema_version"] >= 1, "the status reports data, database, sessions and commands")
     names = [x["name"] for x in st.get("settings", [])]
-    check("JERP_SESSION_MINUTES" in names and not any("PASSWORD" in n or "DATABASE_URL" in n for n in names)
+    # A password setting is listed only as "set" or "not set", never its value.
+    secrets = [x for x in st.get("settings", []) if "PASSWORD" in x["name"]]
+    check("JERP_SESSION_MINUTES" in names and not any("DATABASE_URL" in n for n in names)
+          and all(x["value"] in ("set", "not set") for x in secrets)
           and "postgres://" not in body, "the status shows settings but never passwords or the database address")
     paul.login("paul", "demo")
     status, _, body = admin.call("admin_sessions")

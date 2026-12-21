@@ -34,7 +34,7 @@ const RETRIES: [i64; 5] = [60, 300, 1800, 7200, 21600];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tls {
-    StartTls,
+    Starttls,
     Implicit,
     None,
 }
@@ -58,13 +58,13 @@ impl MailConfig {
             return Ok(None);
         }
         let tls = match setting("JERP_SMTP_TLS", "starttls").trim().to_lowercase().as_str() {
-            "starttls" => Tls::StartTls,
+            "starttls" => Tls::Starttls,
             "tls" | "ssl" | "implicit" => Tls::Implicit,
             "none" | "off" => Tls::None,
             other => return Err(format!("JERP_SMTP_TLS must be starttls, tls or none, not '{other}'")),
         };
         let default_port = match tls {
-            Tls::StartTls => 587,
+            Tls::Starttls => 587,
             Tls::Implicit => 465,
             Tls::None => 25,
         };
@@ -83,7 +83,7 @@ impl MailConfig {
     /// How it is shown in the console (never the password).
     pub fn describe(&self) -> String {
         let tls = match self.tls {
-            Tls::StartTls => "STARTTLS",
+            Tls::Starttls => "STARTTLS",
             Tls::Implicit => "TLS",
             Tls::None => "no encryption",
         };
@@ -137,7 +137,7 @@ fn build(cfg: &MailConfig, m: &QueuedMail) -> Result<Message, String> {
 async fn send(cfg: &MailConfig, m: &QueuedMail) -> Result<(), (bool, String)> {
     let message = build(cfg, m).map_err(|e| (true, e))?;
     let builder = match cfg.tls {
-        Tls::StartTls => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host).map_err(|e| (true, e.to_string()))?,
+        Tls::Starttls => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&cfg.host).map_err(|e| (true, e.to_string()))?,
         Tls::Implicit => AsyncSmtpTransport::<Tokio1Executor>::relay(&cfg.host).map_err(|e| (true, e.to_string()))?,
         Tls::None => AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(cfg.host.as_str()),
     };
@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn e_mails_carry_the_document_as_an_attachment() {
-        let cfg = MailConfig { host: "smtp.example".into(), port: 587, user: String::new(), password: String::new(), from: "Acme <noreply@acme.example>".into(), tls: Tls::StartTls };
+        let cfg = MailConfig { host: "smtp.example".into(), port: 587, user: String::new(), password: String::new(), from: "Acme <noreply@acme.example>".into(), tls: Tls::Starttls };
         let m = build(&cfg, &mail("a@b.example, c@d.example", Some(b"<html>INV-1</html>".to_vec()))).unwrap();
         let text = String::from_utf8_lossy(&m.formatted()).to_string();
         assert!(text.contains("Subject: Invoice INV-1"));

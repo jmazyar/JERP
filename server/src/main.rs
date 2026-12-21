@@ -333,6 +333,9 @@ async fn run() -> Result<(), String> {
     side.init().await?;
     let mail_config = mail::MailConfig::from_env()?;
     // TLS for e-mail and webhooks.
+    // The ring provider is deprecated only for lacking post-quantum key
+    // exchange, which mail servers and webhook receivers do not need yet.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut data = Data { db: Database::default(), store, rev: 0, changed_at: pg::Revisions::new(), recent: Vec::new(), floor: 0, broken: None, sign_out_on_recover: false };
     data.reloaded(db, changed_at, committed);
