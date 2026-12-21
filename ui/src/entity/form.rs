@@ -134,9 +134,9 @@ pub(super) fn field_view(f: Field, rec: RwSignal<Value>, st: AppState, kind: Ent
             });
             let options = opts
                 .iter()
-                .filter(|o| **o == cur.as_str() || shown(**o))
+                .filter(|o| **o == cur.as_str() || shown(o))
                 .map(|o| {
-                    let text = name(*o);
+                    let text = name(o);
                     view! { <option value={*o} prop:selected={cur == *o}>{text}</option> }
                 })
                 .collect_view();

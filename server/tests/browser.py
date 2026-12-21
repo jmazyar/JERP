@@ -52,7 +52,30 @@ def step(what, fn):
         for line in [x for x in lines[1:] if x.strip()][:20]:
             print(f"         {line.strip()[:200]}")
         FAILURES.append(what)
-        annotate("Browser check failed", what, lines[:21])
+        annotate("Browser check failed", what, lines[:21] + seen())
+
+
+WATCHED = []  # pages whose screen a failure report describes
+
+
+def seen():
+    """What the watched pages showed when a step failed: title, buttons, dialogs, notes."""
+    out = []
+    for page in WATCHED:
+        try:
+            head = page.locator(".page-header, .page h1").first.inner_text(timeout=1000).replace("\n", " | ")
+            buttons = page.locator(".page button:visible").all_inner_texts()[:15]
+            dialogs = page.locator(".modal").all_inner_texts()
+            notes = page.locator(".notice, .toast").all_inner_texts()[:5]
+            out.append(f"screen at {page.url}: {head[:200]}")
+            out.append("buttons: " + ", ".join(b.strip().replace("\n", " ") for b in buttons if b.strip())[:300])
+            if dialogs:
+                out.append("dialog open: " + dialogs[0].replace("\n", " ")[:200])
+            if notes:
+                out.append("notes: " + " / ".join(n.replace("\n", " ") for n in notes)[:300])
+        except Exception as e:  # noqa: BLE001 - only a description
+            out.append(f"screen not readable: {e!s:.100}")
+    return out
 
 
 def annotate(title, what, lines=()):
@@ -106,6 +129,7 @@ def main():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         admin = watch(browser.new_context().new_page(), "admin")
+        WATCHED.append(admin)
         hannah = watch(browser.new_context().new_page(), "hannah")
 
         print("Signing in")
