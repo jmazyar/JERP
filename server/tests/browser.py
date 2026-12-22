@@ -270,6 +270,8 @@ def main():
 
         def preferences(dates, compact):
             admin.keyboard.press("Escape")
+            # Warehouse mode fills the screen, the account menu included.
+            admin.goto(URL + "#dashboard")
             admin.locator(".user-chip").click()
             admin.get_by_role("button", name="Preferences").click()
             expect(prefs_dialog).to_be_visible()
@@ -314,7 +316,7 @@ def main():
             rules_card.get_by_role("button", name="Add rule").click()
             new_rule.get_by_label("Name", exact=True).fill(rule_name)
             new_rule.get_by_label("When a record of").select_option(label="Sales orders")
-            new_rule.get_by_label("…", exact=True).select_option(label="is changed")
+            new_rule.get_by_label(re.compile(r"^…")).select_option(label="is changed")
             new_rule.get_by_role("button", name="Add condition").click()
             new_rule.get_by_label("Field", exact=True).select_option("total")
             new_rule.get_by_label("Comparison").select_option(label=">")

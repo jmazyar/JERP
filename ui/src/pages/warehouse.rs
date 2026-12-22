@@ -403,7 +403,7 @@ fn beep(w: &JsValue, hz: f64, seconds: f64) -> Result<(), JsValue> {
     Reflect::set(&Reflect::get(&osc, &JsValue::from_str("frequency"))?, &JsValue::from_str("value"), &JsValue::from_f64(hz))?;
     Reflect::set(&Reflect::get(&gain, &JsValue::from_str("gain"))?, &JsValue::from_str("value"), &JsValue::from_f64(0.12))?;
     let now = Reflect::get(&ctx, &JsValue::from_str("currentTime"))?.as_f64().unwrap_or(0.0);
-    call(&osc, "connect", &[gain.clone()])?;
+    call(&osc, "connect", std::slice::from_ref(&gain))?;
     call(&gain, "connect", &[Reflect::get(&ctx, &JsValue::from_str("destination"))?])?;
     call(&osc, "start", &[JsValue::from_f64(now)])?;
     call(&osc, "stop", &[JsValue::from_f64(now + seconds)])?;
@@ -474,7 +474,7 @@ async fn watch(on: RwSignal<bool>, w: &JsValue, stream: &JsValue, go: &impl Fn(S
         if !on.try_get_untracked().unwrap_or(false) {
             return Ok(());
         }
-        let Ok(promise) = call(&detector, "detect", &[video.clone()]).and_then(|p| p.dyn_into::<Promise>()) else {
+        let Ok(promise) = call(&detector, "detect", std::slice::from_ref(&video)).and_then(|p| p.dyn_into::<Promise>()) else {
             continue;
         };
         let Ok(found) = JsFuture::from(promise).await else {

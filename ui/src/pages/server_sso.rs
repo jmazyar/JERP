@@ -222,7 +222,6 @@ pub fn SsoCard() -> impl IntoView {
                 s.scim
                     .tokens
                     .iter()
-                    .cloned()
                     .map(|t| {
                         let revoked = t.revoked;
                         let t2 = t.clone();
@@ -247,7 +246,6 @@ pub fn SsoCard() -> impl IntoView {
             } else {
                 s.log
                     .iter()
-                    .cloned()
                     .map(|l| {
                         let detail = if l.address.is_empty() { l.detail.clone() } else { format!("{} ({})", l.detail, l.address) };
                         view! { <tr><td class="nowrap">{when(&l.at)}</td><td>{l.kind.clone()}</td><td>{l.username.clone()}</td><td class="wrap-any">{detail}</td></tr> }

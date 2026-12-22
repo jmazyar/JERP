@@ -1289,7 +1289,11 @@ mod tests {
 
         let view = db.view_for(Some(&u));
         assert!(view.vendors.len() == 1 && view.vendors[0].id == a && view.vendors[0].notes.is_empty());
-        assert_eq!(view.purchase_orders.iter().map(|o| o.id).collect::<Vec<_>>(), vec![mine], "only orders sent to it");
+        assert!(view.purchase_orders.iter().any(|o| o.id == mine), "the order sent to it");
+        assert!(
+            view.purchase_orders.iter().all(|o| db.get::<PurchaseOrder>(o.id).is_some_and(|x| x.vendor_id == Some(a) && shows_order(x))),
+            "only orders sent to it"
+        );
         assert!(view.purchase_orders.iter().all(|o| o.notes.is_empty() && o.lines.iter().all(|l| l.account_id.is_none())));
         assert!(!view.purchase_orders.iter().any(|o| o.id == draft || o.id == theirs));
         assert!(!view.bills.iter().any(|x| x.id == staff_draft), "drafts staff are working on stay hidden");

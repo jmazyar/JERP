@@ -1074,7 +1074,8 @@ fn send_link(st: AppState, user_id: Id, name: String) {
 
 /// Staff in purchasing: the vendor's supplier portal accounts, and inviting
 /// a person. Only on a company server, where vendors can sign in.
-pub fn supplier_access(d: &Database, vendor: Id) -> AnyView {
+/// `redraw`: shows the panel again after a change (the drawer passes it).
+pub fn supplier_access(d: &Database, vendor: Id, redraw: impl Fn() + Copy + Send + Sync + 'static) -> AnyView {
     let st = use_app();
     let staff = st.user.with_untracked(|u| u.as_ref().is_some_and(|u| u.role.can(Module::Purchasing)));
     let Some(v) = d.get::<Vendor>(vendor).filter(|_| staff) else {
@@ -1106,7 +1107,7 @@ pub fn supplier_access(d: &Database, vendor: Id) -> AnyView {
                         {active.then(|| view! {
                             <button class="btn ghost sm" title="A new link to choose a password" on:click=move |_| send_link(st, id, again.clone())><Icon name="send"/><span>"New link"</span></button>
                         })}
-                        <button class="btn ghost sm" on:click=move |_| run(st, SupplierAction::SetAccess { user_id: id, active: !active }, || ())>
+                        <button class="btn ghost sm" on:click=move |_| run(st, SupplierAction::SetAccess { user_id: id, active: !active }, redraw)>
                             {if active { "Switch off" } else { "Switch on" }}
                         </button>
                     </span>
@@ -1125,6 +1126,7 @@ pub fn supplier_access(d: &Database, vendor: Id) -> AnyView {
             if let Some(id) = out.id {
                 send_link(st, id, who);
             }
+            redraw();
         });
     };
     view! {
@@ -1152,7 +1154,8 @@ pub fn supplier_access(d: &Database, vendor: Id) -> AnyView {
 
 /// Staff: what the vendor answered about a purchase order in the supplier
 /// portal, and accepting or declining a delivery date it proposed.
-pub fn order_answer(d: &Database, id: Id) -> AnyView {
+/// `redraw`: shows the order again after a decision (the drawer passes it).
+pub fn order_answer(d: &Database, id: Id, redraw: impl Fn() + Copy + Send + Sync + 'static) -> AnyView {
     let st = use_app();
     let Some(o) = d.get::<PurchaseOrder>(id).filter(|o| !o.supplier.is_empty()) else {
         return view! { <span></span> }.into_any();
@@ -1192,8 +1195,8 @@ pub fn order_answer(d: &Database, id: Id) -> AnyView {
                 <span>{text}</span>
                 {can.then(|| view! {
                     <span class="portal-row-actions">
-                        <button class="btn primary sm" on:click=move |_| run(st, SupplierAction::DecideDate { id, accept: true }, || ())><Icon name="check"/><span>"Accept date"</span></button>
-                        <button class="btn ghost sm" on:click=move |_| run(st, SupplierAction::DecideDate { id, accept: false }, || ())><Icon name="x"/><span>"Decline"</span></button>
+                        <button class="btn primary sm" on:click=move |_| run(st, SupplierAction::DecideDate { id, accept: true }, redraw)><Icon name="check"/><span>"Accept date"</span></button>
+                        <button class="btn ghost sm" on:click=move |_| run(st, SupplierAction::DecideDate { id, accept: false }, redraw)><Icon name="x"/><span>"Decline"</span></button>
                     </span>
                 })}
             </div>
