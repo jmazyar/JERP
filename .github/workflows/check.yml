@@ -240,9 +240,20 @@ jobs:
         run: |
           set -o pipefail
           cargo test -p jerp-server -p jerp -p jerp-ui 2>&1 | python3 .github/scripts/annotate.py
+
+  # ── 1b. Speed, next to the engine job (a release build of its own) ───────
+  speed:
+    name: Speed with 100,000 invoices
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.tests == 'true' || inputs.engine) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: speed
       - name: Speed with 100,000 invoices (validation per command, full integrity check; release build)
-        # Runs even when an earlier step failed, so one run reports every problem.
-        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           cargo test --release -p jerp-core --lib -- --ignored 2>&1 | python3 .github/scripts/annotate.py
@@ -314,6 +325,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      # The image compiles in Docker, whose compile cache a fresh runner does
+      # not have: it is kept between runs (dependencies change with Cargo.lock
+      # only; JERP's own crates are always compiled again, see the Dockerfile).
+      - name: Compile cache of the server image
+        id: image-cache
+        uses: actions/cache@v4
+        with:
+          path: image-cache
+          key: image-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'docker/server.Dockerfile', '.dockerignore') }}
+          restore-keys: image-${{ runner.os }}-
+      - name: Hand the compile cache to Docker
+        uses: reproducible-containers/buildkit-cache-dance@v3
+        with:
+          cache-map: |
+            {
+              "image-cache/registry": "/usr/local/cargo/registry",
+              "image-cache/target": "/src/target",
+              "image-cache/trunk": "/root/.cache/trunk"
+            }
+          skip-extraction: ${{ steps.image-cache.outputs.cache-hit }}
       - name: Start the company server with demo data
         run: |
           printf 'POSTGRES_PASSWORD=jerp-ci-db\nJERP_MODE=development\nJERP_START=demo\n' > ci.env
@@ -340,6 +371,26 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # tags, for the upgrade test
+      # The image compiles in Docker, whose compile cache a fresh runner does
+      # not have: it is kept between runs (dependencies change with Cargo.lock
+      # only; JERP's own crates are always compiled again, see the Dockerfile).
+      - name: Compile cache of the server image
+        id: image-cache
+        uses: actions/cache@v4
+        with:
+          path: image-cache
+          key: image-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'docker/server.Dockerfile', '.dockerignore') }}
+          restore-keys: image-${{ runner.os }}-
+      - name: Hand the compile cache to Docker
+        uses: reproducible-containers/buildkit-cache-dance@v3
+        with:
+          cache-map: |
+            {
+              "image-cache/registry": "/usr/local/cargo/registry",
+              "image-cache/target": "/src/target",
+              "image-cache/trunk": "/root/.cache/trunk"
+            }
+          skip-extraction: ${{ steps.image-cache.outputs.cache-hit }}
       - name: Upgrade from the last release
         run: |
           printf 'POSTGRES_PASSWORD=jerp-ci-db\nJERP_MODE=development\nJERP_START=demo\n' > ci.env

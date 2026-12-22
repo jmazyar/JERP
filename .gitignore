@@ -11,3 +11,4 @@
 /backups
 /test.env
 __pycache__/
+/image-cache

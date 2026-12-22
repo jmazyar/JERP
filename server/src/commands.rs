@@ -3,7 +3,7 @@
 
 use axum::http::StatusCode;
 use jerp_core::files::{released_files, FileContent};
-use jerp_core::{Command, Delta, EntityKind, Envelope, ExecResult, Id, Outcome, SyncResult, Undo, User};
+use jerp_core::{Command, Delta, EntityKind, Envelope, ExecResult, Id, Outcome, PortalAction, SupplierAction, SyncResult, Undo, User};
 
 use crate::api::{failure, Failure};
 use crate::session::clear_cookie;
@@ -108,7 +108,9 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
     }
 
     // Acting on an existing record (or the settings) needs the revision the screen showed.
-    let key = env.cmd.target().map(|(k, id)| (k.to_string(), id)).or_else(|| {
+    // Not switching a portal account on or off: it sets the same either way,
+    // and the account changes by itself (its password, its daily count).
+    let key = env.cmd.target().filter(|_| !sets_access(&env.cmd)).map(|(k, id)| (k.to_string(), id)).or_else(|| {
         matches!(env.cmd, Command::UpdateSettings { .. }).then(settings_key)
     });
     if let Some(key) = &key {
@@ -402,6 +404,15 @@ async fn save_failed(app: &App, data: &mut Data, e: pg::SaveError, undo: Undo, n
             unavailable("The company database stopped answering while saving. JERP pauses until it is back; then check whether your change is there.")
         }
     }
+}
+
+/// Switching a portal account on or off: a value set whatever the account
+/// looked like before, so a screen that is a moment behind does no harm.
+fn sets_access(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::Portal { action: PortalAction::SetAccess { .. } } | Command::SupplierPortal { action: SupplierAction::SetAccess { .. } }
+    )
 }
 
 /// What a screen showing revision `since` needs to be up to date: the

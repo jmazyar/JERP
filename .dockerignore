@@ -8,3 +8,4 @@ src-tauri/gen
 backups
 **/__pycache__
 *.env
+image-cache
