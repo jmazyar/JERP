@@ -349,7 +349,12 @@ jobs:
         run: |
           printf 'POSTGRES_PASSWORD=jerp-ci-db\nJERP_MODE=development\nJERP_START=demo\n' > ci.env
           mkdir -p backups && sudo chown 10001 backups
-          docker compose -p jerp-ci --env-file ci.env up -d --build --wait db app
+          set -o pipefail
+          # Plain build output, to tell on the run's page how much the compile cache saved.
+          BUILDKIT_PROGRESS=plain docker compose -p jerp-ci --env-file ci.env up -d --build --wait db app 2>&1 | tee build.log
+          cached=$(du -sh image-cache/target image-cache/registry 2>/dev/null | awk '{printf "%s %s  ", $2, $1}')
+          echo "::notice title=Image build::$(grep -c ' Compiling ' build.log) crates compiled. Compile cache: ${cached:-none}"
+          grep -m 5 -E 'Fresh|Compiling (serde|tokio|axum) ' build.log || true
       - name: Browser tests (Playwright, Chromium)
         run: |
           docker run --rm --network jerp-ci_default -v "$PWD/server/tests:/tests:ro" \
