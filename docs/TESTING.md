@@ -170,6 +170,9 @@ must pass validation, and the integrity check must find nothing critical.
 | `goods_go_back_to_the_vendor_with_a_credit_note` | A return leaves stock at its received cost and makes a draft vendor credit note for billed goods. |
 | `a_receipt_not_billed_can_be_reversed` | Reversing a receipt removes its stock and GR/IR value and opens the order again. |
 | `stock_counts_post_their_differences_at_once` | The count snapshots the warehouse; moves are refused while it is open; a scanned quantity is the counted one; posting books the difference in one entry and goods move again. |
+| `scanned_codes_are_read_as_what_is_expected`, `receiving_by_scanning_adds_up_what_arrives` | Warehouse mode reads a code as a document, product (a box barcode counts its pieces), lot or bin, as the step asks; barcodes are unique. Scanning a purchase order opens its receipt; each scan adds to the right order line, with lot and bin, up to the over-receipt tolerance. |
+| `put_away_suggests_a_bin_and_moves_the_goods`, `a_wave_is_picked_along_the_bins_first_expiring_first` | Put-away suggests the bin with the product, else one with its category, and moves between bins without changing the stock value. A pick list for several orders follows the bins in natural order (A-2 before A-10) and the lots that expire first, and reports what is missing; picking makes the draft deliveries, packing refuses more than delivered, shipping keeps the tracking number. |
+| `a_bin_is_counted_by_scanning`, `returns_are_inspected_into_quarantine_and_released`, `warehouse_mode_is_for_the_warehouse_and_purchasing` | A cycle count of one bin by scanning, with what was not scanned counted as none. Returned goods go into quarantine and are released into stock or scrapped. Only warehouse and purchasing roles use warehouse mode. |
 | `units_of_measure_convert_to_the_stock_unit` | Two boxes of 12 sold leave 24 pieces at the price per box; a box's barcode counts 12; an unknown unit is refused. |
 | `reserved_stock_is_not_promised_twice` | A second order for reserved goods warns, or is refused with the setting; available = on hand − reserved. |
 | `landed_costs_raise_the_cost_of_goods_still_in_stock` | Freight is shared over the receipt; the share in stock raises the average cost, the sold share goes to cost of goods sold. |
@@ -218,6 +221,19 @@ must pass validation, and the integrity check must find nothing critical.
 | `staff_do_not_learn_of_fields_kept_from_their_role` | The definition of an HR-only field (its label and key) is not in the data, the changes or the history of other roles, while a field for everybody is; they cannot save the settings; the administrator saving the settings from his data keeps every field; the employee saving his own record keeps the hidden value. |
 | `everybody_keeps_their_own_preferences` | A person's theme, compact rows, date format and start page are kept with their account; colleagues do not get them, the administrator saving the account in the users form keeps them, and a portal account changes only its theme and date format. |
 | `an_import_fills_fields_of_your_own_by_their_label` | A column named like the field fills it, a choice in any case; a value that is not a choice and a missing required value name their rows and nothing is imported; an empty cell keeps the stored value. |
+
+**Workflow rules: `core/tests/workflow_rules.rs`.** The company's own "when … if … then …" rules, run with the same commands and demo users.
+
+| Test | What it proves |
+|---|---|
+| `a_large_export_order_gives_the_warehouse_a_todo_and_tells_the_managers` | A sales order over 50,000 confirmed for the Danish customer gives the warehouse one to-do (due in two days, linked to the customer) and the manager one notice; an order at home and a small one abroad give nothing, nor does saving the quotation; the rule log and the audit log (by *system*) name the rule and its version; saving the rule unchanged keeps version 1, changing it makes version 2. |
+| `a_certificate_running_out_in_30_days_reminds_hr_and_its_holder_once` | A date rule finds a certificate running out in 20 days: HR gets a notice and the holder a to-do; run again the same day, nothing happens twice; only the administrator runs date rules. |
+| `a_rule_may_not_set_money_statuses_or_numbers` | Rules that set an order's status, a credit limit, an invoice number, a salary or a journal entry are refused when the settings are saved; a plain field is accepted; only administrators change rules. |
+| `a_failing_rule_never_stops_the_change_and_is_logged` | A rule that cannot do its action (no owner to notify) leaves the new product saved and a failed entry in the rule log. |
+| `rules_do_not_start_rules_nor_themselves` | A rule setting a field on every changed customer does not start the rule watching that field, nor itself again: one log entry per change. |
+| `what_rules_did_is_taken_back_with_the_command` | A confirmation taken back takes the rule's to-do, notice and log entry with it; a refused command runs no rule. |
+| `a_rule_can_be_tried_on_a_record_without_changing_anything` | The test on a record says whether the conditions hold and what would be done, and changes nothing. |
+| `others_see_neither_the_rules_nor_the_log` | A salesperson's data holds neither the rules nor the rule log; the administrator's does. |
 
 ### 2. Robustness: `core/tests/robustness.rs`
 
@@ -319,6 +335,16 @@ This test runs against a real PostgreSQL server. It checks:
   endpoints; switched off, it does nothing more;
 - a person's own preferences come back when they sign in elsewhere, and
   colleagues do not get them;
+- provisioning (SCIM 2.0): only a SCIM token works, accounts are created,
+  found, given the role of a group, switched off (never deleted), and
+  administrators are left alone;
+- single sign-on (OpenID Connect, with `RESTART_CMD`): against a stand-in
+  provider run by the script, the sign-in with PKCE, a ticket that works
+  once in the browser that started it, refused ID tokens (forged signature,
+  other nonce, audience, issuer, expired), foreign or unconfirmed
+  addresses, new accounts with the role of their group, people found by
+  their identity at the provider, switched-off accounts, and password
+  sign-in for administrators only;
 - sign-out.
 
 It also checks the reliability guarantees:
@@ -382,6 +408,7 @@ Chromium with two signed-in users, and an iPhone in Safari's engine (WebKit). It
 - approving hours, and on the iPhone: every page fits the screen, entering time, staying signed in, the home-screen icon;
 - the integrity check;
 - the cash forecast: 13 weeks in each scenario, and an invoice opened from a week;
+- warehouse mode: its tasks, and an unknown code refused in large;
 - idle sign-out that hides the data;
 - sign-out.
 
@@ -438,7 +465,7 @@ release with GitHub Actions*).
 | Inconsistencies are found automatically | Integrity unit tests (each area finds its own kind of damage); scenarios require no critical finding |
 | Imports can't break the data | `a_broken_backup_is_refused_and_nothing_changes`; validation tests |
 | Reconnecting to the database is safe | `multi_user.py` (database outage; another writer while disconnected) |
-| Sign-in stays safe | `company_rules_for_passwords_and_two_factor_sign_in`; `multi_user.py` (throttling, two-factor sign-in, API tokens); server unit tests (RFC 6238 codes) |
+| Sign-in stays safe | `company_rules_for_passwords_and_two_factor_sign_in`; `multi_user.py` (throttling, two-factor sign-in, API tokens, SCIM, single sign-on); server unit tests (RFC 6238 codes, ID token signatures and claims, PKCE) |
 
 ## Adding a test
 

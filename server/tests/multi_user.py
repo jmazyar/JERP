@@ -6,7 +6,11 @@
 The server must run with JERP_MODE=development JERP_START=demo on an empty
 database. Optional shell commands enable more tests:
 
-    RESTART_CMD        restarts the server (revisions and sessions survive)
+    RESTART_CMD        restarts the server (revisions and sessions survive);
+                       when it hands its environment to the server, and the
+                       server reaches 127.0.0.1 of this machine, single
+                       sign-on is tested against a stand-in OpenID Connect
+                       provider (otherwise skipped)
     DB_STOP_CMD and DB_START_CMD
                        stop and start PostgreSQL (no unsaved data is shown,
                        the server recovers by itself)
@@ -24,13 +28,16 @@ import hashlib
 import hmac
 import http.client
 import http.cookiejar
+import http.server
 import json
 import os
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -593,6 +600,367 @@ def supplier_portal():
     check(status != 200, "a switched-off account does nothing more")
     check(anon.call("login", username=email, password=password)[0] != 200, "nor signs in")
 
+ROOT = BASE[: -len("/api/")]
+
+
+def scim(token, method, path, payload=None):
+    """A request of an identity provider to /scim/v2: (status, JSON or None)."""
+    data = None if payload is None else json.dumps(payload).encode()
+    headers = {"content-type": "application/scim+json"}
+    if token:
+        headers["authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(ROOT + "/scim/v2/" + path, data=data, method=method, headers=headers)
+    try:
+        r = urllib.request.urlopen(req, timeout=30)
+        status, body = r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        status, body = e.code, e.read().decode()
+    return status, (json.loads(body) if body.strip() else None)
+
+
+def scim_provisioning(admin):
+    """SCIM 2.0: an identity provider makes, changes and switches off accounts."""
+    print("Provisioning (SCIM)")
+    status, _, body = admin.call("admin_scim_token_create", name="Directory")
+    check(status == 200, f"an administrator creates a SCIM token ({status} {body[:200]})")
+    token = json.loads(body)["token"] if status == 200 else ""
+    check(token.startswith("jerp_scim_"), "the SCIM token is shown once, with its own prefix")
+    check(scim("", "GET", "Users")[0] == 401, "without a token nothing is shown")
+    db = admin.load()
+    admin_id = next(u["id"] for u in db["users"] if u["username"] == "admin")
+    status, _, body = admin.call("admin_token_create", name="Not for SCIM", user_id=str(admin_id), read_only="1")
+    api_token = json.loads(body)["token"] if status == 200 else "jerp_x"
+    check(scim(api_token, "GET", "Users")[0] == 401, "an API token is not a SCIM token")
+    status, config = scim(token, "GET", "ServiceProviderConfig")
+    check(status == 200 and config["patch"]["supported"] and not config["bulk"]["supported"], "the provider learns what JERP supports")
+
+    new = {
+        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+        "userName": "rosa.scim",
+        "name": {"givenName": "Rosa", "familyName": "Lange"},
+        "emails": [{"value": "rosa.lange@aurora-lighting.example", "type": "work", "primary": True}],
+        "active": True,
+    }
+    status, made = scim(token, "POST", "Users", new)
+    check(status == 201 and made["userName"] == "rosa.scim" and made["active"], f"a new person gets an account ({status} {made})")
+    rosa = made["id"] if status == 201 else "0"
+    check(scim(token, "POST", "Users", new)[0] == 409, "the same name twice is refused")
+    found = scim(token, "GET", "Users?filter=" + urllib.parse.quote('userName eq "rosa.scim"'))[1] or {}
+    check(found.get("totalResults") == 1 and found["Resources"][0]["id"] == rosa, "accounts are found by name")
+    db = admin.load()
+    account = next((u for u in db["users"] if u["username"] == "rosa.scim"), {})
+    check(account.get("role") == "Employee" and account.get("full_name") == "Rosa Lange", "with the default role and the name sent")
+
+    status, groups = scim(token, "GET", "Groups")
+    names = [g["id"] for g in (groups or {}).get("Resources", [])]
+    check(status == 200 and "Accountant" in names and "Customer" not in names, "groups are the roles of staff")
+    patch = {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+             "Operations": [{"op": "add", "path": "members", "value": [{"value": rosa}]}]}
+    status, group = scim(token, "PATCH", "Groups/Accountant", patch)
+    check(status == 200 and any(m["value"] == rosa for m in group["members"]), "adding to a group gives its role")
+    roles = (scim(token, "GET", f"Users/{rosa}")[1] or {}).get("roles") or [{}]
+    check(roles[0].get("value") == "Accountant", "the account has the role now")
+    to_admin = {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                "Operations": [{"op": "replace", "path": "roles", "value": [{"value": "Admin"}]}]}
+    check(scim(token, "PATCH", f"Users/{rosa}", to_admin)[0] == 403, "provisioning makes no administrators")
+    status, _ = scim(token, "PATCH", f"Users/{admin_id}", {"Operations": [{"op": "replace", "value": {"active": "False"}}]})
+    check(status == 403, "nor switches administrators off")
+
+    off = {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+           "Operations": [{"op": "replace", "path": "active", "value": "False"}]}
+    status, changed = scim(token, "PATCH", f"Users/{rosa}", off)
+    check(status == 200 and changed["active"] is False, "a person who left is switched off")
+    rosa_client = Client()
+    check(rosa_client.call("login", username="rosa.scim", password="anything")[0] != 200, "and cannot sign in")
+    check(scim(token, "DELETE", f"Users/{rosa}")[0] == 204, "deleting answers like it should")
+    db = admin.load()
+    check(any(u["username"] == "rosa.scim" and not u["active"] for u in db["users"]), "but only switches the account off: its history stays")
+    entries = [a for a in db["audit_log"] if a.get("user") == "scim"]
+    check(bool(entries), "the changes are in the audit log, made by scim")
+
+    status, _, body = admin.call("admin_sso")
+    tokens = json.loads(body)["scim"]["tokens"] if status == 200 else []
+    check(any(t["name"] == "Directory" for t in tokens), "the Server console lists the token")
+    token_id = next((t["id"] for t in tokens if t["name"] == "Directory"), 0)
+    check(admin.call("admin_scim_token_revoke", id=str(token_id))[0] == 200, "an administrator revokes it")
+    check(scim(token, "GET", "Users")[0] == 401, "a revoked token works no more")
+
+
+# ── a stand-in OpenID Connect provider ──
+
+def _probable_prime(n):
+    if n % 2 == 0:
+        return n == 2
+    d, s = n - 1, 0
+    while d % 2 == 0:
+        d, s = d // 2, s + 1
+    for _ in range(24):
+        x = pow(int.from_bytes(os.urandom(64), "big") % (n - 3) + 2, d, n)
+        if x in (1, n - 1):
+            continue
+        for _ in range(s - 1):
+            x = pow(x, 2, n)
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+
+def _prime(bits, e):
+    small = [p for p in range(3, 2000, 2) if all(p % q for q in range(3, int(p ** 0.5) + 1, 2))]
+    while True:
+        c = int.from_bytes(os.urandom(bits // 8), "big") | (3 << (bits - 2)) | 1
+        if all(c % p for p in small) and (c - 1) % e and _probable_prime(c):
+            return c
+
+
+def b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+class Provider:
+    """An OpenID Connect provider for the test: discovery, keys, and a token
+    endpoint that checks the client secret, the redirect URI and PKCE like a
+    real one. The test plays the person signing in (`authorize`)."""
+
+    def __init__(self, client_id, secret):
+        e = 65537
+        p, q = _prime(1024, e), _prime(1024, e)
+        self.n, self.e, self.d = p * q, e, pow(e, -1, (p - 1) * (q - 1))
+        self.client_id, self.secret = client_id, secret
+        self.codes = {}  # code -> what was asked and who signs in
+        self.problems = []  # what the server did wrong at the token endpoint
+        provider = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def send(self, status, doc):
+                body = json.dumps(doc).encode()
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                if self.path == "/.well-known/openid-configuration":
+                    i = provider.issuer
+                    self.send(200, {"issuer": i, "authorization_endpoint": i + "/authorize", "token_endpoint": i + "/token",
+                                    "jwks_uri": i + "/jwks", "token_endpoint_auth_methods_supported": ["client_secret_basic"],
+                                    "id_token_signing_alg_values_supported": ["RS256"]})
+                elif self.path == "/jwks":
+                    n = provider.n.to_bytes(256, "big")
+                    self.send(200, {"keys": [{"kty": "RSA", "kid": "test-1", "use": "sig", "alg": "RS256",
+                                              "n": b64url(n), "e": b64url(provider.e.to_bytes(3, "big"))}]})
+                else:
+                    self.send(404, {"error": "not_found"})
+
+            def do_POST(self):
+                form = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get("content-length") or 0)).decode())
+                field = lambda k: (form.get(k) or [""])[0]  # noqa: E731
+                expected = "Basic " + base64.b64encode(f"{provider.client_id}:{provider.secret}".encode()).decode()
+                asked = provider.codes.pop(field("code"), None)
+                problem = None
+                if self.path != "/token":
+                    problem = "unknown endpoint"
+                elif self.headers.get("authorization") != expected:
+                    problem = "the client did not authenticate with its secret"
+                elif field("grant_type") != "authorization_code" or asked is None:
+                    problem = "an unknown or used code"
+                elif field("redirect_uri") != asked["redirect_uri"]:
+                    problem = "another redirect URI"
+                elif b64url(hashlib.sha256(field("code_verifier").encode()).digest()) != asked["challenge"]:
+                    problem = "the PKCE verifier does not fit"
+                if problem:
+                    provider.problems.append(problem)
+                    return self.send(400, {"error": "invalid_grant", "error_description": problem})
+                self.send(200, {"access_token": "at-" + uuid.uuid4().hex, "token_type": "Bearer", "expires_in": 300,
+                                "id_token": provider.id_token(asked)})
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.issuer = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def sign(self, data):
+        digest_info = bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(data).digest()
+        block = b"\x00\x01" + b"\xff" * (256 - 3 - len(digest_info)) + b"\x00" + digest_info
+        return pow(int.from_bytes(block, "big"), self.d, self.n).to_bytes(256, "big")
+
+    def id_token(self, asked):
+        now = int(time.time())
+        claims = {"iss": self.issuer, "aud": self.client_id, "iat": now, "exp": now + 300, "nonce": asked["nonce"]}
+        claims.update(asked["claims"])
+        head = b64url(json.dumps({"alg": "RS256", "typ": "JWT", "kid": "test-1"}).encode())
+        body = b64url(json.dumps(claims).encode())
+        signature = bytearray(self.sign(f"{head}.{body}".encode()))
+        if asked["tamper"]:
+            signature[-1] ^= 1
+        return f"{head}.{body}.{b64url(bytes(signature))}"
+
+    def authorize(self, url, claims, tamper=False):
+        """The person signs in at the provider: the code it sends back."""
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).items()}
+        code = uuid.uuid4().hex
+        self.codes[code] = {"redirect_uri": q.get("redirect_uri", ""), "challenge": q.get("code_challenge", ""),
+                            "nonce": q.get("nonce", ""), "claims": claims, "tamper": tamper}
+        return q, code
+
+
+class Browser:
+    """A browser that keeps its cookies and does not follow redirects."""
+
+    def __init__(self):
+        self.cookies = {}
+
+    def request(self, method, path, body=None, headers=None):
+        u = urllib.parse.urlsplit(ROOT)
+        conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
+        headers = dict(headers or {})
+        if self.cookies:
+            headers["cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+        conn.request(method, u.path + path, body=body, headers=headers)
+        r = conn.getresponse()
+        text = r.read().decode(errors="replace")
+        for c in r.headers.get_all("set-cookie") or []:
+            name, _, rest = c.partition("=")
+            value = rest.split(";")[0]
+            if not value or "max-age=0" in c.lower():
+                self.cookies.pop(name.strip(), None)
+            else:
+                self.cookies[name.strip()] = value
+        conn.close()
+        return r.status, r.headers.get("location") or "", text
+
+    def api(self, cmd, **args):
+        status, _, text = self.request("POST", "/api/" + cmd, json.dumps(args), {"content-type": "application/json"})
+        return status, text
+
+
+def sso_attempt(browser, idp, claims, tamper=False, other_browser=None):
+    """Start at JERP, sign in at the provider, come back: where JERP sends the browser."""
+    status, to, _ = browser.request("GET", "/sso/start")
+    if status != 303 or not to.startswith(idp.issuer + "/authorize"):
+        return f"start answered {status} {to}", {}, ""
+    q, code = idp.authorize(to, claims, tamper)
+    back = urllib.parse.urlencode({"code": code, "state": q.get("state", "")})
+    _, landed, _ = (other_browser or browser).request("GET", "/sso/callback?" + back)
+    return landed, q, back
+
+
+def refused(landed):
+    return landed.startswith("/#sso_error=")
+
+
+def single_sign_on(restart):
+    """OpenID Connect sign-in against a stand-in provider; the server is
+    restarted with its settings, and without them at the end."""
+    print("Single sign-on (OpenID Connect)")
+    idp = Provider("jerp-test", "s3cret")
+    env = dict(os.environ, JERP_OIDC_ISSUER=idp.issuer, JERP_OIDC_CLIENT_ID="jerp-test", JERP_OIDC_CLIENT_SECRET="s3cret",
+               JERP_OIDC_NAME="Test ID", JERP_OIDC_REDIRECT_URL=ROOT + "/sso/callback", JERP_OIDC_DOMAINS="aurora-lighting.example",
+               JERP_OIDC_CREATE_USERS="1", JERP_SSO_GROUP_ROLES="erp-finance=Accountant", JERP_OIDC_PASSWORD_SIGN_IN="admins")
+    try:
+        subprocess.run(restart, shell=True, check=True, env=env)
+        wait_until_up()
+        status, text = Browser().api("sso_options")
+        options = json.loads(text) if status == 200 else {}
+        if status == 200 and options.get("enabled") is False:
+            admin = Client()
+            admin.login("admin", "admin")
+            console = json.loads(admin.call("admin_sso")[2])
+            check(not console.get("error"), f"the settings of single sign-on are accepted ({console.get('error')})")
+            # A restart command that does not hand its environment to the
+            # server (e.g. `docker compose restart`): nothing to test here.
+            print("  skip single sign-on: RESTART_CMD does not pass JERP_OIDC_* to the server")
+            return
+        check(options.get("enabled") is True and options.get("name") == "Test ID" and options.get("password") == "admins",
+              f"the sign-in page offers 'Sign in with Test ID' ({status} {text[:200]})")
+        check(Client().call("login", username="paul", password="demo")[0] == 403, "staff no longer sign in with a password")
+        admin = Client()
+        admin.login("admin", "admin")
+        check(True, "administrators still do (a way in when the provider is down)")
+
+        hannah = {"sub": "sub-hannah", "email": "hannah@aurora-lighting.example", "email_verified": True,
+                  "name": "Hannah Koch", "amr": ["pwd", "otp"]}
+        browser = Browser()
+        landed, q, back = sso_attempt(browser, idp, hannah)
+        check(q.get("client_id") == "jerp-test" and q.get("code_challenge_method") == "S256" and "openid" in q.get("scope", "")
+              and q.get("redirect_uri") == ROOT + "/sso/callback", "JERP asks for a code with PKCE, at its fixed address")
+        check(landed.startswith("/#sso="), f"the provider's answer brings Hannah back to the app ({urllib.parse.unquote(landed)})")
+        ticket = landed.partition("=")[2]
+        status, text = browser.api("sso_finish", ticket=ticket)
+        check(status == 200 and json.loads(text)["user"]["username"] == "hannah", f"the app finishes the sign-in ({status} {text[:200]})")
+        status, text = browser.api("session")
+        check(status == 200 and text != "null" and json.loads(text)["username"] == "hannah", "Hannah has an ordinary session")
+        check(browser.api("sso_finish", ticket=ticket)[0] == 401, "a ticket works once")
+        _, again, _ = browser.request("GET", "/sso/callback?" + back)
+        check(refused(again), "the provider's answer cannot be replayed")
+        check(not idp.problems, f"the code was exchanged with the client secret, redirect URI and PKCE ({idp.problems})")
+
+        thief = Browser()
+        landed, _, _ = sso_attempt(Browser(), idp, hannah, other_browser=thief)
+        check(refused(landed), "an answer is refused in a browser that did not start the sign-in")
+        stolen_ticket = Browser()
+        landed, _, _ = sso_attempt(stolen_ticket, idp, hannah)
+        check(thief.api("sso_finish", ticket=landed.partition("=")[2])[0] == 401, "and a ticket too")
+        check(refused(sso_attempt(Browser(), idp, dict(hannah, nonce="another"))[0]), "an ID token of another sign-in (nonce) is refused")
+        check(refused(sso_attempt(Browser(), idp, hannah, tamper=True)[0]), "a forged signature is refused")
+        check(refused(sso_attempt(Browser(), idp, dict(hannah, aud="someone-else"))[0]), "an ID token for another application is refused")
+        check(refused(sso_attempt(Browser(), idp, dict(hannah, exp=int(time.time()) - 600))[0]), "an expired ID token is refused")
+        check(refused(sso_attempt(Browser(), idp, dict(hannah, iss="http://127.0.0.1:1"))[0]), "an ID token of another issuer is refused")
+        outsider = {"sub": "sub-out", "email": "eve@elsewhere.example", "email_verified": True, "groups": ["erp-finance"]}
+        check(refused(sso_attempt(Browser(), idp, outsider)[0]), "addresses outside the company's domains are refused")
+        unconfirmed = dict(outsider, sub="sub-unconfirmed", email="ines@aurora-lighting.example", email_verified=False)
+        check(refused(sso_attempt(Browser(), idp, unconfirmed)[0]), "addresses the provider has not confirmed are refused")
+
+        newcomer = {"sub": "sub-ines", "email": "ines.wolf@aurora-lighting.example", "email_verified": True,
+                    "preferred_username": "ines.wolf", "name": "Ines Wolf", "groups": ["erp-finance"], "amr": ["pwd"]}
+        browser = Browser()
+        landed, _, _ = sso_attempt(browser, idp, newcomer)
+        status, text = browser.api("sso_finish", ticket=landed.partition("=")[2]) if landed.startswith("/#sso=") else (0, "")
+        check(status == 200 and json.loads(text)["user"]["role"] == "Accountant",
+              f"a newcomer gets an account with the role of their group ({urllib.parse.unquote(landed)[:200]})")
+        nobody = {"sub": "sub-nogroup", "email": "no.group@aurora-lighting.example", "email_verified": True, "groups": ["other"]}
+        check(refused(sso_attempt(Browser(), idp, nobody)[0]), "without a mapped group, no account is made")
+        db = admin.load()
+        check(not any(u["email"] == "no.group@aurora-lighting.example" for u in db["users"]), "and none was")
+
+        moved = dict(hannah, email="h.koch@aurora-lighting.example")
+        browser = Browser()
+        landed, _, _ = sso_attempt(browser, idp, moved)
+        status, text = browser.api("sso_finish", ticket=landed.partition("=")[2]) if landed.startswith("/#sso=") else (0, "")
+        check(status == 200 and json.loads(text)["user"]["username"] == "hannah", "a linked person is found by their subject, whatever their address")
+        impostor = dict(hannah, sub="sub-impostor")
+        check(refused(sso_attempt(Browser(), idp, impostor)[0]), "another identity with Hannah's address does not take her account")
+
+        status, _, body = admin.call("admin_scim_token_create", name="SSO test")
+        scim_token = json.loads(body)["token"] if status == 200 else ""
+        ines = next((u["id"] for u in db["users"] if u["username"] == "ines.wolf"), 0)
+        check(scim(scim_token, "DELETE", f"Users/{ines}")[0] == 204, "provisioning switches the newcomer off")
+        check(refused(sso_attempt(Browser(), idp, newcomer)[0]), "a switched-off account cannot sign in with single sign-on")
+
+        status, _, body = admin.call("admin_sso")
+        console = json.loads(body) if status == 200 else {}
+        kinds = {e["kind"] for e in console.get("log", [])}
+        check(console.get("configured") is True and console.get("issuer") == idp.issuer and console.get("last_error")
+              and {"sign-in", "sign-in refused", "account created"} <= kinds,
+              f"the Server console shows the settings, the last error and the log ({sorted(kinds)})")
+        check(Client().call("admin_sso")[0] in (401, 403), "only administrators see it")
+    finally:
+        subprocess.run(restart, shell=True, check=True)
+        wait_until_up()
+        idp.stop()
+    check(Browser().api("sso_options")[1].find('"enabled":false') >= 0, "without the settings single sign-on is off again")
+    check(Browser().request("GET", "/sso/start")[0] == 404, "and its address finds nothing")
+
+
 def wait_until_up(seconds=90):
     for _ in range(seconds):
         if ready():
@@ -911,6 +1279,7 @@ def main():
     supplier_portal()
     portal_link_limits()
     own_preferences()
+    scim_provisioning(admin)
 
     second = os.environ.get("SECOND_SERVER_CMD")
     if second:
@@ -1028,6 +1397,7 @@ def main():
         check(status == 409, "an older copy is still refused after the restart")
         status, _, body = signed_in.call("session")
         check(status == 200 and body != "null" and json.loads(body)["username"] == "paul", "sessions survive a restart")
+        single_sign_on(restart)
 
     print()
     if FAILURES:

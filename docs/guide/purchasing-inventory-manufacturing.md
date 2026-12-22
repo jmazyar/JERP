@@ -136,6 +136,7 @@ They cannot attach documents, and each account sends at most 60 answers and noti
 | Page | Use it to… |
 |---|---|
 | **Products** | Create items (*Stockable*, *Consumable* or *Service*) with SKU, barcode, prices, tax rate, reorder level, **safety stock**, **minimum order quantity** and **order multiple**, **preferred vendor** and **lead time** (used by material planning), **other units** (a box of 12) and whether it is tracked by **lot** or **serial number**. The panel shows stock by warehouse, bin and lot, and what is reserved and available. |
+| **Warehouse mode** | Receive, put away, pick, pack, ship, transfer, count and inspect returns by scanning barcodes, on a handheld scanner or a phone (see [Warehouse mode](#warehouse-mode)). |
 | **Stock levels** | See quantity, **reserved**, **available** and value per product and warehouse, and lots that expire soon. Tick **Only items to reorder** to see what is low. Click **Adjust** to correct a single product. |
 | **Deliveries** | Delivery notes of sales orders (see [Sales and CRM](sales-and-crm.md#deliveries-in-parts-and-back-orders)). |
 | **Stock moves** | The full stock ledger: receipts, deliveries, returns, transfers, production, counts and adjustments, with lot, bin and document. |
@@ -196,6 +197,32 @@ Once shipped or completed, a transfer can no longer be changed. To undo a comple
 
 The [data integrity check](administration.md#data-integrity) watches that the stock of every warehouse, and the goods in transit, never go below zero.
 
+### Warehouse mode
+
+**Inventory → Warehouse mode** fills the screen with large buttons, for a handheld scanner or a phone. Choose the warehouse at the top (the device remembers it), then one of the tasks. Everyone with access to inventory uses it; **Receive** also needs access to purchasing.
+
+**Scanning.** The scan field always has the cursor: a handheld scanner types the code and presses Enter. On a phone, the camera button reads barcodes with the camera where the browser can (Chrome on Android, for example; the address must be *https*). Without it, type the code. JERP reads a code as:
+
+- a document by its number: purchase order, goods receipt, sales order, delivery, transfer, return or stock count;
+- a product by its **barcode** or **SKU**, or a package unit's barcode (a box's barcode counts the pieces in the box). Barcodes are unique: a product cannot be saved with another product's barcode or SKU;
+- a lot or serial number;
+- a bin of the warehouse.
+
+Each scan shows its result large in green or red, with a beep and a vibration where the device has them (the bell button turns them off). Warehouse mode works online only: every scan is checked against the company data.
+
+| Task | What happens |
+|---|---|
+| **Receive** | Scan the purchase order (or choose it): JERP opens its draft goods receipt or starts one, and lists what is ordered, received before and scanned now. Scan each product (scanning it again adds one), enter the quantity, the lot or serial numbers and the expiry date, and the bin (JERP suggests one). Receiving more than ordered is allowed up to the over-receipt tolerance. **Done** books the receipt; partial receipts leave the rest open. |
+| **Put away** | Scan a product or lot: JERP shows where it is and suggests a bin: the bin that holds most of the product, else one with products of the same category, else an empty known bin. Scan the bin and click **Move**. |
+| **Pick** | Choose or scan confirmed sales orders and click **Pick list**: one list for all of them (a wave), in the order of the bins (A-2 before A-10) and taking the lots that expire first. Go to each bin, scan it, then scan the goods. What is not in stock shows as missing. **Finish** prepares a draft delivery per order with exactly what was picked. |
+| **Pack** | Scan the delivery (or its sales order), set the number of packages, put each line into a package and enter weight and size. **Print labels and slip** prints a shipping label per package (ship-to address, package *n of m*, weight, the delivery number as a Code 128 barcode) and the packing slip. |
+| **Ship** | Scan the delivery, enter the carrier and scan the tracking number, then **Ship**: the goods leave the stock. |
+| **Transfer** | Choose the destination warehouse and scan the goods, then **Move the goods** (at once, or shipped and received when transfers go in two steps). Or scan a transfer to ship, complete or receive it. |
+| **Count** | Scan a bin (or count the whole warehouse) and each product in it; enter how many there are. **Finish** books the count; with *What was not scanned is not there*, products expected in the bin but not scanned are counted as none. |
+| **Returns** | Scan a customer return and inspect the goods: **Good** puts them back into stock (into the bin scanned), **Quarantine** holds them in the bin *QUARANTINE* (not available for sale), **Scrap** books them as not restocked. Goods in quarantine are later released into stock or scrapped. The credit note stays with sales. |
+
+Bins are free text: a bin exists once goods were put into it. *QUARANTINE* is reserved for returns waiting for inspection.
+
 ---
 
 ## Manufacturing
@@ -229,6 +256,42 @@ Open **Material planning**. For every product JERP shows:
 | **Needed by** | Today plus the vendor's (else the product's) lead time |
 
 Choose a warehouse at the top to plan it alone; its orders are then for that warehouse. Click **Create suggested orders**. JERP creates **draft purchase orders**, one per vendor and at the vendor's prices, and **planned work orders**. Check them, then send the purchase orders as usual. Products without a vendor are skipped: set a preferred vendor on the product or add a vendor price.
+
+### Routings, work centers and capacity
+
+A **routing** says how a product is made, step by step, and on which **work center**. With a routing, a work order is made operation by operation, planned against the hours the work centers have, and costed at standard. Work orders of products without a routing are made in one step, as described above.
+
+1. **Work centers → New**: a code and name, the **hours per weekday**, the number of **machines or people** working in parallel, the **efficiency** (100 % when an hour of the calendar is an hour of work), the **machine rate** and **labour rate** per hour, and the **equipment** that belongs to it. A machine that is *Down* or *Retired*, or has a maintenance order planned on a day, takes its share of the hours away. Company holidays (**Holidays**, and the public holidays of the company's region) count as days off; half days as half.
+2. **Routings → New**: the product or the bill of materials, and the **operations** in order: sequence, name, work center, **setup** minutes (once a work order), **run** minutes per unit, the **yield** (95 % when 5 of every 100 units are lost), the skill it needs, instructions and whether a **quality check** follows it.
+3. **Revisions**: a routing used by a started work order cannot be changed. Open it and click **New revision**: JERP copies the operations into revision 2 (and so on), with the date it is valid from. A work order takes the newest revision valid on the day it starts; started work orders keep the operations they started with.
+
+**Running a work order with a routing**
+
+1. Click **Start** on the work order. JERP copies the operations of the routing, fixes the **standard cost** of a unit and plans the operations on the work centers.
+2. The operations are listed in the work order's panel and on **Production planning**. An operation is *Ready* when the one before it has given good units. Click **Start** when an operator begins and **Report** to enter the setup and run minutes, the **good** units, **scrap** and **rework**, and whether the operation is **done**.
+3. Good units of the last operation go into stock straight away (partial completion). Scrapped units consume their materials. When an operation with a quality check is done, a quality inspection is planned for it.
+4. Click **Complete**. Units not reported yet are confirmed at standard times, and the work order is closed.
+
+**Production planning** shows, for each work center and day (or week), the hours planned against the hours available, coloured from free to overloaded. The open work orders are planned one after the other by their planned date (**forward, finite capacity**): every operation takes the earliest free hours of its work center, and the next one may start on the day it ends. Click **Plan again** after changes to write the new dates into the operations.
+
+**Costs**
+
+| | |
+|---|---|
+| **Standard cost of a unit** | Materials of the bill of materials, raised for the yield losses, plus run time at the work centers' rates (machine + labour), plus the setup spread over the lot |
+| **Actual cost** | Materials consumed (scrapped units included) plus the reported times at the rates |
+| **Variance** | Actual − standard of the good units: positive when it cost more |
+
+The work order's panel compares standard and actual cost. The postings (journal source *Manufacturing*, the work order number as reference):
+
+| When | Debit | Credit |
+|---|---|---|
+| Time is reported | 1250 Work in progress | 4950 Production time absorbed |
+| Materials are consumed | 1250 Work in progress | 1200 Inventory |
+| Finished goods go into stock (at standard) | 1200 Inventory | 1250 Work in progress |
+| The work order is completed or cancelled | 5300 Production variances (or the other way round) | 1250 Work in progress |
+
+After completion nothing of the work order is left in work in progress. In the German chart template the accounts are 7050, 8990 and 3960. 1250 is a control account: only work orders post to it.
 
 ### Quality inspections
 

@@ -282,6 +282,44 @@ JERP_SESSION_MINUTES=60
 
 **Supplier portal.** Purchasing staff invite people at a vendor from the vendor's record (see the [user guide](guide/purchasing-inventory-manufacturing.md#supplier-portal)). Such an account has the role *Supplier* and belongs to exactly one vendor; it chooses its password with a link exactly like a customer portal account (`POST /api/supplier_portal_link`, staff with purchasing only, never with an API token and never for a colleague's or a customer's account; a limited number an hour per staff member and per vendor). Signed in, the account gets only its vendor's documents (requests for quotation sent to it with only its own entry, its quotes, purchase orders once sent, their goods receipts, its bills and their payments; no internal notes, accounts or costs), sends only the portal's own commands (quote, confirm an order or propose a delivery date, announce a shipment, send an invoice as a *draft* bill, ask for a change of details, change its password), at most 60 a day, attaches no documents and reaches none of the staff endpoints. Its requests may be at most as large as signed-out ones.
 
+### Single sign-on (OpenID Connect)
+
+People can sign in with the company's identity provider instead of a JERP password: any provider that speaks **OpenID Connect** (the authorization code flow with PKCE). The sign-in page then shows **Sign in with *name***.
+
+1. At the provider, register a web application (a *confidential client*) with the redirect URI `https://<your address>/sso/callback` exactly, and the scopes `openid email profile`. If the provider can put the person's groups into the ID token, switch that on.
+2. In `.env` (then `docker compose up -d`):
+
+```sh
+# .env
+JERP_OIDC_ISSUER=https://login.example.com/realms/acme   # without /.well-known/openid-configuration
+JERP_OIDC_CLIENT_ID=jerp
+JERP_OIDC_CLIENT_SECRET=...
+JERP_OIDC_NAME=Acme login                # the button: "Sign in with Acme login"
+JERP_OIDC_DOMAINS=acme.example           # only these e-mail domains (recommended)
+JERP_SSO_GROUP_ROLES=erp-admins=Admin;erp-finance=Accountant;erp-sales=Sales
+```
+
+3. Check **Server console → Single sign-on**: it shows the settings, **Test the provider** reads the provider's settings and keys, and below are the last sign-in, the last error and a log of sign-ins and provisioning.
+
+**How a person is found.** The first time, by the e-mail address in the ID token: exactly one active staff account must have it, and the provider must not say the address is unconfirmed (`email_verified: false`). JERP then remembers the person's identity at the provider (its *subject*) and finds them by it from then on, even when their address changes; another identity with the same address does not take the account over. Switched-off accounts and portal accounts (customers, suppliers) cannot sign in this way. With `JERP_OIDC_DOMAINS`, addresses of other domains are refused before anything else: set it, so that nobody with an account at the provider under a foreign domain is matched by address.
+
+**New people** (`JERP_OIDC_CREATE_USERS=1`, off by default): someone without an account gets one on their first sign-in, with the role of their groups (`JERP_SSO_GROUP_ROLES`, the first matching pair wins, so list the strongest first) or else `JERP_OIDC_DEFAULT_ROLE`; with neither, they are refused. Without it, an administrator creates the account first (by hand or with [provisioning](#provisioning-scim)). The groups only decide the role of new accounts; change the role of existing people in **Users & roles** or by provisioning.
+
+**Passwords and the second factor.** `JERP_OIDC_PASSWORD_SIGN_IN` decides who may still sign in with a password: `1` everyone (default), `admins` only administrators (recommended: a way in when the provider is down), `0` nobody. A session from single sign-on counts as confirmed by a second factor when the ID token says so (`amr` contains `mfa`, or a password together with a one-time code, a hardware key, a smart card, a fingerprint or the like), or always with `JERP_OIDC_TRUST_MFA=1` (when the provider enforces it itself). Otherwise a person who set up JERP's two-factor sign-in is asked for the code as usual, and the company's rule to require it still applies. Password rules (maximum age) do not apply to such sessions.
+
+**What the server checks.** The provider's settings come from `<issuer>/.well-known/openid-configuration` (read again every hour) and must name the same issuer; its keys are read again when an unknown key appears (at most once a minute). Every ID token must be signed with one of them (RS256, RS384, RS512, PS256 or ES256; never `none` or a shared secret), come from the issuer, be meant for this client (`aud`, `azp`), be valid now (2 minutes of clock difference allowed) and carry the one-time `nonce` of this sign-in. `state`, `nonce` and the PKCE verifier are kept on the server for 10 minutes and work once; the answer must come back to the browser that started the sign-in (a short-lived `jerp_sso` cookie). Failed sign-ins are counted per address (30 in 15 minutes, then a wait), written to the server events and the log, and sessions are the same as with a password (same cookie, same idle time, **Sign out** in the Server console). The client secret is sent with HTTP Basic authentication, or in the request body if the provider only takes that.
+
+**Limits.** Signing out of JERP ends the JERP session only, not the one at the provider. Sign-ins in progress are lost when the server restarts (start again). SAML is not supported: JERP does not verify XML signatures itself. With a SAML-only provider, put an OpenID Connect bridge in between (most identity servers can act as one).
+
+### Provisioning (SCIM)
+
+An identity provider can create, change and switch off accounts with **SCIM 2.0** at `https://<your address>/scim/v2` (Users and Groups). Create a token under **Server console → Single sign-on → SCIM tokens** and give the provider the address and the token (`jerp_scim_…`, shown once; it is used as `Authorization: Bearer <token>`). SCIM tokens work only for provisioning and API tokens never do.
+
+- **Users**: `userName` becomes the username, `name` / `displayName` the full name, the primary (or work) e-mail the address, `active` switches the account on or off, `roles` (a role or a mapped group) the role. New accounts get `JERP_SCIM_DEFAULT_ROLE` (default `Employee`) and no password: they sign in with single sign-on, or an administrator sets one. `DELETE` **switches the account off** and never deletes it, so its history stays. Filters: `userName`, `emails` and `id` with `eq`.
+- **Groups** are JERP's roles of staff: the group's `id` is the role (`Accountant`), its name the first group mapped to it in `JERP_SSO_GROUP_ROLES`. Adding a member gives them the role, removing them gives the default role. Groups cannot be created or deleted (`POST` with a known name adds the members; `DELETE` changes nothing). A person has exactly one role, so put each person in one mapped group only.
+- **Administrators are left alone**: provisioning neither changes nor switches off administrators, nor makes anyone one, unless `JERP_SCIM_MANAGE_ADMINS=1`.
+- Every change is saved like one made in the app, in the audit log by `scim`; the provider's `externalId` is not stored (it finds people by `userName`). Bulk, sorting and `ETag`s are not supported. Wrong tokens count like failed sign-ins.
+
 ### Uploaded documents and job applications
 
 People attach documents to records (a CV, a signed contract, a scanned bill), and applicants send their CV, cover letter and certificates with an application on the careers page.
@@ -489,7 +527,7 @@ You don't need these commands for everyday checks. **Administration → Server c
 - the last integrity check;
 - the backups, with **Create backup now**, **Verify**, **Download** and **Restore** (database dumps are listed with their check result; restore them by hand, see [Restoring a backup](#restoring-a-backup));
 - recent server events (the last 200, also written to the log);
-- the e-mail queue, the daily jobs, API tokens, webhooks and two-factor sign-in (see the sections above);
+- the e-mail queue, the daily jobs, API tokens, webhooks, two-factor sign-in, single sign-on and SCIM tokens (see the sections above);
 - the server's settings, read-only (never passwords, tokens or the database address).
 
 It refreshes every 10 seconds. The console is available on a company server only, to administrators. The [user guide](guide/administration.md#server-console) describes each part.
@@ -623,6 +661,8 @@ whether changes start to wait for each other.
 | *"Nothing was restored ..."* | The backup failed verification, or the safety backup could not be written (disk full?). Nothing changed. Read the message, check free space, and try another backup |
 | No new files in `./backups` | `docker compose logs backup` (database dumps) and the Server console's **Recent events** (JERP backups). Check `JERP_BACKUP_AT`, `JERP_BACKUP_EXPORT_AT`, `JERP_TIMEZONE` and free disk space |
 | `/metrics` answers 401 | Send `Authorization: Bearer <JERP_METRICS_TOKEN>` |
+| The single sign-on button sends people back with an error | **Server console → Single sign-on** shows the last error in full and **Test the provider**. Common causes: the redirect URI registered at the provider differs from `JERP_OIDC_REDIRECT_URL` (it must match exactly), the clocks of the two servers differ, or the address is not in `JERP_OIDC_DOMAINS` |
+| *"There is no JERP account with the e-mail address …"* | Give the person's account that address in **Users & roles**, or switch on `JERP_OIDC_CREATE_USERS` |
 
 ---
 
@@ -658,6 +698,20 @@ Set these in `.env` next to `docker-compose.yml`, then run `docker compose --pro
 | `JERP_SMTP_FROM` | Sender, e.g. `Acme Ltd <billing@example.com>` | `JERP_SMTP_USER` |
 | `JERP_SMTP_TLS` | `starttls`, `tls` (implicit, port 465) or `none` (a relay in your own network only) | `starttls` |
 | `JERP_PUBLIC_URL` | The address people open JERP at, for links in e-mails | `https://<JERP_DOMAIN>` |
+| `JERP_OIDC_ISSUER`, `JERP_OIDC_CLIENT_ID` | [Single sign-on](#single-sign-on-openid-connect): the provider's issuer address and JERP's client id there. Empty: off | |
+| `JERP_OIDC_CLIENT_SECRET` | The client secret (empty: a public client, PKCE only) | |
+| `JERP_OIDC_REDIRECT_URL` | Where the provider sends people back; must end with `/sso/callback` | `<JERP_PUBLIC_URL>/sso/callback` |
+| `JERP_OIDC_NAME` | The button: *Sign in with …* | `single sign-on` |
+| `JERP_OIDC_SCOPES` | Scopes asked for (`openid` is always added) | `openid email profile` |
+| `JERP_OIDC_DOMAINS` | Only e-mail addresses of these domains, comma-separated | any |
+| `JERP_OIDC_GROUPS_CLAIM` | The claim with the person's groups (dots for nested ones, e.g. `realm_access.roles`) | `groups` |
+| `JERP_SSO_GROUP_ROLES` | `group=Role` pairs separated by `;`, the strongest first, e.g. `erp-admins=Admin;erp-finance=Accountant` | |
+| `JERP_OIDC_CREATE_USERS` | `1`: make an account on the first sign-in | `0` |
+| `JERP_OIDC_DEFAULT_ROLE` | The role of new accounts whose groups map to none (empty: refuse them) | |
+| `JERP_OIDC_TRUST_MFA` | `1`: every single sign-on counts as two-factor | `0` |
+| `JERP_OIDC_PASSWORD_SIGN_IN` | Who may still use a password: `1` everyone, `admins`, `0` nobody | `1` |
+| `JERP_SCIM_DEFAULT_ROLE` | [Provisioning](#provisioning-scim): the role of new accounts | `Employee` |
+| `JERP_SCIM_MANAGE_ADMINS` | `1`: provisioning may change administrators and make new ones | `0` |
 
 Set inside the container by `docker-compose.yml` and the image; change them only if you run the server without the compose file:
 

@@ -121,11 +121,26 @@ fn rule_row(i: usize, s: RwSignal<Settings>, drawn: RwSignal<u32>) -> AnyView {
             RuleTrigger::StatusChanged => status_field(rule.kind).unwrap_or("status").to_string(),
             _ => rule.field.clone(),
         };
-        let label = if rule.trigger == RuleTrigger::StatusChanged { "Status" } else { "Changes to (empty: any change)" };
+        let set = move |v: String| change(&|r| r.value = v.clone());
+        let (label, input) = if rule.trigger == RuleTrigger::StatusChanged {
+            // Statuses have no list of their own here: the ones in use as a hint.
+            let mut seen: Vec<String> = st.db.with_untracked(|d| {
+                d.list_values(rule.kind).iter().filter_map(|v| v.get(key.as_str()).and_then(|x| x.as_str()).map(str::to_string)).collect()
+            });
+            seen.sort();
+            seen.dedup();
+            let hint = if seen.is_empty() { String::new() } else { format!("e.g. {}", seen.join(", ")) };
+            let input = view! {
+                <input type="text" aria-label="Status" placeholder=hint prop:value=rule.value.clone() on:input=move |ev| { set(event_target_value(&ev)); }/>
+            };
+            ("Status", input.into_any())
+        } else {
+            ("Changes to (empty: any change)", value_input(&fields, &key, &rule.value, "", set))
+        };
         view! {
             <label class="field">
                 <span class="label">{label}</span>
-                {value_input(&fields, &key, &rule.value, "", move |v| change(&|r| r.value = v.clone()))}
+                {input}
             </label>
         }
     });
@@ -293,7 +308,7 @@ fn value_input(fields: &[RuleField], key: &str, current: &str, hint: &'static st
     };
     if options.is_empty() {
         return view! {
-            <input type="text" aria-label="Value" placeholder=hint prop:value=current.to_string() on:input=move |ev| set(event_target_value(&ev))/>
+            <input type="text" aria-label="Value" placeholder=hint prop:value=current.to_string() on:input=move |ev| { set(event_target_value(&ev)); }/>
         }
         .into_any();
     }
@@ -305,7 +320,7 @@ fn value_input(fields: &[RuleField], key: &str, current: &str, hint: &'static st
         })
         .collect_view();
     view! {
-        <select aria-label="Value" on:change=move |ev| set(event_target_value(&ev))>
+        <select aria-label="Value" on:change=move |ev| { set(event_target_value(&ev)); }>
             <option value="" prop:selected={current.is_empty()}>"—"</option>
             {options}
         </select>

@@ -331,7 +331,14 @@ impl Database {
     pub(crate) fn check_barcodes(&self, p: &mut Product) -> Result<(), String> {
         p.barcode = p.barcode.trim().to_string();
         let mine: Vec<&str> = std::iter::once(p.barcode.as_str()).chain(p.units.iter().map(|u| u.barcode.as_str())).filter(|b| !b.is_empty()).collect();
+        // Codes the product already had are left alone, so data that held a
+        // clash before this check existed can still be saved and fixed.
+        let stored = self.products.iter().find(|o| o.id == p.id);
+        let had = |b: &str| stored.is_some_and(|o| same(&o.barcode, b) || o.units.iter().any(|u| same(&u.barcode, b)));
         for (i, b) in mine.iter().enumerate() {
+            if had(b) {
+                continue;
+            }
             if mine[..i].iter().any(|x| same(x, b)) {
                 return Err(format!("The barcode {b} is there twice"));
             }

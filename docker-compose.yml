@@ -67,6 +67,22 @@ services:
       # The address people open (links in e-mails); default https://JERP_DOMAIN.
       JERP_PUBLIC_URL: ${JERP_PUBLIC_URL:-}
       JERP_DOMAIN: ${JERP_DOMAIN:-}
+      # Single sign-on (OpenID Connect) and provisioning (SCIM): see docs/SERVER.md.
+      JERP_OIDC_ISSUER: ${JERP_OIDC_ISSUER:-}
+      JERP_OIDC_CLIENT_ID: ${JERP_OIDC_CLIENT_ID:-}
+      JERP_OIDC_CLIENT_SECRET: ${JERP_OIDC_CLIENT_SECRET:-}
+      JERP_OIDC_REDIRECT_URL: ${JERP_OIDC_REDIRECT_URL:-}
+      JERP_OIDC_NAME: ${JERP_OIDC_NAME:-}
+      JERP_OIDC_SCOPES: ${JERP_OIDC_SCOPES:-}
+      JERP_OIDC_DOMAINS: ${JERP_OIDC_DOMAINS:-}
+      JERP_OIDC_GROUPS_CLAIM: ${JERP_OIDC_GROUPS_CLAIM:-}
+      JERP_OIDC_CREATE_USERS: ${JERP_OIDC_CREATE_USERS:-}
+      JERP_OIDC_DEFAULT_ROLE: ${JERP_OIDC_DEFAULT_ROLE:-}
+      JERP_OIDC_TRUST_MFA: ${JERP_OIDC_TRUST_MFA:-}
+      JERP_OIDC_PASSWORD_SIGN_IN: ${JERP_OIDC_PASSWORD_SIGN_IN:-}
+      JERP_SSO_GROUP_ROLES: ${JERP_SSO_GROUP_ROLES:-}
+      JERP_SCIM_DEFAULT_ROLE: ${JERP_SCIM_DEFAULT_ROLE:-}
+      JERP_SCIM_MANAGE_ADMINS: ${JERP_SCIM_MANAGE_ADMINS:-}
     volumes:
       # Must be writable for the server's user (id 10001): the backup service
       # sets this up; otherwise run `sudo chown 10001 backups`.

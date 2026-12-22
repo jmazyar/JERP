@@ -199,6 +199,30 @@ The fields appear in the record's form after its own fields, in the order you se
 
 A field keeps its name in the data once it is saved, so you can change its label later. A field whose records have values cannot be removed and its type cannot change (except between text and long text, or number and amount): tick **Archived** instead. It then disappears from forms and lists, and its values are kept. Click **Save settings** to apply the changes.
 
+### Workflow rules
+
+Rules of your own make JERP act by itself: *when* something happens to a record, *if* its conditions hold, *then* it does what you chose. Under **Company settings → Workflow rules**, click **Add rule** and build it from the dropdowns (no code):
+
+| Part | What you choose |
+| --- | --- |
+| **When a record of** | The kind of record the rule watches: orders, invoices, customers, leads, cases, employees, certificates and most others. |
+| **…** | What starts it: the record **is created**, **is changed**, **has a field changed** (to a value, or to anything), **has its status changed to** a status, **has a date coming up** (a number of days before a date field, e.g. a certificate's *Valid until*), or **has a date passed** (a number of days after it). |
+| **If** | Conditions, all or any of them: a field, a comparison (=, ≠, >, <, contains, is empty, is not empty) and a value. Fields of your own count, and so do the fields of a linked record (e.g. *Customer → Country*), the total and net total of orders, invoices and bills, and *Customer or vendor abroad*. Amounts are in the company's currency, whatever the document's currency. |
+| **Then** | One or more actions: **Notify** the record's owner, a user or everyone with a role (in the bell, and in the daily e-mail of whoever chose it); **Create a to-do** for them, due a number of days later; **Set a field** to a value; **Send an e-mail** to them or to the record's contact; **Add a comment** to the record. |
+
+Titles, texts and e-mails can name the record's fields in braces: `{number}`, `{customer_id.name}`, `{valid_until}`; `{record}` is the record's name and `{today}` the date. A date to set can be `today` or `today+7`.
+
+For example: *when a sales order has its status changed to Confirmed, if Total > 50000 and Customer → Country ≠ Germany, then create a to-do for everyone with the role Warehouse, due in 2 days, and notify the managers*. Or: *30 days before Valid until of a certificate, notify HR and create a to-do for its holder*.
+
+- **Part of the change.** A rule runs right after the change that starts it, in the same step: it is saved with it, and if the change is taken back, so is what the rule did. What a rule does is in the audit log (by *system*, naming the rule and its version).
+- **Never in the way.** A rule that fails (e.g. the record has no owner to notify) does nothing at all, and the change that started it goes through. The rule log says why.
+- **No chains.** Rules do not start other rules, nor themselves again: they see only what the change itself did, and act on each record once.
+- **Only plain fields.** Rules never set amounts, statuses, numbers, currencies or taxes, nor anything of the books, payroll, users or stock moves; nor do they read pay or bank details. A rule that tries is refused when you save it. Statuses change through the record's own buttons, with their checks.
+- **Dates once a day.** Rules that wait for a date are checked once a day: by the company server with its [daily jobs](#server-console), and in the desktop app when an administrator opens it on a new day. **Run date rules now** checks them at once. Each record is acted on once per date; a date that passed is still caught up to a week late.
+- **E-mails** are sent by a company server with e-mail set up; the desktop app does not send them.
+- **Test on this record** shows, without changing anything, whether the conditions hold for a record you pick and what the rule would do.
+- **Versions and the log.** Every saved change of a rule gives it a new version. The **Rule log** below the rules shows the newest 200 entries: which rule (and version) did what to which record, and why a rule failed. Only administrators see the rules and the log. Switch a rule off with its switch to keep it without it running.
+
 ## Data & backup
 
 <img src="../icons/data.svg" width="32" align="left"/>
@@ -243,11 +267,17 @@ Changes made by the company server itself (its [daily jobs](../SERVER.md#-daily-
 
 The bell at the top shows what waits for you: requests to approve (time off, expenses, purchase requests, offers, hours), decisions on your own requests, tasks, cases, leads and to-dos assigned to you, overdue invoices (finance), contracts and offers that run out soon and last working days (for those who handle them), your upcoming interviews, and reminders of calls and meetings you own or attend, and of your quotations that run out within 3 days. Each one opens its record; **Mark all read** clears the count.
 
+Notices of your company's [workflow rules](#workflow-rules) appear here too, as *From workflow rules*.
+
 Everybody chooses for each kind (account menu → **Notifications**): **In the app**, **In the app and daily e-mail** (a company server with e-mail and the *Daily notification e-mails* job), or **Off**. You only ever hear about records you may open.
 
 ## Two-factor sign-in
 
 On a company server, everybody can protect their account with a second step (account menu → **Two-factor sign-in**): scan the QR code with an authenticator app on your phone, enter the 6-digit code it shows, and keep the 10 **recovery codes** somewhere safe; each works once if the phone is lost. From then on, signing in asks for the current code after the password. Switching it off needs a code too. When the company requires it for your role (**Company settings → Passwords and sign-in**), you are asked to set it up before you can change anything, and you cannot switch it off. An administrator resets it for someone who lost their phone in the [Server console](#server-console).
+
+## Single sign-on
+
+When your IT administrator has connected the company server to the company's identity provider, the sign-in page shows **Sign in with …** (the provider's name). Click it, sign in at the provider as usual, and you come back to JERP signed in; if you set up [two-factor sign-in](#two-factor-sign-in) in JERP and the provider did not already ask for a second step, JERP asks for your code. Depending on the setup, only administrators (or nobody) may still sign in with a password. Signing out of JERP does not sign you out of the provider. The provider may also create and switch off accounts by itself (*provisioning*): such changes appear in the [audit log](#audit-log) by *scim*, and a switched-off account can no longer sign in either way. How to set it up: [server guide](../SERVER.md#single-sign-on-openid-connect).
 
 ## Sending documents by e-mail
 
@@ -288,6 +318,7 @@ On a company server, **Administration → Server console** (administrators only)
 - **API tokens**: tokens for other programs (a web shop, a reporting tool), each acting as one user, read-only or not. The token is shown once when created; **Revoke** stops it at once. See [Connecting other systems](../SERVER.md#-connecting-other-systems).
 - **Webhooks**: addresses of other programs that are told when something happens (an invoice posted, an order confirmed …), with the latest deliveries, **Test** and **Delete**.
 - **Two-factor sign-in**: who uses it, and **Reset** for someone who lost their phone (make sure it is really them first).
+- **Single sign-on**: whether it is on, its settings, **Test the provider**, the last sign-in and the last error, the log of sign-ins and provisioning, and the **SCIM tokens** the identity provider uses to create and switch off accounts (shown once when created; **Revoke** stops one at once).
 - **Recent events** and the server's **Settings**, which are read-only because they are set on the server.
 
 The page refreshes every 10 seconds.

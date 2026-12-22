@@ -196,6 +196,12 @@ jobs:
         run: |
           set -o pipefail
           cargo test -p jerp-core --test robustness 2>&1 | python3 .github/scripts/annotate.py
+      - name: Workflow rules (rules of your own act once and safely)
+        # Runs even when an earlier step failed, so one run reports every problem.
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          cargo test -p jerp-core --test workflow_rules 2>&1 | python3 .github/scripts/annotate.py
       - name: Properties (random operation sequences keep the books right)
         # Runs even when an earlier step failed, so one run reports every problem.
         if: ${{ !cancelled() }}

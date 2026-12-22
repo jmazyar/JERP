@@ -474,3 +474,112 @@ proptest! {
         }
     }
 }
+
+// ── production by routings ──
+
+/// One random step on one of three work orders made by a routing.
+#[derive(Debug, Clone)]
+enum ProdOp {
+    Start { wo: usize },
+    Report { wo: usize, op: usize, minutes: f64, good: f64, scrap: f64, finish: bool },
+    Complete { wo: usize },
+    Cancel { wo: usize },
+}
+
+fn prod_op() -> impl Strategy<Value = ProdOp> {
+    let half = || (0u32..12).prop_map(|n| f64::from(n) / 2.0);
+    prop_oneof![
+        1 => (0usize..3).prop_map(|wo| ProdOp::Start { wo }),
+        5 => (0usize..3, 0usize..3, 0u32..300, half(), half(), any::<bool>()).prop_map(|(wo, op, minutes, good, scrap, finish)| ProdOp::Report {
+            wo,
+            op,
+            minutes: f64::from(minutes),
+            good,
+            scrap: (scrap / 2.0).floor(),
+            finish,
+        }),
+        1 => (0usize..3).prop_map(|wo| ProdOp::Complete { wo }),
+        1 => (0usize..3).prop_map(|wo| ProdOp::Cancel { wo }),
+    ]
+}
+
+/// Parts at odd costs, a product made of them by three operations (one of
+/// them losing 10 %) at odd rates, and three planned work orders.
+fn prod_company() -> Database {
+    let mut db = Database::fresh(TODAY);
+    let save = |db: &mut Database, kind: EntityKind, record: Value| db.execute(env("admin", Command::Save { kind, record })).unwrap().id.unwrap();
+    let a = save(&mut db, EntityKind::Product, json!({"sku": "A", "name": "A", "kind": "Stockable", "cost_price": 3.33, "active": true}));
+    let b = save(&mut db, EntityKind::Product, json!({"sku": "B", "name": "B", "kind": "Stockable", "cost_price": 0.07, "active": true}));
+    let made = save(&mut db, EntityKind::Product, json!({"sku": "M", "name": "M", "kind": "Stockable", "cost_price": 0.0, "active": true}));
+    let wh = db.warehouses[0].id;
+    for (p, cost) in [(a, 3.33), (b, 0.07)] {
+        save(&mut db, EntityKind::StockMove, json!({"date": TODAY, "product_id": p, "warehouse_id": wh, "quantity": 1000.0, "unit_cost": cost}));
+    }
+    let bom = save(&mut db, EntityKind::Bom, json!({"product_id": made, "quantity": 1.0, "components": [{"product_id": a, "quantity": 3.0}, {"product_id": b, "quantity": 7.0}]}));
+    let center = |code: &str, rate: f64| json!({"code": code, "name": code, "mon": 8.0, "tue": 8.0, "wed": 8.0, "thu": 8.0, "fri": 8.0, "machines": 1, "machine_rate": rate, "labor_rate": 11.11});
+    let c1 = save(&mut db, EntityKind::WorkCenter, center("C1", 47.5));
+    let c2 = save(&mut db, EntityKind::WorkCenter, center("C2", 13.13));
+    let ops = json!([
+        {"name": "One", "work_center_id": c1, "setup_minutes": 25.0, "run_minutes": 7.0, "yield_pct": 90.0},
+        {"name": "Two", "work_center_id": c2, "run_minutes": 11.0},
+        {"name": "Three", "work_center_id": c1, "setup_minutes": 5.0, "run_minutes": 3.0, "quality_check": true},
+    ]);
+    save(&mut db, EntityKind::Routing, json!({"bom_id": bom, "operations": ops}));
+    for qty in [5.0, 3.0, 7.0] {
+        save(&mut db, EntityKind::WorkOrder, json!({"bom_id": bom, "quantity": qty, "planned_date": TODAY}));
+    }
+    db
+}
+
+fn prod_command(db: &Database, op: &ProdOp) -> Command {
+    let id = |wo: usize| db.work_orders.iter().map(|w| w.id).nth(wo).unwrap_or(0);
+    match *op {
+        ProdOp::Start { wo } => Command::StartWorkOrder { id: id(wo) },
+        ProdOp::Report { wo, op, minutes, good, scrap, finish } => {
+            let report = OperationReport { setup_minutes: 0.0, run_minutes: minutes, good, scrap, finish, ..Default::default() };
+            Command::Production { action: ProductionAction::ReportOperation { work_order_id: id(wo), operation: op, report } }
+        }
+        ProdOp::Complete { wo } => Command::CompleteWorkOrder { id: id(wo) },
+        ProdOp::Cancel { wo } => Command::Cancel { kind: EntityKind::WorkOrder, id: id(wo) },
+    }
+}
+
+fn assert_production_rules(db: &Database, after: &str) {
+    assert_rules(db, after);
+    let report = db.integrity_check(&format!("{TODAY}T10:00:00"));
+    let critical: Vec<_> = report.findings().filter(|f| f.severity == Severity::Critical).map(|f| f.message.clone()).collect();
+    assert!(critical.is_empty(), "{after}: critical integrity findings: {critical:?}");
+    let mut wip = 0.0;
+    for w in db.work_orders.iter() {
+        let left = db.wip_balance(&w.number);
+        wip = money::add(wip, left);
+        if matches!(w.status, WoStatus::Done | WoStatus::Cancelled) {
+            assert!(util::same_amount(left, 0.0), "{after}: {} is closed with {left} in work in progress", w.number);
+        }
+        assert!(w.produced + w.scrapped <= w.quantity / 0.9 + 0.001, "{after}: {} made {} and scrapped {} of {}", w.number, w.produced, w.scrapped, w.quantity);
+    }
+    assert!(util::same_amount(db.balance_of_code("1250", None), wip), "{after}: work in progress is the work orders' own");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+    /// Starting, reporting, completing and cancelling work orders made by a
+    /// routing in any order keeps the books sound and the inventory account
+    /// at the value of the stock; closed orders leave nothing in work in
+    /// progress; a refused step changes nothing.
+    #[test]
+    fn production_keeps_inventory_and_work_in_progress_sound(ops in prop::collection::vec(prod_op(), 1..24)) {
+        let mut db = prod_company();
+        assert_production_rules(&db, "setup");
+        for op in &ops {
+            let cmd = prod_command(&db, op);
+            let before = without_audit(&db);
+            let label = format!("{op:?}");
+            if db.execute(env("admin", cmd)).is_err() {
+                prop_assert_eq!(&before, &without_audit(&db), "{} failed but changed data", label);
+            }
+            assert_production_rules(&db, &label);
+        }
+    }
+}

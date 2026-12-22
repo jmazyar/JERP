@@ -5,7 +5,7 @@
 //!
 //! Only [`crate::db::Command::SetPrefs`] changes them, and only the signed-in person's
 //! own; saving a user with the users form keeps them as they are stored.
-//! Customer portal accounts choose the theme and the date format (the portal
+//! Portal accounts (customers, suppliers) choose the theme and the date format (the portal
 //! has no tables to make denser and one start page).
 
 use serde::{Deserialize, Serialize};
@@ -112,7 +112,7 @@ impl Database {
         let me = self.user_by_name(&ctx.user).map(|u| u.id).ok_or("Please sign in again")?;
         let u = self.get_mut::<User>(me).ok_or("Please sign in again")?;
         u.prefs = if u.role.is_portal() {
-            // The portal: the theme and the date format only.
+            // The portals: the theme and the date format only.
             UserPrefs { theme: prefs.theme, date_format: prefs.date_format, ..u.prefs.clone() }
         } else {
             prefs

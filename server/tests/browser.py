@@ -229,6 +229,27 @@ def main():
             expect(admin.locator(".drawer")).to_be_visible(timeout=10_000),
             admin.keyboard.press("Escape")))
 
+        print("Production planning")
+        production = admin.locator(".page", has=admin.locator("h1", has_text="Production planning"))
+        step("admin sees the load of the work centers by day and by week", lambda: (
+            admin.goto(URL + "#production"),
+            expect(production.locator(".capacity-board tbody tr").first).to_be_visible(timeout=15_000),
+            production.get_by_role("button", name="By week").click(),
+            expect(production.locator(".capacity-board thead th", has_text="Week of").first).to_be_visible(),
+            production.get_by_role("button", name="By day").click()))
+
+        print("Warehouse mode")
+        floor = admin.locator(".wh-mode")
+        step("admin opens warehouse mode, and an unknown code is refused in large", lambda: (
+            admin.goto(URL + "#warehouse-mode"),
+            expect(floor.locator(".wh-tile")).to_have_count(8, timeout=15_000),
+            floor.get_by_role("button", name=re.compile("^Put away")).click(),
+            admin.locator("#wh-scan").fill("NO-SUCH-CODE-42"),
+            admin.locator("#wh-scan").press("Enter"),
+            expect(floor.locator(".wh-note.err")).to_be_visible(timeout=10_000),
+            floor.get_by_role("button", name="Back").click(),
+            expect(floor.locator(".wh-tile").first).to_be_visible()))
+
         print("Approving hours")
         line = hannah.locator(".approval", has_text=re.compile("hours? ·")).first
         step("hannah approves a project's hours", lambda: (
