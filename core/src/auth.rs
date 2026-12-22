@@ -80,6 +80,14 @@ impl User {
 }
 
 impl Role {
+    /// The roles of staff accounts (all but [`Role::Customer`], which only
+    /// inviting a contact to the customer portal gives): the choices of the
+    /// users form.
+    pub const STAFF: &'static [&'static str] = match Role::ALL.split_last() {
+        Some((_customer, staff)) => staff,
+        None => Role::ALL,
+    };
+
     /// May this role approve or reject requests of `kind`?
     /// (Leave, expenses and job offers; purchase requests.)
     pub fn can_approve(&self, kind: EntityKind) -> bool {
@@ -126,6 +134,9 @@ impl Role {
             Role::Recruiter => matches!(module, M::Dashboard | M::Recruiting),
             Role::Employee => matches!(module, M::Dashboard | M::Projects | M::Hr),
             Role::Support => matches!(module, M::Dashboard | M::Service | M::Sales),
+            // Customer portal accounts open no module: they see their own
+            // documents only, through the portal (see `portal`).
+            Role::Customer => false,
         }
     }
 }
@@ -367,7 +378,7 @@ impl EntityKind {
             // Documents: who may see them depends on their record (see
             // `files::may_see_attachment`).
             E::Activity | E::Requisition | E::Comment | E::Attachment => Module::Dashboard,
-            E::Vendor | E::PurchaseOrder | E::VendorPrice | E::Receipt => Module::Purchasing,
+            E::Vendor | E::PurchaseOrder | E::VendorPrice | E::Receipt | E::Rfq | E::VendorQuote => Module::Purchasing,
             E::Product | E::Warehouse | E::StockMove | E::Transfer | E::Delivery | E::StockCount => Module::Inventory,
             E::Bom | E::WorkOrder | E::Inspection | E::Equipment | E::MaintenanceOrder => Module::Manufacturing,
             E::Account
@@ -455,6 +466,11 @@ impl Database {
     /// may see it. Who reports to whom and who interviews whom come from all
     /// of this data, so that a part is filtered like the whole.
     pub(crate) fn view_of(&self, mut d: Database, u: &User) -> Database {
+        // Customer portal accounts: only their customer's documents, built
+        // from nothing rather than filtered (see `portal`).
+        if u.role == Role::Customer {
+            return self.portal_view(&d, u);
+        }
         let role = u.role;
         for x in &mut d.users {
             x.password_hash.clear();
@@ -527,6 +543,8 @@ impl Database {
         self.people_view(&mut d, &sight);
         keep_only(&mut d.comments, |c| role.sees(c.record_kind) || self.self_service_record(u, c.record_kind, c.record_id));
         keep_only(&mut d.attachments, |a| self.sees_document(u, &sight, a));
+        // Fields of your own that only some roles see.
+        self.hide_custom(&mut d, role);
         d
     }
 
@@ -691,6 +709,8 @@ impl Database {
                 currency: s.currency.clone(),
                 careers_intro: s.careers_intro.clone(),
                 candidate_retention_months: s.candidate_retention_months,
+                // The look of the careers and sign-in pages: nothing secret.
+                branding: s.branding.clone(),
                 ..Default::default()
             },
             departments: self
@@ -795,7 +815,7 @@ impl Sight {
 }
 
 /// Record kinds that only some roles see at all.
-const HIDEABLE: [EntityKind; 15] = [
+const HIDEABLE: [EntityKind; 17] = [
     EntityKind::Payslip,
     EntityKind::PayrollRules,
     EntityKind::PayItem,
@@ -811,6 +831,8 @@ const HIDEABLE: [EntityKind; 15] = [
     EntityKind::Bill,
     EntityKind::Asset,
     EntityKind::Review,
+    EntityKind::Rfq,
+    EntityKind::VendorQuote,
 ];
 
 /// True when `role` must not see any record of `kind` (see
@@ -826,6 +848,8 @@ pub fn hides(role: Role, kind: EntityKind) -> bool {
         K::JournalEntry | K::BankTransaction | K::Budget | K::Payment => none_of(&[Module::Finance]),
         K::Invoice => none_of(&[Module::Finance, Module::Sales, Module::Projects]),
         K::Bill => none_of(&[Module::Finance, Module::Purchasing]),
+        // What vendors quote, and what the company pays them.
+        K::Rfq | K::VendorQuote => none_of(&[Module::Purchasing]),
         K::Asset => none_of(&[Module::Assets, Module::Manufacturing]),
         K::Review => !role.manages_people(),
         _ => false,
@@ -855,6 +879,8 @@ mod tests {
 
     #[test]
     fn roles() {
+        assert_eq!(Role::STAFF.len() + 1, Role::ALL.len());
+        assert!(!Role::STAFF.contains(&Role::Customer.as_str()), "portal accounts come from invitations only");
         assert!(Role::Admin.can(Module::Admin));
         assert!(!Role::Manager.can(Module::Admin));
         assert!(!Role::Manager.can(Module::Payroll) && Role::Hr.can(Module::Payroll) && Role::Accountant.can(Module::Payroll));

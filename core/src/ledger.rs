@@ -823,16 +823,21 @@ impl Database {
             PaymentKind::WriteOff => "Written off",
             PaymentKind::Credit => "Credit used",
         };
+        // In the company's currency: a payment of a document in another
+        // currency at the value it took off the books (its amount in the
+        // document's currency in the text).
+        let value = |p: &Payment| if p.currency.is_empty() { p.amount } else { p.settled_company };
+        let text = |t: String, p: &Payment| if p.currency.is_empty() { t } else { format!("{t} ({:.2} {})", p.amount, p.currency) };
         if customer {
             for i in self.invoices.iter().filter(|i| i.customer_id == Some(id) && i.status != InvoiceStatus::Draft) {
-                let total = i.total();
+                let total = i.total_company();
                 out.push(mv(&i.date, &i.number, "Invoice".into(), &i.due_date, total, 0.0));
                 if i.status == InvoiceStatus::Cancelled && !i.credit_note.is_empty() {
                     out.push(mv(&i.credit_note_date, &i.credit_note, format!("Credit note cancelling {}", i.number), "", 0.0, total));
                 }
                 // Credit notes of returns set against the invoice.
-                let by_payments = money::sum(self.payments.iter().filter(|p| p.invoice_id == Some(i.id) && p.settles()).map(|p| p.amount));
-                let other = round2(i.paid - by_payments);
+                let by_payments = money::sum(self.payments.iter().filter(|p| p.invoice_id == Some(i.id) && p.settles()).map(value));
+                let other = round2(if i.at_rate() { i.paid_company } else { i.paid } - by_payments);
                 if other > 0.004 {
                     out.push(mv(&i.date, &i.number, "Credit notes set against the invoice".into(), "", 0.0, other));
                 }
@@ -846,16 +851,16 @@ impl Database {
                     (None, Some(_), PaymentKind::Credit) => {}
                     (None, Some(i), _) => {
                         let n = self.get::<Invoice>(i).map(|i| i.number.clone()).unwrap_or_default();
-                        out.push(mv(&p.date, &p.number, format!("{} for {n}", kind_text(p)), "", 0.0, p.amount));
+                        out.push(mv(&p.date, &p.number, text(format!("{} for {n}", kind_text(p)), p), "", 0.0, value(p)));
                     }
                     (None, None, _) if p.direction == PaymentDirection::Incoming => out.push(mv(&p.date, &p.number, "Payment on account".into(), "", 0.0, p.amount)),
                     (None, None, _) => out.push(mv(&p.date, &p.number, "Refund".into(), "", p.amount, 0.0)),
-                    (Some(_), _, _) => out.push(mv(&p.date, &p.number, format!("Reversal of payment {}", p.reference), "", p.amount, 0.0)),
+                    (Some(_), _, _) => out.push(mv(&p.date, &p.number, text(format!("Reversal of payment {}", p.reference), p), "", value(p), 0.0)),
                 }
             }
         } else {
             for b in self.bills.iter().filter(|b| b.vendor_id == Some(id) && b.status != InvoiceStatus::Draft) {
-                let total = b.total();
+                let total = b.total_company();
                 if b.credit_note {
                     out.push(mv(&b.date, &b.number, "Vendor credit note".into(), "", 0.0, total));
                     if b.status == InvoiceStatus::Cancelled {
@@ -876,10 +881,10 @@ impl Database {
             for p in self.payments.iter().filter(|p| mine(p)) {
                 let doc = p.bill_id.and_then(|b| self.get::<Bill>(b));
                 match (p.reverses_payment, doc) {
-                    (Some(_), _) => out.push(mv(&p.date, &p.number, format!("Reversal of payment {}", p.reference), "", p.amount, 0.0)),
+                    (Some(_), _) => out.push(mv(&p.date, &p.number, text(format!("Reversal of payment {}", p.reference), p), "", value(p), 0.0)),
                     // A credit note's money paid back by the vendor.
                     (None, Some(b)) if b.credit_note => out.push(mv(&p.date, &p.number, format!("Refund of credit note {}", b.number), "", p.amount, 0.0)),
-                    (None, Some(b)) => out.push(mv(&p.date, &p.number, format!("{} for {}", kind_text(p), b.number), "", 0.0, p.amount)),
+                    (None, Some(b)) => out.push(mv(&p.date, &p.number, text(format!("{} for {}", kind_text(p), b.number), p), "", 0.0, value(p))),
                     (None, None) => out.push(mv(&p.date, &p.number, "Payment".into(), "", 0.0, p.amount)),
                 }
             }
@@ -914,9 +919,9 @@ impl Database {
             lines.push(PartnerLine { balance: round2(balance.value()), ..m });
         }
         let open_items = if customer {
-            self.invoices.iter().filter(|i| i.customer_id == Some(id) && i.open_amount() > 0.0).map(|i| (i.number.clone(), i.due_date.clone(), i.open_amount())).collect()
+            self.invoices.iter().filter(|i| i.customer_id == Some(id) && i.open_amount() > 0.0).map(|i| (i.number.clone(), i.due_date.clone(), i.open_company())).collect()
         } else {
-            self.bills.iter().filter(|b| b.vendor_id == Some(id) && !b.credit_note && b.open_amount() > 0.0).map(|b| (b.number.clone(), b.due_date.clone(), b.open_amount())).collect()
+            self.bills.iter().filter(|b| b.vendor_id == Some(id) && !b.credit_note && b.open_amount() > 0.0).map(|b| (b.number.clone(), b.due_date.clone(), b.open_company())).collect()
         };
         PartnerStatement {
             customer,

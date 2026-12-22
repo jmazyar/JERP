@@ -2,7 +2,7 @@
 
 # Sales and CRM
 
-**On this page:** [CRM: from lead to won deal](#crm-from-lead-to-won-deal) · [Sales orders: from quote to cash](#sales-orders-from-quote-to-cash) · [Sales and CRM settings](#sales-and-crm-settings) · [Customer service](#customer-service)
+**On this page:** [CRM: from lead to won deal](#crm-from-lead-to-won-deal) · [Sales orders: from quote to cash](#sales-orders-from-quote-to-cash) · [Sales and CRM settings](#sales-and-crm-settings) · [Customer portal](#customer-portal) · [Customer service](#customer-service)
 
 ## CRM: from lead to won deal
 
@@ -177,6 +177,8 @@ Give key customers their own prices.
 
 When you pick a product on a quote, order or invoice for that customer, the price and discount come from the price list. When you then change the quantity, the line moves to the volume break for the new quantity, as long as you have not typed a price of your own (a price you typed is kept). Lines you leave at price 0 are also priced when you save.
 
+A price list has a **currency** (empty: the company's). A customer invoiced in another currency (its **Currency** field) gets quotations, orders and invoices in it: prices from a list in that currency as they are, other prices converted at the rate of the document's date. See [Other currencies](finance.md#other-currencies).
+
 ### Returns and credit notes
 
 <img src="../icons/returns.svg" width="32" align="right"/>
@@ -229,6 +231,39 @@ Administrators set these under **Company settings → Sales & CRM**:
 The daily jobs *Expire old quotations* and *Anonymize inactive contacts and leads* are switched on under **Daily jobs**, and the e-mail texts per language under **E-mail** (see [Administration](administration.md#company-settings)).
 
 **Importing** contacts, leads and opportunities from a spreadsheet works like the other imports (**Data → Import**, or **Import** on their lists): contacts are matched by e-mail or name at the same customer, leads by e-mail or name and company, deals by number or name at the same customer. Check the file first; nothing is imported while a row has an error.
+
+---
+
+## Customer portal
+
+On a [company server](../SERVER.md), your customers can sign in to their own **customer portal**. There they see their quotations, orders, deliveries, invoices, credit notes, payments and open balance, print them, and answer you online. The desktop and mobile apps working on their own data and the stand-alone web version have no portal: there the section on the customer says so (an app [connected to the company server](administration.md#connect-the-app-to-the-company-server) has it).
+
+**Invite a contact** (you need access to sales):
+
+1. Open the customer. Under **Customer portal**, click **Invite to portal**.
+2. Pick one of the customer's contacts (name and e-mail are filled in) or enter someone else, and click **Invite**. Their e-mail address is their username.
+3. With e-mail set up on the server, they get a link to choose their password. Without e-mail, JERP shows the link: send it to them yourself, and to nobody else. It works once, for 7 days. **New link** sends a fresh one (for example when they lost it); older links stop working.
+4. **Switch off** ends their access at once (and signs them out); **Switch on** gives it back.
+
+Portal accounts have the role *Customer*. You cannot make one in **Users & roles**, and they are never linked to an employee.
+
+**What the customer sees.** Only their own company's documents, and only what is meant for them:
+
+- **Quotations** only after you click **Show in customer portal** on the quotation (**Hide from customer portal** takes it back). Drafts you are still working on stay hidden.
+- Confirmed **orders**, their **deliveries** with carrier and tracking number, posted **invoices** (never drafts), **credit notes** and **payments**.
+- Their **requests** (cases) and **returns**.
+- Of your company: name, address, logo and colours, currency, bank details, payment terms, and what the printed documents show. Nothing else: no other customers, no costs, accounts, warehouses, internal notes or attached documents, and of your staff only the name and e-mail of their contact.
+
+**What the customer can do:**
+
+- **Accept a quotation**: they type their full name as signature and may add their own order number. JERP records who accepted it, when and the signature; the quotation is then locked and no longer expires. It is *not* confirmed by itself: the salesperson gets a to-do *Confirm …* and confirms it as usual (credit limit and stock checks stay with you). The quotation's panel shows the answer.
+- **Decline a quotation** with a reason. The quotation is cancelled and the salesperson gets a to-do.
+- Expired, replaced or withdrawn quotations cannot be answered.
+- **Return goods** from an invoice line: this makes a **draft return** for you to check, receive and credit as usual (see [Returns and credit notes](#returns-and-credit-notes)).
+- **Open a request**: a case with origin *Web*, owned by their salesperson.
+- **Report changed details** (phone, e-mail, delivery address): this opens a case; you check it and change the customer record yourself.
+
+Everything the customer does is in the audit log under their username. The salesperson is the owner of the quotation or invoice, else of the customer.
 
 ---
 

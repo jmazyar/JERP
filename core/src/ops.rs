@@ -671,7 +671,11 @@ impl Database {
     /// What the customer actually paid on an invoice, and what of it is not refunded yet.
     fn refundable_on_invoice(&self, inv: &Invoice) -> (f64, f64) {
         let received = crate::money::sum(
-            self.payments.iter().filter(|p| p.direction == PaymentDirection::Incoming && p.received() && p.invoice_id == Some(inv.id)).map(|p| p.amount),
+            self.payments
+                .iter()
+                .filter(|p| p.direction == PaymentDirection::Incoming && p.received() && p.invoice_id == Some(inv.id))
+                // In another currency: what the bank received in the company's.
+                .map(|p| if p.currency.is_empty() { p.amount } else { p.amount_company }),
         );
         let refunded = crate::money::sum(self.return_orders.iter().filter(|o| o.invoice_id == Some(inv.id)).map(|o| o.refunded));
         (received, round2(received - refunded).max(0.0))
@@ -764,11 +768,35 @@ impl Database {
         let project = invoice.as_ref().and_then(|i| i.project_id);
         let mut lines: Vec<Part> = self.sale_parts(&r.lines, project)?.into_iter().map(Part::negated).collect();
         crate::tax::adjust_parts(&mut lines, sub, tax, self.acct("2100")?);
+        let receivables = self.acct("1100")?;
         if applied > 0.0 {
-            lines.push(Part::plain(self.acct("1100")?, -applied));
+            lines.push(Part::plain(receivables, -applied));
         }
         if kept > 0.0 {
             lines.push(Part::plain(self.standard_acct(crate::seed::CUSTOMER_CREDITS)?, -kept));
+        }
+        // In another currency: booked at the invoice's rate. What it sets
+        // against the invoice takes its booked value off receivables; what is
+        // kept becomes customer credit in the company's currency.
+        let foreign = self.is_foreign(&r.currency);
+        let (mut rate, mut applied_company, mut kept_company) = (0.0, 0.0, kept);
+        if foreign {
+            rate = match invoice.as_ref().filter(|i| i.at_rate()) {
+                Some(i) => i.exchange_rate,
+                None => self.posting_rate(&r.currency, r.exchange_rate, &ctx.today, "return")?,
+            };
+            if let Some(inv) = invoice.as_ref().filter(|_| applied > 0.0) {
+                applied_company = if same_amount(applied, inv.open_amount()) {
+                    crate::money::add(inv.total_company(), -inv.paid_company)
+                } else {
+                    crate::money::prorate(inv.total_company(), applied, inv.total())
+                };
+            }
+            crate::currency::convert_parts(&mut lines, rate, receivables, Some(-applied_company));
+            // The customer credit, pushed last, converted.
+            if kept > 0.0 {
+                kept_company = -lines.last().map_or(0.0, |p| p.amount);
+            }
         }
         // The credit note gets its number now, from the company's sequence.
         self.check_open(&ctx.today)?;
@@ -777,24 +805,37 @@ impl Database {
             n => n.to_string(),
         };
         let je = self.post_parts(&ctx.today, &format!("Credit note {credit_number} ({})", r.number), "Sales", &credit_number, lines)?;
+        if foreign && applied > 0.0 {
+            self.tag_currency(je, receivables, &r.currency, -applied);
+        }
         let mut msg = format!("Credit note {credit_number} of {total:.2} issued for {}", r.number);
+        if foreign {
+            msg = format!("{msg} {}", r.currency);
+        }
         if applied > 0.0 {
             if let Some(inv) = r.invoice_id.and_then(|i| self.get_mut::<Invoice>(i)) {
                 inv.paid = round2(inv.paid + applied);
+                if foreign {
+                    inv.paid_company = crate::money::add(inv.paid_company, applied_company);
+                }
                 inv.status = if same_amount(inv.paid, inv.total()) { InvoiceStatus::Paid } else { InvoiceStatus::Partial };
                 msg = format!("{msg}: {applied:.2} set against invoice {}", inv.number);
             }
         }
         if kept > 0.0 {
-            msg.push_str(&format!("{}{kept:.2} kept as customer credit (refund it from the return)", if applied > 0.0 { ", " } else { ": " }));
+            let own = if foreign { format!(" {}", self.company_currency()) } else { String::new() };
+            msg.push_str(&format!("{}{kept_company:.2}{own} kept as customer credit (refund it from the return)", if applied > 0.0 { ", " } else { ": " }));
         }
         if let Some(x) = self.get_mut::<ReturnOrder>(id) {
             x.status = ReturnStatus::Credited;
             x.credited_by = ctx.user.clone();
             x.journal_id = je;
             x.credit_applied = applied;
-            x.customer_credit = kept;
+            x.customer_credit = kept_company;
             x.credit_number = credit_number;
+            if foreign {
+                x.exchange_rate = rate;
+            }
         }
         Ok(Outcome::new(msg, Some(EntityKind::ReturnOrder), Some(id)))
     }
@@ -849,6 +890,11 @@ impl Database {
     /// What a credited return really credited, as `(net, tax, total)`: the
     /// amounts of its journal entry, which can differ by cents from its lines.
     pub fn credited_amounts(&self, r: &ReturnOrder) -> (f64, f64, f64) {
+        // In another currency the entry is in the company's: the return's
+        // own lines say what it credited of the invoice.
+        if r.exchange_rate > 0.0 && self.is_foreign(&r.currency) {
+            return totals(&r.lines);
+        }
         let booked = r.journal_id.and_then(|j| self.get::<JournalEntry>(j)).and_then(|je| {
             // Posted with tax codes: the net amounts and the VAT by their role.
             if je.lines.iter().any(|l| l.tax.is_some()) {
@@ -957,6 +1003,8 @@ impl Database {
                 }
                 let inv = Invoice {
                     customer_id: c.customer_id,
+                    // In the contract's currency, at the rate of the invoice's date.
+                    currency: self.inherited_currency(&c.currency, &self.customer_currency(c.customer_id)),
                     date: start.clone().max(first_open.clone()).min(date.clone()),
                     contract_id: Some(cid),
                     lines: vec![DocLine {
@@ -1105,18 +1153,10 @@ impl Database {
     }
 
     /// Fill prices from the customer's price list on lines that have none.
+    /// Prices are per stock unit; a line in another unit (a box of 12)
+    /// costs that many. In the company's currency (see [`Self::apply_prices_in`]).
     pub fn apply_prices(&self, customer_id: Option<Id>, date: &str, lines: &mut [DocLine]) {
-        for l in lines.iter_mut() {
-            let Some(pid) = l.product_id else { continue };
-            if l.unit_price == 0.0 && l.discount_pct == 0.0 {
-                // Prices are per stock unit; a line in another unit (a box of
-                // 12) costs that many.
-                if let Some((price, disc)) = self.price_for(customer_id, pid, l.stock_quantity(), date) {
-                    l.unit_price = if l.factor() == 1.0 { price } else { (price * l.factor() * 1_000_000.0).round() / 1_000_000.0 };
-                    l.discount_pct = disc;
-                }
-            }
-        }
+        self.apply_prices_in(customer_id, date, "", lines)
     }
 
     pub fn quota_rows(&self, year: &str) -> Vec<QuotaRow> {
@@ -1542,6 +1582,8 @@ impl Database {
             .collect();
         let inv = self.insert(Invoice {
             customer_id: Some(customer),
+            // Hourly rates are in the company's currency.
+            currency: self.inherited_currency("", &self.customer_currency(Some(customer))),
             date: ctx.today.clone(),
             project_id: Some(id),
             lines,
@@ -1710,7 +1752,7 @@ impl Database {
             .bills
             .iter()
             .map(|b| {
-                let net = self.booked_net(b.status, &b.date, b.journal_id, &b.lines, (from, to));
+                let net = b.in_company(self.booked_net(b.status, &b.date, b.journal_id, &b.lines, (from, to)));
                 // A vendor's credit note takes purchases back.
                 if b.credit_note { -net } else { net }
             })

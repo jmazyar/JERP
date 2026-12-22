@@ -420,6 +420,67 @@ def automation(admin, paul):
     check(Client().call("login", username="lukas", password="demo")[0] == 200, "then the password signs in again")
 
 
+def customer_portal():
+    """A contact of a customer is invited, chooses a password with the link
+    and sees only their company's documents; staff requests are refused."""
+    print("Customer portal")
+    lukas = Client()
+    db = lukas.login("lukas", "demo")
+    customer, other = db["customers"][0], db["customers"][1]
+    email = f"portal-{uuid.uuid4().hex[:8]}@example.com"
+    invite = {"op": "Invite", "customer_id": customer["id"], "contact_id": None, "name": "Pat Buyer", "email": email}
+    status, out = lukas.run({"type": "Portal", "action": invite})
+    check(status == 200, f"sales staff invite a contact of a customer ({status} {out})")
+    if status != 200:
+        return
+    account = out["outcome"]["id"]
+    paul = Client()
+    paul.login("paul", "demo")
+    check(paul.call("portal_link", user_id=str(account))[0] == 403, "only sales staff ask for an invitation link")
+    check(lukas.call("portal_link", user_id=str(db["users"][0]["id"]))[0] in (403, 404), "no link for a colleague's account")
+    status, _, body = lukas.call("portal_link", user_id=str(account))
+    link = json.loads(body) if status == 200 else {}
+    check(status == 200 and (link.get("mailed") or "#reset=" in (link.get("link") or "")),
+          f"the invitation link is e-mailed or shown to pass on ({status} {body[:200]})")
+    if link.get("mailed") or "#reset=" not in (link.get("link") or ""):
+        return
+    token = link["link"].split("#reset=", 1)[1]
+    password = "Portal-Pass-2026-long!"
+    anon = Client()
+    check(anon.call("login", username=email, password="")[0] == 401, "before the link is used the account cannot sign in")
+    status, _, body = anon.call("password_reset_confirm", token=token, password=password)
+    check(status == 200, f"the customer chooses a password with the link ({status} {body})")
+    check(anon.call("password_reset_confirm", token=token, password=password)[0] == 400, "the link works once")
+    portal = Client()
+    seen = portal.login(email, password)
+    check([c["id"] for c in seen["customers"]] == [customer["id"]], "the portal shows only the own customer")
+    check(all(o["customer_id"] == customer["id"] for o in seen["sales_orders"])
+          and all(i["customer_id"] == customer["id"] and i["status"] != "Draft" for i in seen["invoices"]),
+          "only the own orders and posted invoices")
+    check(not any(seen.get(k) for k in ("employees", "journal_entries", "leads", "audit_log")),
+          "nothing of the company's own records")
+    check(other["name"] not in json.dumps(seen, ensure_ascii=False), "nothing of other customers")
+    check(all(not u.get("password_hash") and (u["username"] == email or u.get("role") != "Customer") for u in seen["users"]),
+          "no other portal accounts and no password hashes")
+    status, _ = portal.run({"type": "Save", "kind": "Customer", "record": dict(customer, notes="From the portal")})
+    check(status != 200, "the portal cannot save records")
+    status, _ = portal.run({"type": "UpdateSettings", "settings": db["settings"]})
+    check(status != 200, "the portal cannot change settings")
+    status, _ = portal.run({"type": "Portal", "action": dict(invite, email="friend@example.com")})
+    check(status != 200, "the portal cannot invite")
+    check(portal.call("export_backup")[0] == 403 and portal.call("admin_events")[0] in (401, 403)
+          and portal.call("portal_link", user_id=str(account))[0] == 403, "the portal reaches no staff endpoints")
+    status, out = portal.run({"type": "Portal", "action": {"op": "OpenCase", "subject": "Manual missing", "description": "Please send it"}})
+    check(status == 200, f"the customer opens a request ({status} {out})")
+    check(any(c["subject"] == "Manual missing" for c in portal.load()["cases"]), "and sees it")
+    lukas.load()  # choosing the password changed the account since lukas's screen
+    status, _ = lukas.run({"type": "Portal", "action": {"op": "SetAccess", "user_id": account, "active": False}})
+    check(status == 200, "staff switch the access off")
+    status, _ = portal.run({"type": "Portal", "action": {"op": "OpenCase", "subject": "Again", "description": ""}})
+    check(status != 200, "a switched-off account does nothing more")
+    check(anon.call("login", username=email, password=password)[0] != 200, "nor signs in")
+
+
 def wait_until_up(seconds=90):
     for _ in range(seconds):
         if ready():
@@ -734,6 +795,7 @@ def main():
     hannah.login("hannah", "demo")
     paul.login("paul", "demo")
     automation(admin, paul)
+    customer_portal()
 
     second = os.environ.get("SECOND_SERVER_CMD")
     if second:

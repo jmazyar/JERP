@@ -15,8 +15,10 @@ The server must run with JERP_MODE=development JERP_START=demo.
 import csv
 import re
 import socket
+import struct
 import sys
 import time
+import zlib
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -212,6 +214,21 @@ def main():
             expect(admin.get_by_text(re.compile("Last full check"))).to_be_visible(timeout=30_000),
             expect(admin.locator(".area-grid .area-card").first).to_be_visible(timeout=30_000)))
 
+        print("Cash forecast")
+        forecast = admin.locator(".page", has=admin.locator("h1", has_text="Cash forecast"))
+        step("admin sees 13 weeks of cash in each scenario and opens an invoice from a week", lambda: (
+            admin.keyboard.press("Escape"), admin.goto(URL + "#cash-forecast"),
+            # Week of, 13 weeks, Total
+            expect(forecast.locator(".cf-table thead th")).to_have_count(15, timeout=15_000),
+            expect(forecast.locator(".chart svg")).to_be_visible(),
+            forecast.locator("select").first.select_option("Pessimistic"),
+            expect(forecast.locator(".cf-week")).to_have_count(13),
+            forecast.locator("select").first.select_option("Expected"),
+            forecast.locator(".cf-week", has=admin.locator("tr.clickable")).first.locator("summary").click(),
+            forecast.locator(".cf-week[open] tr.clickable").first.click(),
+            expect(admin.locator(".drawer")).to_be_visible(timeout=10_000),
+            admin.keyboard.press("Escape")))
+
         print("Approving hours")
         line = hannah.locator(".approval", has_text=re.compile("hours? ·")).first
         step("hannah approves a project's hours", lambda: (
@@ -231,6 +248,42 @@ def main():
             expect(limit.locator("input[type=number]")).to_have_value("2500"), expect(limit.locator("input[type=checkbox]")).to_be_checked(),
             expect(limit.locator("select").nth(1)).to_have_value("Accountant"),
             admin.screenshot(path="/tmp/limits.png", full_page=True)))
+
+        print("Company look")
+
+        def tiny_png():
+            # An 8 × 8 red picture, written by hand.
+            raw = b"".join(b"\x00" + b"\xff\x00\x00" * 8 for _ in range(8))
+
+            def chunk(kind, data):
+                return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+        def brand(color):
+            # The look is applied once the saved settings arrive: wait for it.
+            try:
+                admin.wait_for_function("c => getComputedStyle(document.documentElement).getPropertyValue('--brand').trim() === c",
+                                        arg=color, timeout=10_000)
+            except Exception:  # noqa: BLE001 - say which color was shown instead
+                shown = admin.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--brand').trim()")
+                raise AssertionError(f"the brand color is {shown!r}, not {color}") from None
+
+        def look():
+            admin.goto(URL + "#settings")
+            admin.get_by_label("Choose logo").set_input_files(files=[{"name": "logo.png", "mimeType": "image/png", "buffer": tiny_png()}])
+            expect(admin.locator(".look-logo img")).to_be_visible(timeout=10_000)
+            admin.get_by_role("button", name="Teal", exact=True).click()
+            save_settings(admin)
+            expect(admin.locator(".sidebar .company-logo")).to_be_visible()
+            brand("#0d9488")
+            # Back to JERP's look, for the steps and screenshots after this one.
+            admin.get_by_role("button", name="Remove logo").click()
+            admin.get_by_role("button", name="JERP purple", exact=True).click()
+            save_settings(admin)
+            expect(admin.locator(".sidebar .company-logo")).to_have_count(0)
+            brand("#6d5dfc")
+        step("admin sets a logo and a brand color, and the app shows them", look)
 
         def new_contract():
             admin.goto(URL + "#contracts")
@@ -345,7 +398,7 @@ def main():
              for path, kind in (("manifest.webmanifest", "json"), ("icon-180.png", "image/png"), ("icon-512.png", "image/png"))
              for r in [phone.request.get(phone_url.rstrip("/") + "/" + path)] if r.status != 200 or kind not in r.headers.get("content-type", "")]))
         step("paul signs in", lambda: login(phone, "paul", "demo", phone_url))
-        for page_name in ("dashboard", "me", "leave", "expenses", "timesheets", "tasks", "calendar", "approvals", "projects"):
+        for page_name in ("dashboard", "my-day", "me", "leave", "expenses", "timesheets", "tasks", "calendar", "approvals", "projects"):
             step(f"{page_name} fits the screen", lambda: (
                 phone.goto(phone_url + "#" + page_name), expect(phone.locator(".page").first).to_be_visible(), phone.wait_for_timeout(300), fits()))
         step("paul logs time, in fields Safari does not zoom into", lambda: (

@@ -23,6 +23,9 @@ Moving to JERP from another ERP, CRM or HR system? Most things are there under a
 | Goods receipt, inbound delivery | **Receipt** | on the purchase order: **Receive** |
 | Material movement, stock transaction | **Stock move** | Inventory → Stock moves |
 | Purchase requisition | **Purchase request** | Purchasing → Purchase requests |
+| RFQ, request for quotation, tender | **Request for quotation** | Purchasing → Requests for quotation |
+| Supplier quotation, bid | **Vendor quote** | Purchasing → Vendor quotes |
+| Vendor evaluation, supplier rating | **Scorecard** | on the vendor |
 | Bill of materials | **Bill of materials** | Manufacturing → Bills of materials |
 | Production order, manufacturing order | **Work order** | Manufacturing → Work orders |
 | Accounts receivable invoice, billing document | **Invoice** | Finance → Invoices |
@@ -31,7 +34,10 @@ Moving to JERP from another ERP, CRM or HR system? Most things are there under a
 | Journal entry, posting, document | **Journal entry** | Finance → Journal entries |
 | Cost center, cost centre, profit center | **Cost center** | Finance → Cost centers |
 | Company code, legal entity | **Company** (one per data set) | Administration → Company settings |
+| User-defined field, custom field | **Field of your own** | Administration → Company settings → Fields of your own |
 | Fixed asset, asset accounting | **Asset** | Finance → Fixed assets |
+| Liquidity planning, cash flow forecast | **Cash forecast** | Finance → Cash forecast |
+| Foreign currency, exchange rate table | **Currencies & exchange rates** | Administration → Company settings |
 | Dunning | **Payment reminders** | Finance → Invoices: **Send reminder** |
 | Ticket, service request | **Case** | Service → Cases |
 | Personnel, staff, worker | **Employee** | People → Employees |
@@ -44,7 +50,7 @@ Moving to JERP from another ERP, CRM or HR system? Most things are there under a
 - **Several addresses per customer** (billing, shipping, other), the **language** of its documents, and its **customer number** are on the customer: see [Customers and contacts](sales-and-crm.md#customers-and-contacts).
 - **Document flow.** Quotation → order → delivery → invoice → payment, each started from the one before: see [Sales orders: from quote to cash](sales-and-crm.md#sales-orders-from-quote-to-cash). Purchasing works the same way.
 - **Reports** such as profit and loss, balance sheet, the sales analysis by customer, product or salesperson, VAT and the EU sales list are under **Finance → Reports**.
-- **Configuration** that other systems keep in customizing tables is under **Administration → Company settings**: numbers, taxes, approval rules, pipeline stages, e-mail texts, daily jobs.
+- **Configuration** that other systems keep in customizing tables is under **Administration → Company settings**: numbers, taxes, currencies, approval rules, pipeline stages, e-mail texts, daily jobs, the logo and document layout, and fields of your own.
 
 ## Bringing the data over
 

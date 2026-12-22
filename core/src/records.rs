@@ -46,10 +46,33 @@ pub trait Record: Serialize + DeserializeOwned + Clone + Default + PartialEq + H
     fn set_id(&mut self, id: Id);
     fn coll(db: &Database) -> &Table<Self>;
     fn coll_mut(db: &mut Database) -> &mut Table<Self>;
+    /// The values of the fields of your own (see [`crate::custom_fields`]);
+    /// `None` for kinds of record without them.
+    fn custom(&self) -> Option<&crate::custom_fields::CustomValues> {
+        None
+    }
+    fn custom_mut(&mut self) -> Option<&mut crate::custom_fields::CustomValues> {
+        None
+    }
 }
 
+/// `record!(Type, collection, Kind)`; with `, custom` the type has fields of
+/// your own (a `custom` map of values).
 macro_rules! record {
     ($t:ty, $field:ident, $kind:ident) => {
+        record!($t, $field, $kind, {});
+    };
+    ($t:ty, $field:ident, $kind:ident, custom) => {
+        record!($t, $field, $kind, {
+            fn custom(&self) -> Option<&crate::custom_fields::CustomValues> {
+                Some(&self.custom)
+            }
+            fn custom_mut(&mut self) -> Option<&mut crate::custom_fields::CustomValues> {
+                Some(&mut self.custom)
+            }
+        });
+    };
+    ($t:ty, $field:ident, $kind:ident, { $($extra:tt)* }) => {
         impl Record for $t {
             const KIND: EntityKind = EntityKind::$kind;
             const FIELD: &'static str = stringify!($field);
@@ -65,70 +88,73 @@ macro_rules! record {
             fn coll_mut(db: &mut Database) -> &mut Table<Self> {
                 &mut db.$field
             }
+            $($extra)*
         }
     };
 }
 
-record!(Customer, customers, Customer);
-record!(Contact, contacts, Contact);
-record!(Lead, leads, Lead);
-record!(Opportunity, opportunities, Opportunity);
-record!(Activity, activities, Activity);
-record!(Case, cases, Case);
-record!(Campaign, campaigns, Campaign);
-record!(SalesOrder, sales_orders, SalesOrder);
-record!(Vendor, vendors, Vendor);
-record!(PurchaseOrder, purchase_orders, PurchaseOrder);
-record!(Product, products, Product);
+record!(Customer, customers, Customer, custom);
+record!(Contact, contacts, Contact, custom);
+record!(Lead, leads, Lead, custom);
+record!(Opportunity, opportunities, Opportunity, custom);
+record!(Activity, activities, Activity, custom);
+record!(Case, cases, Case, custom);
+record!(Campaign, campaigns, Campaign, custom);
+record!(SalesOrder, sales_orders, SalesOrder, custom);
+record!(Vendor, vendors, Vendor, custom);
+record!(PurchaseOrder, purchase_orders, PurchaseOrder, custom);
+record!(Product, products, Product, custom);
 record!(Warehouse, warehouses, Warehouse);
 record!(StockMove, stock_moves, StockMove);
-record!(Transfer, transfers, Transfer);
+record!(Transfer, transfers, Transfer, custom);
 record!(Delivery, deliveries, Delivery);
 record!(Receipt, receipts, Receipt);
-record!(StockCount, stock_counts, StockCount);
-record!(VendorPrice, vendor_prices, VendorPrice);
-record!(Bom, boms, Bom);
-record!(WorkOrder, work_orders, WorkOrder);
+record!(StockCount, stock_counts, StockCount, custom);
+record!(VendorPrice, vendor_prices, VendorPrice, custom);
+record!(Bom, boms, Bom, custom);
+record!(WorkOrder, work_orders, WorkOrder, custom);
 record!(Account, accounts, Account);
 record!(CostCenter, cost_centers, CostCenter);
 record!(JournalEntry, journal_entries, JournalEntry);
-record!(Invoice, invoices, Invoice);
-record!(Bill, bills, Bill);
+record!(Invoice, invoices, Invoice, custom);
+record!(Bill, bills, Bill, custom);
 record!(Payment, payments, Payment);
-record!(Asset, assets, Asset);
-record!(Department, departments, Department);
-record!(Employee, employees, Employee);
-record!(LeaveRequest, leave_requests, LeaveRequest);
-record!(ExpenseClaim, expense_claims, ExpenseClaim);
+record!(Asset, assets, Asset, custom);
+record!(Department, departments, Department, custom);
+record!(Employee, employees, Employee, custom);
+record!(LeaveRequest, leave_requests, LeaveRequest, custom);
+record!(ExpenseClaim, expense_claims, ExpenseClaim, custom);
 record!(Payslip, payslips, Payslip);
 record!(PayrollRules, payroll_rules, PayrollRules);
 record!(PayItem, pay_items, PayItem);
-record!(Job, jobs, Job);
-record!(Candidate, candidates, Candidate);
-record!(Interview, interviews, Interview);
-record!(Offer, offers, Offer);
+record!(Job, jobs, Job, custom);
+record!(Candidate, candidates, Candidate, custom);
+record!(Interview, interviews, Interview, custom);
+record!(Offer, offers, Offer, custom);
 record!(EmailTemplate, email_templates, EmailTemplate);
-record!(Project, projects, Project);
-record!(Task, tasks, Task);
-record!(TimeEntry, time_entries, TimeEntry);
+record!(Project, projects, Project, custom);
+record!(Task, tasks, Task, custom);
+record!(TimeEntry, time_entries, TimeEntry, custom);
 record!(User, users, User);
-record!(Contract, contracts, Contract);
-record!(PriceList, price_lists, PriceList);
-record!(ReturnOrder, return_orders, ReturnOrder);
+record!(Contract, contracts, Contract, custom);
+record!(PriceList, price_lists, PriceList, custom);
+record!(ReturnOrder, return_orders, ReturnOrder, custom);
 record!(Quota, quotas, Quota);
-record!(Article, articles, Article);
-record!(Requisition, requisitions, Requisition);
-record!(Inspection, inspections, Inspection);
-record!(Equipment, equipment, Equipment);
-record!(MaintenanceOrder, maintenance_orders, MaintenanceOrder);
+record!(Article, articles, Article, custom);
+record!(Requisition, requisitions, Requisition, custom);
+record!(crate::rfq::Rfq, rfqs, Rfq, custom);
+record!(crate::rfq::VendorQuote, vendor_quotes, VendorQuote, custom);
+record!(Inspection, inspections, Inspection, custom);
+record!(Equipment, equipment, Equipment, custom);
+record!(MaintenanceOrder, maintenance_orders, MaintenanceOrder, custom);
 record!(BankTransaction, bank_transactions, BankTransaction);
 record!(Budget, budgets, Budget);
-record!(Review, reviews, Review);
+record!(Review, reviews, Review, custom);
 record!(Employment, employments, Employment);
 record!(Holiday, holidays, Holiday);
 record!(Attendance, attendance, Attendance);
-record!(Training, trainings, Training);
-record!(Termination, terminations, Termination);
+record!(Training, trainings, Training, custom);
+record!(Termination, terminations, Termination, custom);
 record!(Comment, comments, Comment);
 record!(Attachment, attachments, Attachment);
 
@@ -185,6 +211,8 @@ macro_rules! with_type {
             EntityKind::Quota => { type $t = Quota; $e }
             EntityKind::Article => { type $t = Article; $e }
             EntityKind::Requisition => { type $t = Requisition; $e }
+            EntityKind::Rfq => { type $t = crate::rfq::Rfq; $e }
+            EntityKind::VendorQuote => { type $t = crate::rfq::VendorQuote; $e }
             EntityKind::Inspection => { type $t = Inspection; $e }
             EntityKind::Equipment => { type $t = Equipment; $e }
             EntityKind::MaintenanceOrder => { type $t = MaintenanceOrder; $e }
@@ -305,6 +333,7 @@ impl Hooks for Customer {
             return Err(format!("Documents cannot be printed in '{}' yet", self.language));
         }
         check_payment_term(&mut self.payment_term, db)?;
+        db.check_doc_currency(&mut self.currency, &mut 0.0)?;
         check_mandate(self)?;
         check_addresses(&mut self.addresses)
     }
@@ -381,7 +410,7 @@ impl Hooks for Vendor {
         }
         self.bic = self.bic.trim().to_uppercase();
         crate::payroll::checked_bic(&self.bic, "the vendor")?;
-        Ok(())
+        db.check_doc_currency(&mut self.currency, &mut 0.0)
     }
 }
 
@@ -605,8 +634,13 @@ impl Hooks for SalesOrder {
         need(&self.customer_id, "Customer")?;
         required(&self.date, "Date")?;
         check_lines(&mut self.lines, db)?;
+        // The customer's currency, unless the order has one.
+        if self.currency.trim().is_empty() {
+            self.currency = db.customer_currency(self.customer_id);
+        }
+        db.check_doc_currency(&mut self.currency, &mut self.exchange_rate)?;
         db.apply_units(&mut self.lines)?;
-        db.apply_prices(self.customer_id, &self.date, &mut self.lines);
+        db.apply_prices_in(self.customer_id, &self.date, &self.currency, &mut self.lines);
         db.apply_tax_codes(&mut self.lines, db.customer_position(self.customer_id), false)?;
         if self.warehouse_id.is_none() {
             self.warehouse_id = db.warehouses.first().map(|w| w.id);
@@ -631,7 +665,9 @@ impl Hooks for SalesOrder {
         number("SO", id, &mut self.number)
     }
     fn locked(&self) -> bool {
-        self.status != OrderStatus::Quotation
+        // A quotation the customer accepted in the portal stays as accepted:
+        // confirm it, or revise it into a new version.
+        self.status != OrderStatus::Quotation || !self.accepted_at.is_empty()
     }
     fn guard(&mut self, old: Option<&Self>) {
         match old {
@@ -644,6 +680,8 @@ impl Hooks for SalesOrder {
                 self.version = o.version;
                 self.supersedes_id = o.supersedes_id;
                 self.superseded_by_id = o.superseded_by_id;
+                // Only the portal commands set these (see `portal`).
+                crate::portal::keep_answer(self, o);
                 // Another customer: its own addresses, not the old one's.
                 if self.customer_id != o.customer_id {
                     if self.billing_address == o.billing_address {
@@ -660,6 +698,7 @@ impl Hooks for SalesOrder {
                 self.back_order_closed = false;
                 self.supersedes_id = None;
                 self.superseded_by_id = None;
+                crate::portal::keep_answer(self, &SalesOrder::default());
                 self.version = 1;
             }
         }
@@ -674,8 +713,22 @@ impl Hooks for PurchaseOrder {
         need(&self.vendor_id, "Vendor")?;
         required(&self.date, "Date")?;
         check_lines(&mut self.lines, db)?;
+        if self.currency.trim().is_empty() {
+            self.currency = db.vendor_currency(self.vendor_id);
+        }
+        db.check_doc_currency(&mut self.currency, &mut self.exchange_rate)?;
         db.apply_units(&mut self.lines)?;
+        // Vendor prices are in the company's currency: converted for an
+        // order in another.
+        let unpriced: Vec<bool> = self.lines.iter().map(|l| l.unit_price == 0.0).collect();
         db.apply_vendor_prices(self.vendor_id, &self.date, &mut self.lines);
+        if db.is_foreign(&self.currency) {
+            for (l, was) in self.lines.iter_mut().zip(unpriced) {
+                if was && l.unit_price != 0.0 {
+                    l.unit_price = db.from_company(&self.currency, l.unit_price, &self.date);
+                }
+            }
+        }
         db.apply_tax_codes(&mut self.lines, db.vendor_position(self.vendor_id), true)?;
         if self.warehouse_id.is_none() {
             self.warehouse_id = db.warehouses.first().map(|w| w.id);
@@ -983,9 +1036,17 @@ impl Hooks for Invoice {
         if self.total() < 0.0 {
             return Err("An invoice cannot total below zero: to give money back, issue a credit note".into());
         }
+        // In the currency of its order, else the customer's (unless it has one).
+        let partner = db.customer_currency(self.customer_id);
+        if let Some(so) = self.sales_order_id.and_then(|o| db.get::<SalesOrder>(o)) {
+            self.currency = db.inherited_currency(&so.currency, &partner);
+        } else if self.currency.trim().is_empty() {
+            self.currency = partner;
+        }
+        db.check_doc_currency(&mut self.currency, &mut self.exchange_rate)?;
         // An order is invoiced at the prices it was confirmed with.
         if self.sales_order_id.is_none() {
-            db.apply_prices(self.customer_id, &self.date, &mut self.lines);
+            db.apply_prices_in(self.customer_id, &self.date, &self.currency, &mut self.lines);
         }
         db.check_invoice_fields(self)?;
         db.complete_parties(self.customer_id, self.contact_id, &mut self.owner_id, &mut self.billing_address, &mut self.ship_address)?;
@@ -1026,6 +1087,7 @@ impl Hooks for Invoice {
                 self.collected_on = o.collected_on.clone();
                 self.deferrals = o.deferrals.clone();
                 self.deferral_journal_id = o.deferral_journal_id;
+                (self.company_total, self.paid_company) = (o.company_total, o.paid_company);
                 // Another customer: its own addresses, not the old one's.
                 if self.customer_id != o.customer_id {
                     if self.billing_address == o.billing_address {
@@ -1049,6 +1111,7 @@ impl Hooks for Invoice {
                 self.collected_on.clear();
                 self.deferrals.clear();
                 self.deferral_journal_id = None;
+                (self.company_total, self.paid_company) = (0.0, 0.0);
             }
         }
     }
@@ -1062,6 +1125,14 @@ impl Hooks for Bill {
         need(&self.vendor_id, "Vendor")?;
         required(&self.date, "Date")?;
         check_lines(&mut self.lines, db)?;
+        // In the currency of its order, else the vendor's (unless it has one).
+        let partner = db.vendor_currency(self.vendor_id);
+        if let Some(po) = self.purchase_order_id.and_then(|o| db.get::<PurchaseOrder>(o)) {
+            self.currency = db.inherited_currency(&po.currency, &partner);
+        } else if self.currency.trim().is_empty() {
+            self.currency = partner;
+        }
+        db.check_doc_currency(&mut self.currency, &mut self.exchange_rate)?;
         db.check_bill_fields(self)?;
         if self.total() < 0.0 {
             return Err(if self.credit_note {
@@ -1121,6 +1192,7 @@ impl Hooks for Bill {
                 // An approval of price differences holds for the lines approved.
                 self.variance_approved_by = if self.lines == o.lines { o.variance_approved_by.clone() } else { String::new() };
                 self.payment_run = o.payment_run.clone();
+                (self.company_total, self.paid_company) = (o.company_total, o.paid_company);
             }
             None => {
                 self.status = InvoiceStatus::Draft;
@@ -1131,6 +1203,7 @@ impl Hooks for Bill {
                 (self.match_journal_id, self.landed_journal_id) = (None, None);
                 self.variance_approved_by.clear();
                 self.payment_run.clear();
+                (self.company_total, self.paid_company) = (0.0, 0.0);
             }
         }
     }
@@ -1754,7 +1827,7 @@ impl Hooks for User {
         if db.users.iter().any(|u| u.id != self.id && u.username == self.username) {
             return Err(format!("Username '{}' is taken", self.username));
         }
-        Ok(())
+        crate::portal::check_account(self)
     }
     fn guard(&mut self, old: Option<&Self>) {
         match old {
@@ -1767,6 +1840,9 @@ impl Hooks for User {
                 self.salt.clear();
             }
         }
+        // Customer portal accounts are made by inviting a contact, and stay
+        // what they are (see `portal`).
+        crate::portal::guard_account(self, old);
     }
 }
 
@@ -1837,8 +1913,9 @@ impl Hooks for PriceList {
     fn title(&self) -> String {
         self.name.clone()
     }
-    fn check(&mut self, _db: &Database) -> Result<(), String> {
+    fn check(&mut self, db: &Database) -> Result<(), String> {
         required(&self.name, "Name")?;
+        db.check_doc_currency(&mut self.currency, &mut 0.0)?;
         self.lines.retain(|l| l.product_id.is_some());
         if self.lines.iter().any(|l| l.unit_price < 0.0 || !(0.0..=100.0).contains(&l.discount_pct)) {
             return Err("Prices cannot be negative and discounts must be between 0 and 100 %".into());
@@ -1861,6 +1938,16 @@ impl Hooks for ReturnOrder {
         need(&self.customer_id, "Customer")?;
         required(&self.date, "Date")?;
         check_lines(&mut self.lines, db)?;
+        // A return credits in its invoice's currency, at the invoice's rate.
+        match self.invoice_id.and_then(|i| db.get::<Invoice>(i)) {
+            Some(inv) => {
+                self.currency = inv.currency.clone();
+                self.exchange_rate = inv.exchange_rate;
+            }
+            None if self.currency.trim().is_empty() => self.currency = db.customer_currency(self.customer_id),
+            None => {}
+        }
+        db.check_doc_currency(&mut self.currency, &mut self.exchange_rate)?;
         if let Some(inv) = self.invoice_id.and_then(|i| db.get::<Invoice>(i)) {
             if inv.customer_id != self.customer_id {
                 return Err(format!("Invoice {} belongs to another customer", inv.number));
@@ -1966,10 +2053,14 @@ impl Hooks for Contract {
             format!("{} · {}", self.number, self.name)
         }
     }
-    fn check(&mut self, _db: &Database) -> Result<(), String> {
+    fn check(&mut self, db: &Database) -> Result<(), String> {
         required(&self.name, "Name")?;
         need(&self.customer_id, "Account")?;
         required(&self.start_date, "Start date")?;
+        if self.currency.trim().is_empty() {
+            self.currency = db.customer_currency(self.customer_id);
+        }
+        db.check_doc_currency(&mut self.currency, &mut 0.0)?;
         if self.amount < 0.0 {
             return Err("Amount cannot be negative".into());
         }

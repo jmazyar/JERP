@@ -16,6 +16,8 @@ pub enum DocSeq {
     CreditNote,
     Bill,
     VendorCredit,
+    /// Requests for quotation, numbered when first sent (a fixed format).
+    Rfq,
 }
 
 impl DocSeq {
@@ -25,6 +27,7 @@ impl DocSeq {
             DocSeq::CreditNote => "CreditNote",
             DocSeq::Bill => "Bill",
             DocSeq::VendorCredit => "VendorCredit",
+            DocSeq::Rfq => "Rfq",
         }
     }
 
@@ -34,6 +37,7 @@ impl DocSeq {
             DocSeq::CreditNote => DEFAULT_CREDIT_NOTE_NUMBER,
             DocSeq::Bill => DEFAULT_BILL_NUMBER,
             DocSeq::VendorCredit => DEFAULT_VENDOR_CREDIT_NUMBER,
+            DocSeq::Rfq => crate::rfq::DEFAULT_RFQ_NUMBER,
         }
     }
 
@@ -43,6 +47,7 @@ impl DocSeq {
             DocSeq::CreditNote => &s.credit_note_number_format,
             DocSeq::Bill => &s.bill_number_format,
             DocSeq::VendorCredit => &s.vendor_credit_number_format,
+            DocSeq::Rfq => return self.default_format(),
         };
         if f.trim().is_empty() {
             self.default_format()
@@ -109,6 +114,7 @@ impl Database {
                 self.invoices.iter().any(|i| i.credit_note == number) || self.return_orders.iter().any(|r| r.credit_number == number)
             }
             DocSeq::Bill | DocSeq::VendorCredit => self.bills.iter().any(|b| b.number == number),
+            DocSeq::Rfq => self.rfqs.iter().any(|r| r.number == number),
         }
     }
 

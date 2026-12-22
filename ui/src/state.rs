@@ -72,6 +72,8 @@ pub enum Page {
     Maintenance,
     Bank,
     Budgets,
+    /// The 13-week cash forecast (Finance).
+    CashForecast,
     Reviews,
     Offers,
     EmailTemplates,
@@ -94,8 +96,13 @@ pub enum Page {
     StockCounts,
     VendorPrices,
     InventoryReports,
+    // requests for quotation and the vendors' quotes
+    Rfqs,
+    VendorQuotes,
     // self-service: the signed-in employee's own time off, expenses, pay …
     Me,
+    // everybody's own work list, and the management exceptions
+    MyDay,
 }
 
 pub struct PageInfo {
@@ -106,7 +113,7 @@ pub struct PageInfo {
 }
 
 impl Page {
-    pub const ALL: [Page; 79] = [
+    pub const ALL: [Page; 83] = [
         Page::Dashboard, Page::Leads, Page::Opportunities, Page::Customers, Page::Contacts,
         Page::Activities, Page::Campaigns, Page::Forecast, Page::Cases, Page::SalesOrders, Page::Vendors,
         Page::PurchaseOrders, Page::Products, Page::Stock, Page::StockMoves, Page::Transfers, Page::Warehouses,
@@ -117,10 +124,11 @@ impl Page {
         Page::Timesheets, Page::Users, Page::Settings, Page::Data, Page::Audit,
         Page::Calendar, Page::Approvals, Page::ReportBuilder, Page::Contracts, Page::PriceLists,
         Page::Returns, Page::Quotas, Page::Knowledge, Page::Requisitions, Page::Planning,
-        Page::Inspections, Page::Equipment, Page::Maintenance, Page::Bank, Page::Budgets, Page::Reviews,
+        Page::Inspections, Page::Equipment, Page::Maintenance, Page::Bank, Page::Budgets, Page::CashForecast, Page::Reviews,
         Page::Offers, Page::EmailTemplates, Page::RecruitingReports, Page::Integrity, Page::ServerConsole,
         Page::EmploymentHistory, Page::Holidays, Page::WorkingTime, Page::Trainings, Page::Leavers, Page::OrgChart,
         Page::Deliveries, Page::Receipts, Page::StockCounts, Page::VendorPrices, Page::InventoryReports, Page::Me,
+        Page::MyDay, Page::Rfqs, Page::VendorQuotes,
     ];
 
     pub fn info(self) -> PageInfo {
@@ -188,6 +196,7 @@ impl Page {
             Page::Maintenance => i("maintenance", "Maintenance orders", "tool", M::Manufacturing),
             Page::Bank => i("bank", "Bank reconciliation", "landmark", M::Finance),
             Page::Budgets => i("budgets", "Budgets", "target", M::Finance),
+            Page::CashForecast => i("cash-forecast", "Cash forecast", "trending-up", M::Finance),
             Page::Reviews => i("reviews", "Performance reviews", "award", M::Hr),
             Page::Offers => i("offers", "Offers", "send", M::Recruiting),
             Page::EmailTemplates => i("email-templates", "E-mail templates", "mail", M::Recruiting),
@@ -205,8 +214,11 @@ impl Page {
             Page::Receipts => i("goods-receipts", "Goods receipts", "box", M::Purchasing),
             Page::StockCounts => i("stock-counts", "Stock counts", "check-square", M::Inventory),
             Page::VendorPrices => i("vendor-prices", "Vendor prices", "tag", M::Purchasing),
+            Page::Rfqs => i("rfqs", "Requests for quotation", "send", M::Purchasing),
+            Page::VendorQuotes => i("vendor-quotes", "Vendor quotes", "file-text", M::Purchasing),
             Page::InventoryReports => i("inventory-reports", "Inventory reports", "chart", M::Inventory),
             Page::Me => i("me", "My HR", "user", M::Dashboard),
+            Page::MyDay => i("my-day", "My day", "home", M::Dashboard),
         }
     }
 
@@ -282,6 +294,8 @@ impl Page {
             E::Quota => Page::Quotas,
             E::Article => Page::Knowledge,
             E::Requisition => Page::Requisitions,
+            E::Rfq => Page::Rfqs,
+            E::VendorQuote => Page::VendorQuotes,
             E::Inspection => Page::Inspections,
             E::Equipment => Page::Equipment,
             E::MaintenanceOrder => Page::Maintenance,
@@ -302,7 +316,7 @@ impl Page {
 pub fn nav_groups() -> Vec<(&'static str, Vec<Page>)> {
     use Page::*;
     vec![
-        ("Overview", vec![Dashboard, Calendar, Approvals, ReportBuilder]),
+        ("Overview", vec![Dashboard, MyDay, Calendar, Approvals, ReportBuilder]),
         ("Me", vec![Me]),
         (
             "Sales & CRM",
@@ -312,11 +326,11 @@ pub fn nav_groups() -> Vec<(&'static str, Vec<Page>)> {
             ],
         ),
         ("Service", vec![Cases, Knowledge]),
-        ("Purchasing", vec![Requisitions, Vendors, VendorPrices, PurchaseOrders, Receipts]),
+        ("Purchasing", vec![Requisitions, Rfqs, VendorQuotes, Vendors, VendorPrices, PurchaseOrders, Receipts]),
         ("Inventory", vec![Products, Stock, Deliveries, StockMoves, Transfers, StockCounts, Warehouses, InventoryReports]),
         ("Manufacturing", vec![Planning, Boms, WorkOrders, Inspections]),
         ("Maintenance", vec![Equipment, Maintenance]),
-        ("Finance", vec![Invoices, Bills, Payments, Bank, Journal, Accounts, CostCenters, Budgets, Reports, Assets]),
+        ("Finance", vec![Invoices, Bills, Payments, Bank, Journal, Accounts, CostCenters, Budgets, CashForecast, Reports, Assets]),
         (
             "People",
             vec![
@@ -328,6 +342,16 @@ pub fn nav_groups() -> Vec<(&'static str, Vec<Page>)> {
         ("Projects", vec![Projects, Board, Timesheets]),
         ("Administration", vec![Users, Settings, Data, Audit, Integrity, ServerConsole]),
     ]
+}
+
+/// The page shown first without an address: the dashboard, or My day when
+/// this browser chose to start there.
+fn start_page() -> Page {
+    if crate::pages::my_day::starts_on_my_day() {
+        Page::MyDay
+    } else {
+        Page::Dashboard
+    }
 }
 
 pub fn hash_page() -> Option<Page> {
@@ -561,7 +585,7 @@ impl AppState {
             load_error: RwSignal::new(None),
             user: RwSignal::new(None),
             leaving: RwSignal::new(false),
-            page: RwSignal::new(start.filter(|p| *p != Page::Careers).unwrap_or(Page::Dashboard)),
+            page: RwSignal::new(start.filter(|p| *p != Page::Careers).unwrap_or_else(start_page)),
             toasts: RwSignal::new(Vec::new()),
             modal: RwSignal::new(None),
             dark: RwSignal::new(dark),
@@ -943,10 +967,6 @@ impl AppState {
 
     pub fn currency(&self) -> String {
         self.db.with(|d| d.settings.currency.clone())
-    }
-
-    pub fn money(&self, x: f64) -> String {
-        crate::fmt::money(x, &self.currency())
     }
 }
 

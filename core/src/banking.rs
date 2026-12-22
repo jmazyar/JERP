@@ -443,6 +443,13 @@ pub struct MatchSuggestion {
     pub score: u32,
     /// Why it is suggested.
     pub reason: String,
+    /// The document's currency when it is not the company's (`open` and
+    /// `discount` are in it), and what is open in the company's currency at
+    /// the rate of the line's date.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub currency: String,
+    #[serde(default)]
+    pub open_company: f64,
 }
 
 /// An invoice or a bill.
@@ -457,6 +464,26 @@ struct DocInfo {
     number: String,
     open: f64,
     incoming: bool,
+    /// Of a document in another currency (booked at `rate` > 0): its
+    /// currency, total, and booked values in the company's currency.
+    currency: String,
+    rate: f64,
+    total: f64,
+    company_total: f64,
+    paid_company: f64,
+}
+
+impl DocInfo {
+    /// The value in the company's currency that settling `amount` takes off
+    /// the receivable or payable: the rest of the booked value when it
+    /// settles all that is open, else its share.
+    fn settled_value(&self, amount: f64) -> f64 {
+        if same_amount(amount, self.open) {
+            money::add(self.company_total, -self.paid_company)
+        } else {
+            money::prorate(self.company_total, amount, self.total)
+        }
+    }
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -593,6 +620,10 @@ impl Database {
             let amount = self.get::<BankTransaction>(id).map_or(0.0, |t| t.amount.abs());
             let sure: Vec<MatchSuggestion> = self.open_item_suggestions(id).into_iter().filter(|s| s.score >= 80).collect();
             let [s] = sure.as_slice() else { continue };
+            // Documents in other currencies are settled by hand (with the exchange difference).
+            if !s.currency.is_empty() {
+                continue;
+            }
             // A line of a closed period (or of closed receivables or
             // payables) is left to settle by hand, without failing the import.
             let date = self.get::<BankTransaction>(id).map(|t| t.date.clone()).unwrap_or_default();
@@ -711,14 +742,19 @@ impl Database {
             text.contains(&n) || (c.len() >= 4 && compact.contains(&c))
         };
         let mut out: Vec<MatchSuggestion> = Vec::new();
-        let score = |number: &str, other_ref: &str, partner: &str, partner_iban: &str, open: f64, discount: f64| -> (u32, Vec<&'static str>) {
+        // `open` and `discount` in the company's currency; `near`: of a
+        // document in another currency, whose value moves with the rate.
+        let score = |number: &str, other_ref: &str, partner: &str, partner_iban: &str, open: f64, discount: f64, near: bool| -> (u32, Vec<&'static str>) {
             let mut s = 0;
             let mut why = Vec::new();
             if mentions(number) || (!other_ref.trim().is_empty() && mentions(other_ref)) {
                 s += 50;
                 why.push("number in the text");
             }
-            if same_amount(amount, open) {
+            if near && open > 0.0 && (amount - open).abs() <= open * 0.02 {
+                s += 30;
+                why.push("about the amount at today's rate");
+            } else if same_amount(amount, open) {
                 s += 30;
                 why.push("same amount");
             } else if discount > 0.0 && same_amount(amount, open - discount) {
@@ -739,7 +775,10 @@ impl Database {
                 let customer = inv.customer_id.and_then(|c| self.get::<Customer>(c));
                 let (name, iban) = customer.map(|c| (c.name.clone(), c.mandate_iban.clone())).unwrap_or_default();
                 let discount = Self::invoice_discount(inv, &t.date).min(inv.open_amount());
-                let (s, why) = score(&inv.number, &inv.customer_reference, &name, &iban, inv.open_amount(), discount);
+                let foreign = inv.at_rate();
+                let at = |x: f64| if foreign { self.to_company(&inv.currency, 0.0, x, &t.date) } else { x };
+                let open_company = at(inv.open_amount());
+                let (s, why) = score(&inv.number, &inv.customer_reference, &name, &iban, open_company, at(discount), foreign);
                 if s > 0 {
                     out.push(MatchSuggestion {
                         invoice_id: Some(inv.id),
@@ -750,6 +789,8 @@ impl Database {
                         discount,
                         score: s,
                         reason: why.join(", "),
+                        currency: if foreign { inv.currency.clone() } else { String::new() },
+                        open_company,
                         ..Default::default()
                     });
                 }
@@ -759,7 +800,10 @@ impl Database {
                 let vendor = b.vendor_id.and_then(|v| self.get::<Vendor>(v));
                 let (name, iban) = vendor.map(|v| (v.name.clone(), v.iban.clone())).unwrap_or_default();
                 let discount = Self::bill_discount(b, &t.date).min(b.open_amount());
-                let (s, why) = score(&b.number, &b.vendor_reference, &name, &iban, b.open_amount(), discount);
+                let foreign = b.at_rate();
+                let at = |x: f64| if foreign { self.to_company(&b.currency, 0.0, x, &t.date) } else { x };
+                let open_company = at(b.open_amount());
+                let (s, why) = score(&b.number, &b.vendor_reference, &name, &iban, open_company, at(discount), foreign);
                 if s > 0 {
                     out.push(MatchSuggestion {
                         bill_id: Some(b.id),
@@ -770,6 +814,8 @@ impl Database {
                         discount,
                         score: s,
                         reason: why.join(", "),
+                        currency: if foreign { b.currency.clone() } else { String::new() },
+                        open_company,
                         ..Default::default()
                     });
                 }
@@ -786,14 +832,32 @@ impl Database {
         Ok(match d {
             Doc::Invoice(id) => {
                 let i = self.get::<Invoice>(id).ok_or("Invoice not found")?;
-                DocInfo { number: i.title(), open: i.open_amount(), incoming: true }
+                DocInfo {
+                    number: i.title(),
+                    open: i.open_amount(),
+                    incoming: true,
+                    currency: i.currency.clone(),
+                    rate: i.exchange_rate,
+                    total: i.total(),
+                    company_total: i.total_company(),
+                    paid_company: i.paid_company,
+                }
             }
             Doc::Bill(id) => {
                 let b = self.get::<Bill>(id).ok_or("Bill not found")?;
                 if b.credit_note {
                     return Err(format!("{} is a vendor credit note: use it against bills or record the vendor's refund", b.title()));
                 }
-                DocInfo { number: b.title(), open: b.open_amount(), incoming: false }
+                DocInfo {
+                    number: b.title(),
+                    open: b.open_amount(),
+                    incoming: false,
+                    currency: b.currency.clone(),
+                    rate: b.exchange_rate,
+                    total: b.total(),
+                    company_total: b.total_company(),
+                    paid_company: b.paid_company,
+                }
             }
         })
     }
@@ -863,6 +927,49 @@ impl Database {
     /// the payment.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn settle_document(&mut self, d: Doc, amount: f64, kind: PaymentKind, date: &str, bank: &str, reference: &str, method: &str) -> Result<Id, String> {
+        self.settle_document_at(d, amount, None, kind, date, bank, reference, method)
+    }
+
+    /// The currency of a document when it is booked at a rate (another than
+    /// the company's), else empty.
+    pub(crate) fn doc_currency(&self, d: Doc) -> String {
+        match d {
+            Doc::Invoice(id) => self.get::<Invoice>(id).filter(|i| i.at_rate()).map(|i| i.currency.clone()),
+            Doc::Bill(id) => self.get::<Bill>(id).filter(|b| b.at_rate()).map(|b| b.currency.clone()),
+        }
+        .unwrap_or_default()
+    }
+
+    /// The exchange difference a payment booked, for its message.
+    pub(crate) fn fx_note(&self, payment: Id) -> String {
+        let Some(p) = self.get::<Payment>(payment).filter(|p| !p.currency.is_empty()) else { return String::new() };
+        let incoming = p.direction == PaymentDirection::Incoming;
+        let diff = if incoming { money::add(p.amount_company, -p.settled_company) } else { money::add(p.settled_company, -p.amount_company) };
+        let own = self.company_currency();
+        match money::cents(diff) {
+            0 => format!(" ({:.2} {own})", p.amount_company),
+            c if c > 0 => format!(" ({:.2} {own}; exchange gain {diff:.2} {own})", p.amount_company),
+            _ => format!(" ({:.2} {own}; exchange loss {:.2} {own})", p.amount_company, -diff),
+        }
+    }
+
+    /// [`Self::settle_document`]; of a document in another currency with
+    /// money (`Bank`), `company` is what the bank booked in the company's
+    /// currency (none: `amount` at the rate of `date`). What it settles is
+    /// taken off the receivable or payable at the value booked, and the
+    /// difference is a realized exchange gain or loss.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn settle_document_at(
+        &mut self,
+        d: Doc,
+        amount: f64,
+        company: Option<f64>,
+        kind: PaymentKind,
+        date: &str,
+        bank: &str,
+        reference: &str,
+        method: &str,
+    ) -> Result<Id, String> {
         let amount = round2(amount);
         if amount <= 0.0 {
             return Err("Amount must be greater than zero".into());
@@ -875,9 +982,18 @@ impl Database {
             return Err(format!("{amount:.2} is more than the {:.2} open on {}", info.open, info.number));
         }
         self.check_subledger_open(info.incoming, date)?;
+        let foreign = info.rate > 0.0;
+        if foreign && kind == PaymentKind::Credit {
+            return Err(format!(
+                "Customer credit is kept in {}: it cannot settle {}, which is in {}. Register the customer's payment instead",
+                self.company_currency(),
+                info.number,
+                info.currency
+            ));
+        }
         let bank_key = if kind == PaymentKind::Bank { self.bank_key(bank)? } else { String::new() };
         let control = if info.incoming { self.acct("1100")? } else { self.acct("2000")? };
-        let (parts, source) = match kind {
+        let (mut parts, source) = match kind {
             PaymentKind::Bank => {
                 let b = self.bank_ledger(&bank_key)?;
                 let p = if info.incoming { vec![Part::plain(b, amount), Part::plain(control, -amount)] } else { vec![Part::plain(control, amount), Part::plain(b, -amount)] };
@@ -892,6 +1008,44 @@ impl Database {
             }
             PaymentKind::Discount | PaymentKind::WriteOff => (self.correction_parts(d, amount, kind)?, DISCOUNT_SOURCE),
         };
+        // In another currency: the parts above are in the document's currency.
+        let (mut amount_company, mut settled_company) = (0.0, 0.0);
+        if foreign {
+            settled_company = info.settled_value(amount);
+            if kind == PaymentKind::Bank {
+                amount_company = match company {
+                    Some(c) if c.is_finite() && money::cents(c) > 0 => round2(c),
+                    Some(_) => return Err(format!("Enter what the bank booked in {} (more than zero)", self.company_currency())),
+                    None => {
+                        let rate = self.rate_on(&info.currency, date).map_err(|_| {
+                            format!(
+                                "There is no exchange rate of {} for {date}: enter the amount the bank booked in {}, or add the rate in Company settings → Currencies",
+                                info.currency,
+                                self.company_currency()
+                            )
+                        })?;
+                        money::convert(amount, rate)
+                    }
+                };
+                let b = self.bank_ledger(&bank_key)?;
+                // Positive: a gain (more came in, or less went out, than booked).
+                let diff = if info.incoming { money::add(amount_company, -settled_company) } else { money::add(settled_company, -amount_company) };
+                parts = if info.incoming {
+                    vec![Part::plain(b, amount_company), Part::plain(control, -settled_company)]
+                } else {
+                    vec![Part::plain(control, settled_company), Part::plain(b, -amount_company)]
+                };
+                if money::cents(diff) != 0 {
+                    let fx = self.role_acct(if diff > 0.0 { AccountRole::FxGain } else { AccountRole::FxLoss })?;
+                    parts.push(Part::plain(fx, -diff));
+                }
+            } else {
+                // A discount or write-off takes back part of the document at its own rate.
+                let value = if info.incoming { -settled_company } else { settled_company };
+                crate::currency::convert_parts(&mut parts, info.rate, control, Some(value));
+                amount_company = settled_company;
+            }
+        }
         let (invoice_id, bill_id) = match d {
             Doc::Invoice(i) => (Some(i), None),
             Doc::Bill(b) => (None, Some(b)),
@@ -906,6 +1060,9 @@ impl Database {
             reference: reference.to_string(),
             kind,
             bank_account: bank_key,
+            currency: if foreign { info.currency.clone() } else { String::new() },
+            amount_company,
+            settled_company,
             ..Default::default()
         };
         let pid = self.add(payment);
@@ -918,11 +1075,34 @@ impl Database {
             PaymentKind::WriteOff => "Written off of",
         };
         let je = self.post_parts(date, &format!("{what} {}", info.number), source, &number, parts)?;
+        if foreign {
+            self.tag_currency(je, control, &info.currency, if info.incoming { -amount } else { amount });
+        }
         if let Some(p) = self.get_mut::<Payment>(pid) {
             p.journal_id = je;
         }
         self.add_paid(d, amount);
+        if foreign {
+            self.add_paid_company(d, settled_company);
+        }
         Ok(pid)
+    }
+
+    /// Add to (or, negative, take from) the booked value settled of a
+    /// document in another currency.
+    fn add_paid_company(&mut self, d: Doc, value: f64) {
+        match d {
+            Doc::Invoice(id) => {
+                if let Some(i) = self.get_mut::<Invoice>(id) {
+                    i.paid_company = money::add(i.paid_company, value);
+                }
+            }
+            Doc::Bill(id) => {
+                if let Some(b) = self.get_mut::<Bill>(id) {
+                    b.paid_company = money::add(b.paid_company, value);
+                }
+            }
+        }
     }
 
     /// Add to (or, negative, take from) what was paid on a document.
@@ -1021,6 +1201,7 @@ impl Database {
         invoice_id: Option<Id>,
         bill_id: Option<Id>,
         amount: f64,
+        amount_company: f64,
         date: &str,
         bank: &str,
         reference: &str,
@@ -1037,7 +1218,9 @@ impl Database {
             _ => "Bank transfer",
         };
         let number = self.doc_info(d)?.number;
-        self.settle_document(d, amount, PaymentKind::Bank, &date, bank, reference, method)?;
+        let company = (amount_company > 0.0).then_some(amount_company);
+        let pid = self.settle_document_at(d, amount, company, PaymentKind::Bank, &date, bank, reference, method)?;
+        let fx = self.fx_note(pid);
         let note = match rest {
             ItemRest::Open => self.auto_discount_after(d, &date)?,
             r => self.close_rest(ctx, d, r, &date)?,
@@ -1046,7 +1229,7 @@ impl Database {
             Doc::Invoice(i) => (EntityKind::Invoice, i),
             Doc::Bill(b) => (EntityKind::Bill, b),
         };
-        Ok(Outcome::new(format!("Payment of {:.2} recorded for {number} ({}){note}", round2(amount), self.bank_account(bank).label()), Some(kind), Some(id)))
+        Ok(Outcome::new(format!("Payment of {:.2} recorded for {number} ({}){fx}{note}", round2(amount), self.bank_account(bank).label()), Some(kind), Some(id)))
     }
 
     // ───────────────────────── settling statement lines ─────────────────────────
@@ -1073,13 +1256,34 @@ impl Database {
         let mut payments = Vec::new();
         let mut explained = 0.0;
         let mut notes = String::new();
+        // One payment is in one currency.
+        let mut currencies: Vec<String> = Vec::new();
+        for it in items {
+            let c = self.doc_currency(Self::doc_of(it.invoice_id, it.bill_id)?);
+            if !currencies.contains(&c) {
+                currencies.push(c);
+            }
+        }
+        if currencies.len() > 1 {
+            let own = self.company_currency().to_string();
+            let names: Vec<&str> = currencies.iter().map(|c| if c.is_empty() { own.as_str() } else { c.as_str() }).collect();
+            return Err(format!("One payment cannot mix currencies ({}): settle the documents of each currency with a line of their own", names.join(", ")));
+        }
         for (n, it) in items.iter().enumerate() {
             let d = Self::doc_of(it.invoice_id, it.bill_id)?;
             if items[..n].iter().any(|o| o.invoice_id == it.invoice_id && o.bill_id == it.bill_id) {
                 return Err("A document is chosen twice".into());
             }
             let amount = round2(it.amount);
-            if amount > 0.0 {
+            if amount > 0.0 && !self.doc_currency(d).is_empty() {
+                // In another currency: the line's money (in the company's
+                // currency) settles what is open of the document.
+                let open = self.doc_info(d)?.open;
+                let pid = self.settle_document_at(d, open, Some(amount), PaymentKind::Bank, &t.date, &t.bank_account, &reference, "Bank transfer (statement)")?;
+                notes.push_str(self.fx_note(pid).replacen(" (", "; ", 1).trim_end_matches(')'));
+                payments.push(pid);
+                explained = money::add(explained, if matches!(d, Doc::Invoice(_)) { amount } else { -amount });
+            } else if amount > 0.0 {
                 payments.push(self.settle_document(d, amount, PaymentKind::Bank, &t.date, &t.bank_account, &reference, "Bank transfer (statement)")?);
                 explained = money::add(explained, if matches!(d, Doc::Invoice(_)) { amount } else { -amount });
             } else if it.rest == ItemRest::Open {
@@ -1181,6 +1385,9 @@ impl Database {
             return Err(format!("{} is not an unapplied customer payment with credit left", p.number));
         }
         let inv = self.get::<Invoice>(invoice_id).cloned().ok_or("Invoice not found")?;
+        if self.is_foreign(&inv.currency) {
+            return Err(format!("Invoice {} is in {}: customer credit in {} cannot settle it", inv.title(), inv.currency, self.company_currency()));
+        }
         if inv.customer_id != p.customer_id {
             return Err(format!("Invoice {} is of another customer", inv.title()));
         }
@@ -1242,6 +1449,9 @@ impl Database {
             customer_id: customer,
             vendor_id: vendor,
             reverses_payment: Some(p.id),
+            currency: p.currency.clone(),
+            amount_company: p.amount_company,
+            settled_company: p.settled_company,
             ..Default::default()
         });
         let source = if je.source.is_empty() { "Payments".to_string() } else { je.source.clone() };
@@ -1261,6 +1471,9 @@ impl Database {
         let msg = match doc {
             Some(d) => {
                 self.add_paid(d, -p.amount);
+                if !p.currency.is_empty() {
+                    self.add_paid_company(d, -p.settled_company);
+                }
                 format!("{} reversed: {:.2} is open again on {}", p.number, p.amount, self.doc_info(d).map(|i| i.number).unwrap_or_default())
             }
             None => format!("{} reversed: {:.2} paid back", p.number, p.amount),
@@ -1348,6 +1561,7 @@ impl Database {
                 let vendor = b.vendor_id.and_then(|v| self.get::<Vendor>(v));
                 let problem = match vendor {
                     None => "No vendor".to_string(),
+                    _ if b.at_rate() => format!("In {}: SEPA transfers are in euros only; pay it with Register payment", b.currency),
                     Some(v) if iban(&v.iban).is_none() => format!("Enter the IBAN of {}", v.name),
                     _ => String::new(),
                 };
@@ -1448,6 +1662,9 @@ impl Database {
         let mut total = 0.0;
         for id in bill_ids {
             let r = rows.iter().find(|r| r.bill_id == *id).cloned().ok_or_else(|| format!("Bill #{id} is not open for payment (paid, blocked or already in a payment file)"))?;
+            if let Some(b) = self.get::<Bill>(r.bill_id).filter(|b| b.at_rate() || self.is_foreign(&b.currency)) {
+                return Err(format!("{}: SEPA transfers are in euros only, and the bill is in {}. Pay it with Register payment", r.number, b.currency));
+            }
             if book {
                 self.settle_document(Doc::Bill(r.bill_id), r.pay, PaymentKind::Bank, &date, &key, &r.number, "SEPA credit transfer")?;
                 if r.discount > 0.0 {
@@ -1481,7 +1698,9 @@ impl Database {
                     return None;
                 }
                 let m = c.mandate();
-                let problem = if iban(&m.iban).is_none() {
+                let problem = if i.at_rate() {
+                    format!("In {}: SEPA direct debits are in euros only", i.currency)
+                } else if iban(&m.iban).is_none() {
                     "The mandate has no valid IBAN".to_string()
                 } else if m.reference.trim().is_empty() || parse_date(&m.signed_on).is_none() {
                     "Enter the mandate reference and the date it was signed".to_string()
@@ -1640,13 +1859,14 @@ impl Database {
     }
 
     /// The fee and the default interest of a reminder at `level` (from 1)
-    /// for an invoice on `today`.
+    /// for an invoice on `today`, in the invoice's currency (a fee set in
+    /// the company's currency is converted at the rate of `today`).
     pub fn reminder_cost(&self, inv: &Invoice, level: u32, today: &str) -> (f64, f64) {
         let levels = self.dunning_levels();
         let Some(l) = dunning_level(&levels, level) else { return (0.0, 0.0) };
         let days = days_between(&inv.due_date, today).max(0) as f64;
         let interest = money::prorate(inv.open_amount(), l.interest_pct * days, 36_500.0);
-        (round2(l.fee), interest)
+        (self.from_company(&inv.currency, round2(l.fee), today), interest)
     }
 
     /// The reminder letter of an invoice at its current level: its title and text.
@@ -1658,7 +1878,7 @@ impl Database {
         let levels = self.dunning_levels();
         let l = dunning_level(&levels, level)?;
         let (fee, interest) = self.reminder_cost(inv, level, today);
-        let cur = &self.settings.currency;
+        let cur = self.currency_of(&inv.currency);
         let open = inv.open_amount();
         let at = if inv.last_reminder.is_empty() { today } else { inv.last_reminder.as_str() };
         let text = l
@@ -1699,6 +1919,7 @@ impl Database {
                     title: l.title.clone(),
                     fee,
                     interest,
+                    currency: if self.is_foreign(&i.currency) { i.currency.clone() } else { String::new() },
                 })
             })
             .collect();
@@ -1745,6 +1966,8 @@ impl Database {
         }
         let charge = self.insert(Invoice {
             customer_id: inv.customer_id,
+            // In the invoice's currency, at the rate of today.
+            currency: self.inherited_currency(&inv.currency, &self.customer_currency(inv.customer_id)),
             date: today.to_string(),
             due_date: add_days(today, 7),
             service_date: today.to_string(),
@@ -1804,6 +2027,10 @@ pub struct DunningRow {
     pub title: String,
     pub fee: f64,
     pub interest: f64,
+    /// The invoice's currency when it is not the company's (the amounts
+    /// above are in it).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub currency: String,
 }
 
 #[cfg(test)]

@@ -42,7 +42,8 @@ impl Database {
             .sales_orders
             .iter()
             .filter(|o| o.customer_id == Some(customer) && matches!(o.status, OrderStatus::Confirmed | OrderStatus::Delivered))
-            .map(|o| self.uninvoiced_total(o))
+            // In the company's currency (an order in another at its rate).
+            .map(|o| self.to_company(&o.currency, o.exchange_rate, self.uninvoiced_total(o), &o.date))
             .sum_exact();
         let credits = self
             .return_orders
@@ -76,7 +77,7 @@ impl Database {
     fn over_credit(&self, order: Id) -> Option<String> {
         let so = self.get::<SalesOrder>(order).filter(|o| o.status == OrderStatus::Quotation)?;
         let c = self.get::<Customer>(so.customer_id?).filter(|c| c.credit_limit > 0.0)?;
-        let after = money::add(self.credit_used(c.id), totals(&so.lines).2);
+        let after = money::add(self.credit_used(c.id), self.to_company(&so.currency, so.exchange_rate, totals(&so.lines).2, &so.date));
         let cur = &self.settings.currency;
         (money::cents(after) > money::cents(c.credit_limit))
             .then(|| format!("{} would owe {cur} {after:.2}, over the credit limit of {cur} {:.2}", c.name, c.credit_limit))

@@ -8,7 +8,7 @@ use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use jerp_core::files::{base64_decode, receive_files, FileContent, FILE_TYPES};
-use jerp_core::{check_password, Attachment, AuditEntry, Command, Database, Delta, EntityKind, Envelope, FileLimits, Id, LoginResult, Module, User};
+use jerp_core::{check_password, Attachment, AuditEntry, Command, Database, Delta, EntityKind, Envelope, FileLimits, Id, LoginResult, Module, Role, User};
 use serde_json::Value;
 
 use crate::commands::{changes, detached, execute, ExecRequest, Executed, Reply};
@@ -104,6 +104,8 @@ pub async fn execute_request(State(app): State<App>, peer: ConnectInfo<SocketAdd
     let files = app.cfg.files.request_bytes();
     let limit = match user {
         Some(u) if u.role.can(Module::Admin) => app.cfg.max_request.max(files),
+        // Customer portal accounts send short answers and requests only.
+        Some(u) if u.role == Role::Customer => SMALL_REQUEST,
         Some(_) => STAFF_REQUEST.max(files),
         None => SMALL_REQUEST,
     };
@@ -259,6 +261,9 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
     }
     if cmd.starts_with("mfa_") {
         return crate::mfa::handle(&app, &cmd, &args, token.as_deref()).await;
+    }
+    if crate::portal::handles(&cmd) {
+        return crate::portal::handle(&app, &args, token.as_deref()).await;
     }
     if cmd == "history" {
         return history(&app, &arg("kind"), &arg("id"), token.as_deref()).await;

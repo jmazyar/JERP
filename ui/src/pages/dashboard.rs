@@ -133,6 +133,7 @@ pub fn Dashboard() -> impl IntoView {
             </div>
 
             <div class="grid-3">
+                <crate::pages::my_day::MyDayCard/>
                 <AttentionCard/>
                 {move || st.can(Module::Recruiting).then(|| view! { <InterviewsCard/> })}
                 {move || (!st.can(Module::Recruiting) && has_own_interviews(st)).then(|| view! { <MyInterviewsCard/> })}

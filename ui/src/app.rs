@@ -8,6 +8,7 @@ use wasm_bindgen::JsCast;
 use crate::api;
 use crate::components::{Avatar, Empty};
 use crate::entity::EntityPage;
+use crate::branding::{has_logo, CompanyMark};
 use crate::icons::{Icon, Logo};
 use crate::modals::ModalHost;
 use crate::pages::{
@@ -53,6 +54,9 @@ pub fn App() -> impl IntoView {
             let _ = el.set_attribute("data-theme", if dark { "dark" } else { "light" });
         }
     });
+
+    // The company's color, document layout and tab icon.
+    crate::branding::apply_look(st);
 
     // Back/forward buttons and deep links.
     let on_hash = Closure::<dyn Fn()>::new(move || {
@@ -108,6 +112,8 @@ pub fn App() -> impl IntoView {
 
     // Re-render the root only when signing in or out, not on every user update.
     let signed_in = Memo::new(move |_| !st.leaving.get() && st.user.with(|u| u.is_some()));
+    // A customer's portal account gets the customer portal, not the staff app.
+    let customer = Memo::new(move |_| st.user.with(|u| u.as_ref().is_some_and(|u| u.role == jerp_core::Role::Customer)));
     view! {
         // First, so that printing a document can leave out everything after it.
         <ModalHost/>
@@ -136,6 +142,8 @@ pub fn App() -> impl IntoView {
                 view! { <Careers public=true/> }.into_any()
             } else if !signed_in.get() {
                 view! { <Login/> }.into_any()
+            } else if customer.get() {
+                view! { <crate::pages::portal::Portal/> }.into_any()
             } else {
                 view! { <Shell/> }.into_any()
             }
@@ -205,6 +213,7 @@ fn Login() -> impl IntoView {
             }
         });
     };
+    let logo = Memo::new(move |_| has_logo(st));
     let demo = [
         ("admin", "admin", "Administrator"),
         ("emma", "demo", "Finance"),
@@ -217,8 +226,8 @@ fn Login() -> impl IntoView {
         <div class="login">
             <div class="login-art">
                 <div class="login-art-inner">
-                    <Logo size=72/>
-                    <h1>"JERP"</h1>
+                    <CompanyMark size=72/>
+                    <h1>{move || if logo.get() { st.db.with(|d| d.settings.company_name.clone()) } else { "JERP".to_string() }}</h1>
                     <p>"Finance, sales, inventory, manufacturing, people and hiring — in one beautiful app."</p>
                     <ul class="feature-list">
                         <li><Icon name="receipt"/>"Invoices, bills, payments & live financial statements"</li>
@@ -396,6 +405,7 @@ fn page_view(page: Page) -> AnyView {
         Page::Maintenance => view! { <MaintenancePage/> }.into_any(),
         Page::Bank => view! { <BankPage/> }.into_any(),
         Page::Budgets => view! { <EntityPage kind=E::Budget/> }.into_any(),
+        Page::CashForecast => view! { <crate::pages::forecast::CashForecastPage/> }.into_any(),
         Page::Reviews => view! { <EntityPage kind=E::Review/> }.into_any(),
         Page::Offers => view! { <EntityPage kind=E::Offer/> }.into_any(),
         Page::EmailTemplates => view! { <EntityPage kind=E::EmailTemplate/> }.into_any(),
@@ -412,8 +422,11 @@ fn page_view(page: Page) -> AnyView {
         Page::Receipts => view! { <EntityPage kind=E::Receipt/> }.into_any(),
         Page::StockCounts => view! { <EntityPage kind=E::StockCount/> }.into_any(),
         Page::VendorPrices => view! { <EntityPage kind=E::VendorPrice/> }.into_any(),
+        Page::Rfqs => view! { <EntityPage kind=E::Rfq/> }.into_any(),
+        Page::VendorQuotes => view! { <EntityPage kind=E::VendorQuote/> }.into_any(),
         Page::InventoryReports => view! { <crate::pages::stock::InventoryReports/> }.into_any(),
         Page::Me => view! { <crate::pages::me::MePage/> }.into_any(),
+        Page::MyDay => view! { <crate::pages::my_day::MyDayPage/> }.into_any(),
     }
 }
 
@@ -456,6 +469,8 @@ fn nav_badge(d: &jerp_core::Database, page: Page, today: &str, user: Option<&jer
             .count(),
         Page::Contracts => d.contract_stats(today).to_bill,
         Page::Requisitions => d.requisitions.iter().filter(|r| r.status == jerp_core::ReqStatus::Approved).count(),
+        // Sent requests whose answers are due.
+        Page::Rfqs => d.rfqs.iter().filter(|r| r.status == jerp_core::RfqStatus::Sent && !r.due_date.is_empty() && r.due_date.as_str() <= today).count(),
         Page::Offers => d
             .offers
             .iter()
@@ -470,13 +485,18 @@ fn Sidebar() -> impl IntoView {
     let st = use_app();
     let today = api::today();
     let company = move || st.db.with(|d| d.settings.company_name.clone());
+    let logo = Memo::new(move |_| has_logo(st));
     view! {
         <aside class="sidebar">
             <div class="brand">
-                <Logo size=34/>
+                <CompanyMark size=34/>
+                // With the company's logo its name comes first.
                 <div class="brand-text">
-                    <strong>"JERP"</strong>
-                    <span>{company}</span>
+                    {move || if logo.get() {
+                        view! { <strong>{company}</strong><span>"JERP"</span> }.into_any()
+                    } else {
+                        view! { <strong>"JERP"</strong><span>{company}</span> }.into_any()
+                    }}
                 </div>
             </div>
             <nav class="nav">
@@ -625,6 +645,8 @@ fn page_synonyms(page: Page) -> &'static str {
         Page::Receipts => "goods receipts inbound receiving grn returns to vendor wareneingang rücksendung lieferant",
         Page::StockCounts => "physical inventory stock taking cycle count inventur zählung",
         Page::VendorPrices => "supplier price lists purchasing info records source list einkaufspreise lieferantenpreise",
+        Page::Rfqs => "rfq request for quotation tender bids sourcing quote comparison anfrage angebotsvergleich ausschreibung",
+        Page::VendorQuotes => "supplier quotes bids offers vendor scorecard lieferantenangebote lieferantenbewertung",
         Page::InventoryReports => "stock valuation movement summary stock aging lot traceability batch serial lagerbewertung chargen seriennummern",
         Page::Warehouses => "plants storage locations lagerorte werke",
         Page::Invoices => "billing customer invoices ar accounts receivable rechnungen ausgangsrechnungen",
@@ -635,6 +657,7 @@ fn page_synonyms(page: Page) -> &'static str {
         Page::Reports => "profit and loss balance sheet trial balance sales analysis bwa bilanz guv",
         Page::Payments => "incoming payments outgoing payments zahlungen",
         Page::Bank => "bank statements reconciliation kontoauszüge",
+        Page::CashForecast => "cash flow forecast liquidity planning treasury 13 weeks cash planning liquiditätsplanung liquiditätsvorschau",
         Page::Assets => "fixed assets depreciation anlagen abschreibung",
         Page::Employees => "staff personnel workers personal mitarbeiter",
         Page::Payroll => "salaries wages lohn gehalt abrechnung",
@@ -648,6 +671,7 @@ fn page_synonyms(page: Page) -> &'static str {
         Page::WorkOrders => "production orders manufacturing orders fertigungsaufträge",
         Page::Boms => "bill of materials stücklisten",
         Page::Me => "self-service employee self service ess my profile my payslips my time off my expenses mein bereich gehaltsabrechnung urlaubsantrag",
+        Page::MyDay => "today to do todo work list worklist inbox tasks exceptions alerts management by exception mein tag aufgaben",
         _ => "",
     }
 }

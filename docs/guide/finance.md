@@ -76,6 +76,22 @@ Payment terms (Company settings → Finance) have a code, the days until the inv
 
 When a payment leaves exactly the discount open, **Book the early-payment discount by itself** (on by default) settles the rest as discount: the revenue (or the expense) and its VAT are reduced on *Discounts granted* or *Discounts received*.
 
+## Other currencies
+
+The books are kept in the company's currency (**Company settings → Currency**). Customers can be invoiced, and vendors paid, in other currencies too:
+
+1. **Company settings → Currencies & exchange rates**: list the other currencies by their ISO 4217 code (USD, GBP, CHF …) and enter their rates: on a date, how many units of the company's currency one unit of the other is worth (USD 0.92: one dollar is 0.92 euros). Paste a table with one rate per line, `date;currency;rate` (a header line is skipped; a decimal comma works with semicolons), to add many at once, for example the reference rates of the central bank. A currency cannot be removed while documents in it are open.
+2. Give a customer or vendor its **currency**, and its new quotations, orders, invoices, bills, returns and contracts take it. A price list has a currency of its own; documents in another currency get the product prices converted at the rate of their date. A document made from another (an invoice from an order, a bill from a purchase order, a credit note from an invoice) keeps its currency. Purchase orders from an awarded request for quotation are in the quote's currency.
+3. When a document is **posted** its rate is fixed: the rate entered on it, else the latest rate on or before its date. Without one it is not posted (*There is no exchange rate of USD for the invoice of …*). Its lines, totals and payments stay in its currency; the journal entry is in the company's currency, each line converted at that rate (VAT rounded once per line), and the line on receivables or payables keeps the amount in the other currency.
+
+**Payments.** **Register payment** on an invoice (**Pay bill** on a bill) in another currency asks for the amount in its currency and for what the bank booked in the company's currency (proposed at today's rate). The document's booked value goes off receivables or payables, the money into the bank, and the difference to *Exchange rate gains* or *Exchange rate losses* (realized; their accounts are under Company settings → Finance → Accounts of the roles). A partial payment takes its share of the booked value, the last one what is left of it, so a document paid in full has left receivables exactly. On a statement line, the line's amount (in the company's currency) settles the whole open amount of a document in another currency; one line pays documents of one currency only. Bank accounts are in the company's currency.
+
+**Revaluation.** At the end of a month or year, **Financial reports → Year-end → Revalue open items** values the open invoices and bills in other currencies at the rate of a date and books the difference to their booked value as *unrealized* exchange gains and losses; the entry is reversed on the next day, so payments still book their difference to the document's rate. Once per date, and not in a closed period.
+
+**Reports** are in the company's currency: balances of customers and vendors, aging, statements of account (payments at the value they took off the books, their amount in the other currency in the text), sales by customer, the sales analysis, the VAT return and EU sales list, credit limits, My day and the dashboard; the cash forecast takes open items and orders at today's rate. The comparison of quotes shows both. Printed documents, e-mails, the customer portal and e-invoices are in the document's currency: the e-invoice names it (BT-5) and adds the VAT total in the company's currency (BT-6, BT-111), the printed document shows the rate and the VAT in the company's currency. Dunning fees are charged in the invoice's currency.
+
+**Not (yet) in other currencies:** SEPA payment runs and direct debits (euros only: pay such bills with **Pay bill**), vendor credit notes, customer credit set against invoices in another currency, and bank accounts in another currency. Payroll and expenses stay in the company's currency.
+
 ## Document numbers
 
 Invoices, bills and credit notes get their number when they are **posted** (a credit note: when it is issued), not when the draft is saved, so the numbers of posted documents run without gaps: a draft that is deleted or cancelled never used one. Each type has its own sequence, by default per year:
@@ -158,6 +174,38 @@ The **dunning levels** are set in Company settings → Finance: after how many d
 1. **Budgets → New**: name, year, account (for example *6100 Rent*), optional cost center and the yearly amount.
 2. The list shows **Actual** and **Used %** live from posted journal entries. The panel shows a progress bar that turns amber above 85 % and red above 100 %.
 3. **Financial reports → Budget vs actual** compares all budgets of a year, including the budget share for the months that have passed and the variance.
+
+## Cash forecast
+
+**Finance → Cash forecast** shows, week by week (Monday to Sunday) for the next 13 weeks, the cash at the start of each week, the money expected in and out by line, and the cash at the end of the week. Weeks that end below the **minimum cash** are red, in the table, the chart and the week list. Accountants, managers and administrators see it; it changes nothing.
+
+Everything comes from what is already in JERP:
+
+| Line | Where it comes from |
+|---|---|
+| **Opening cash** | The balance today of every bank, cash and card account (Company settings → Finance). |
+| **Customer invoices** | What is still open of each posted invoice, on its due date moved by the days the customer paid late on average (from their paid invoices, up to the limit set). Overdue invoices are expected today at the earliest. Invoices paid by direct debit come on the due date, or on the day they were collected. |
+| **Contracts to bill** | Each period of an active contract not billed yet, with VAT, paid after the customer's payment term. |
+| **Sales orders to invoice** / **Purchase orders to bill** | Only with **Sales and purchase orders not invoiced yet** ticked: confirmed or delivered orders without an invoice, and ordered or received purchase orders without a bill, less what of them is invoiced or billed already. |
+| **Vendor bills** | What is open of each posted bill on its due date. With **Pay bills within their discount** on, a bill with an early-payment discount is paid on the discount's last day, less the discount, as a payment run proposes. Bills in a payment file are paid on the file's date. Blocked bills are left out (a note says how many). |
+| **Salaries** | Net salaries booked and not paid yet, then for each month not run yet the net pay of the last payroll (without a payroll yet: the salaries at the flat rates), on the pay day. |
+| **Taxes and VAT** | Payroll taxes and contributions still owed, and those of the months ahead, on their day of the next month. The VAT the VAT accounts hold: that of earlier periods when it is due (today at the earliest), that of the current period the set number of days after it ends. A VAT refund is an *Other receipt*. |
+| **Recurring entries** | Recurring journal entries that post to a bank, cash or card account, on each of their dates. Accruals (reversed next month) are left out. |
+| **Other receipts** / **Other payments** | The planned items of the settings, and approved expense claims not paid out yet. |
+
+Choose the **Scenario** at the top:
+
+- **Expected:** customers pay as late as they did on average.
+- **Optimistic:** customers pay on the due date; what is overdue comes in now.
+- **Pessimistic:** customers pay later still by the days set, and the share set of every overdue invoice never comes in.
+
+Bills, salaries, taxes and planned items are the same in every scenario. **What makes up each week** lists the invoices, bills and other items of a week: open a week, and click an item to open its invoice, bill, contract, order or expense claim. **Weeks CSV** exports the table, **Items CSV** every item (money in positive, money out negative); **Print** prints the page with the weeks that are open.
+
+The settings are in **Company settings → Finance → Cash forecast**: the minimum cash, how many days of a customer's average delay count, the pessimistic delay and share never collected, the day salaries are paid (0: the last day of the month, as **Pay salaries** books them), the day of the next month payroll taxes are paid, how often VAT returns are filed and how many days after the period the VAT is paid, and whether orders are counted when the page opens.
+
+**Planned cash items** are money no document holds yet: loan repayments, investments, tax prepayments, an expected one-off receipt. Each has a date (like `2027-01-31`), a description, an amount (positive for money in, negative for money out), and repeats once, monthly or quarterly, until an end date if one is given. Dates already past are left out. Saving refuses an item without a description, a date or an amount, and an end date before its first date.
+
+The forecast is only as good as the books: post invoices and bills, run payroll and reconcile the bank before you rely on it.
 
 ## Reports
 

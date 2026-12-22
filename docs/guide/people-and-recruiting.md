@@ -179,7 +179,7 @@ The **Payroll rules** page holds tax brackets, allowances, tax credits and contr
 
 Rates are valid until their **last month**. After that the payroll is refused instead of using old rates: open the rules, click **Rates of the next year** and enter the new ones. The name stays the same.
 
-**What JERP does not do:** it reports nothing to the authorities and makes no official forms. One company has one currency. Some countries, such as Germany, calculate wage tax with formulas that brackets cannot express, and others require certified software: use a provider there. You are responsible for correct payroll; have somebody who knows the rules of the country check it.
+**What JERP does not do:** it reports nothing to the authorities and makes no official forms. Payroll is always in the company's currency. Some countries, such as Germany, calculate wage tax with formulas that brackets cannot express, and others require certified software: use a provider there. You are responsible for correct payroll; have somebody who knows the rules of the country check it.
 
 #### Payroll through a provider
 

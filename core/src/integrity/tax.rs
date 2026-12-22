@@ -29,25 +29,36 @@ pub(super) fn check(db: &Database, ledger: &Ledger) -> AreaReport {
     };
     let add = |map: &mut BTreeMap<String, Decimal>, acc: String, x: f64| *map.entry(acc).or_default() += money::dec(x);
     // Output VAT: posted invoices minus credit notes.
+    // In another currency: each line's VAT at the document's rate, as posted.
     for i in db.invoices.iter().filter(|i| counts(i.status)) {
         for l in &i.lines {
-            add(&mut owed, account(&db.line_tax(l), true), l.tax());
+            add(&mut owed, account(&db.line_tax(l), true), i.in_company(l.tax()));
         }
     }
     for x in db.return_orders.iter().filter(|x| x.status == ReturnStatus::Credited) {
         // What was booked, which can differ by cents from the lines: the
         // difference is on the account of the largest VAT.
-        let booked = db.credited_amounts(x).1;
+        let foreign = x.exchange_rate > 0.0 && db.is_foreign(&x.currency);
+        let at_rate = |t: f64| if foreign { money::convert(t, x.exchange_rate) } else { t };
         let mut largest: Option<(String, f64)> = None;
         let mut lines_tax = 0.0;
         for l in &x.lines {
             let acc = account(&db.line_tax(l), true);
-            add(&mut owed, acc.clone(), -l.tax());
-            lines_tax = money::add(lines_tax, l.tax());
-            if largest.as_ref().is_none_or(|(_, t)| l.tax().abs() > t.abs()) {
-                largest = Some((acc, l.tax()));
+            let tax = at_rate(l.tax());
+            add(&mut owed, acc.clone(), -tax);
+            lines_tax = money::add(lines_tax, tax);
+            if largest.as_ref().is_none_or(|(_, t)| tax.abs() > t.abs()) {
+                largest = Some((acc, tax));
             }
         }
+        // In another currency the VAT lines of its entry, in the company's.
+        let booked = if foreign {
+            x.journal_id.and_then(|j| db.get::<JournalEntry>(j)).map_or(lines_tax, |je| {
+                money::sum(je.lines.iter().filter(|l| l.tax.as_ref().is_some_and(|t| t.role == crate::tax::TaxRole::SaleTax)).map(|l| money::add(l.debit, -l.credit)))
+            })
+        } else {
+            db.credited_amounts(x).1
+        };
         let acc = largest.map_or_else(|| "2100".to_string(), |(a, _)| a);
         add(&mut owed, acc, -money::add(booked, -lines_tax));
     }
@@ -59,12 +70,12 @@ pub(super) fn check(db: &Database, ledger: &Ledger) -> AreaReport {
         let sign = if b.credit_note { -1.0 } else { 1.0 };
         for l in &b.lines {
             let c = db.line_tax(l);
-            let mut reclaim = l.tax();
+            let mut reclaim = b.in_company(l.tax());
             if c.kind == TaxKind::ImportVat {
-                reclaim = money::add(reclaim, l.subtotal());
+                reclaim = money::add(reclaim, b.in_company(l.subtotal()));
             }
             if c.kind.self_assessed() {
-                let due = money::percent_of(l.subtotal(), c.rate);
+                let due = b.in_company(money::percent_of(l.subtotal(), c.rate));
                 add(&mut owed, account(&c, true), sign * due);
                 reclaim = money::add(reclaim, due);
             }

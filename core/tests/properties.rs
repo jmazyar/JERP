@@ -192,3 +192,122 @@ fn changed_keys(a: &Database, b: &Database) -> Vec<(EntityKind, Id)> {
     keys.dedup();
     keys
 }
+
+// ───────────────────────── documents in another currency ─────────────────────────
+
+/// A rate between 0.5 and 2 with four decimals.
+fn rate() -> impl Strategy<Value = f64> {
+    (5_000u32..20_000).prop_map(|x| f64::from(x) / 10_000.0)
+}
+
+/// One operation on documents in US dollars.
+#[derive(Debug, Clone)]
+enum FxOp {
+    /// Pay part or all of a document; `bank`: what the bank booked (0: at the rate of the day).
+    Pay { doc: usize, share: f64, bank: f64, bill: bool },
+    /// Revalue the open items `days` before today.
+    Revalue { days: i64 },
+}
+
+fn fx_op() -> impl Strategy<Value = FxOp> {
+    prop_oneof![
+        (0usize..6, 0.05f64..1.2, prop_oneof![Just(0.0), 0.01f64..5_000.0], any::<bool>()).prop_map(|(doc, share, bank, bill)| FxOp::Pay { doc, share, bank, bill }),
+        (0i64..5).prop_map(|days| FxOp::Revalue { days }),
+    ]
+}
+
+/// The demo company with US dollars at `then` from December 1 and at
+/// `now` from December 10, and three posted invoices and bills in dollars.
+fn dollar_company(then: f64, now: f64) -> Database {
+    let mut db = Database::demo(TODAY);
+    let mut s = db.settings.clone();
+    s.currencies.currencies = vec!["USD".into()];
+    s.currencies.rates = vec![
+        ExchangeRate { date: "2026-12-01".into(), currency: "USD".into(), rate: then },
+        ExchangeRate { date: "2026-12-10".into(), currency: "USD".into(), rate: now },
+    ];
+    db.execute(env("admin", Command::UpdateSettings { settings: s })).expect("settings");
+    let (customer, vendor) = (db.customers[0].id, db.vendors[0].id);
+    for (n, price) in [333.33, 1000.0, 49.99].into_iter().enumerate() {
+        let line = json!([{"description": "Consulting", "quantity": 1.0, "unit_price": price, "discount_pct": 0.0, "tax_rate": 19.0}]);
+        let inv = json!({"customer_id": customer, "date": "2026-12-05", "currency": "USD", "lines": line});
+        let id = db.execute(env("admin", Command::Save { kind: EntityKind::Invoice, record: inv })).expect("invoice").id.unwrap();
+        db.execute(env("admin", Command::PostInvoice { id })).expect("post invoice");
+        let bill = json!({"vendor_id": vendor, "date": "2026-12-05", "currency": "USD", "vendor_reference": format!("USD-{n}"), "lines": line});
+        let id = db.execute(env("admin", Command::Save { kind: EntityKind::Bill, record: bill })).expect("bill").id.unwrap();
+        db.execute(env("admin", Command::PostBill { id })).expect("post bill");
+    }
+    db
+}
+
+fn fx_command(db: &Database, op: &FxOp) -> Option<Command> {
+    Some(match op {
+        FxOp::Pay { doc, share, bank, bill } => {
+            let (invoice_id, bill_id, open) = if *bill {
+                let list: Vec<&Bill> = db.bills.iter().filter(|b| b.at_rate()).collect();
+                let b = list.get(doc % list.len().max(1))?;
+                (None, Some(b.id), b.open_amount())
+            } else {
+                let list: Vec<&Invoice> = db.invoices.iter().filter(|i| i.at_rate()).collect();
+                let i = list.get(doc % list.len().max(1))?;
+                (Some(i.id), None, i.open_amount())
+            };
+            let amount = util::round2(open * share);
+            let action = FinanceAction::PayDocument {
+                invoice_id,
+                bill_id,
+                amount,
+                date: TODAY.into(),
+                bank_account: String::new(),
+                reference: String::new(),
+                rest: ItemRest::Open,
+                amount_company: util::round2(*bank),
+            };
+            Command::Finance { action }
+        }
+        FxOp::Revalue { days } => Command::Finance { action: FinanceAction::RevalueOpenItems { date: day(-days) } },
+    })
+}
+
+fn assert_fx_rules(db: &Database, after: &str) {
+    assert_rules(db, after);
+    let total = |t: f64, paid: f64, value: f64, settled: f64, open: f64, what: &str| {
+        assert!(settled >= -0.005 && settled <= value + 0.005, "{after}: {what} settled {settled} of its value {value}");
+        if util::same_amount(paid, t) {
+            assert!(util::same_amount(settled, value), "{after}: {what} paid in full but only {settled} of {value} taken off");
+        }
+        assert!(open >= -0.005, "{after}: {what} open {open}");
+    };
+    for i in db.invoices.iter().filter(|i| i.at_rate()) {
+        total(i.total(), i.paid, i.total_company(), i.paid_company, i.open_company(), &i.number);
+    }
+    for b in db.bills.iter().filter(|b| b.at_rate()) {
+        total(b.total(), b.paid, b.total_company(), b.paid_company, b.open_company(), &b.number);
+    }
+    let report = db.integrity_check(&format!("{TODAY}T10:00:00"));
+    let critical: Vec<_> = report.findings().filter(|f| f.severity == Severity::Critical).map(|f| f.message.clone()).collect();
+    assert!(critical.is_empty(), "{after}: critical integrity findings: {critical:?}");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+    /// Payments in parts at any rate and revaluations of documents in
+    /// another currency keep the books balanced, the receivables and
+    /// payables equal to their documents, and a document paid in full takes
+    /// exactly its booked value off them; a refused operation changes nothing.
+    #[test]
+    fn documents_in_another_currency_keep_the_books_sound(then in rate(), now in rate(), ops in prop::collection::vec(fx_op(), 1..16)) {
+        let mut db = dollar_company(then, now);
+        assert_fx_rules(&db, "setup");
+        for op in &ops {
+            let Some(cmd) = fx_command(&db, op) else { continue };
+            let before = without_audit(&db);
+            let label = format!("{op:?}");
+            if db.execute(env("admin", cmd)).is_err() {
+                prop_assert_eq!(&before, &without_audit(&db), "{} failed but changed data", label);
+            }
+            assert_fx_rules(&db, &label);
+        }
+    }
+}

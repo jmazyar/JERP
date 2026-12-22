@@ -84,6 +84,7 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
                 {mini_list("Open opportunities", opps, panel)}
                 {mini_list("Open cases", cases, panel)}
                 {partner_docs(true, d, panel)}
+                {crate::pages::portal::portal_access(d, id)}
                 {timeline_view(d, panel)}
                 {merge_view(d, panel)}
             }
@@ -243,9 +244,10 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
         }
         EntityKind::PurchaseOrder => order_view(d, panel),
         EntityKind::Delivery | EntityKind::Receipt | EntityKind::StockCount => scan_view(d, panel),
-        EntityKind::Vendor => view! { {partner_docs(false, d, panel)} {merge_view(d, panel)} }.into_any(),
+        EntityKind::Vendor => view! { {super::rfq::scorecard_view(d, id)} {partner_docs(false, d, panel)} {merge_view(d, panel)} }.into_any(),
+        EntityKind::Rfq => super::rfq::rfq_extras(d, panel),
         EntityKind::Activity => meeting_view(d, panel),
-        EntityKind::SalesOrder => view! { {order_view(d, panel)} {versions_view(d, panel)} }.into_any(),
+        EntityKind::SalesOrder => view! { {order_view(d, panel)} {crate::pages::portal::quote_answer(d, panel.id)} {versions_view(d, panel)} }.into_any(),
         EntityKind::Employee => {
             let slips = d.payslips.iter().filter(|p| p.employee_id == Some(id)).count();
             let reports = d.employees.iter().filter(|e| e.manager_id == Some(id)).count();

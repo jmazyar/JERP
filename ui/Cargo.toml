@@ -24,4 +24,5 @@ features = [
   "Event", "EventTarget", "MediaQueryList", "Node", "NodeList", "FocusOptions",
   "DomRectList", "IdbFactory", "IdbDatabase", "IdbObjectStore", "IdbTransaction",
   "IdbRequest", "IdbOpenDbRequest", "IdbTransactionMode", "DomException",
+  "HtmlImageElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "HtmlHeadElement",
 ]

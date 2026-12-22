@@ -241,7 +241,10 @@ pub fn SettleLine(show: RwSignal<bool>) -> impl IntoView {
                 let k2 = key.clone();
                 let k3 = key.clone();
                 let is_on = move || ticked.with(|t| t.iter().any(|x| x.key == k1));
-                let default_amount = ((s.open - s.discount) * 100.0).round() / 100.0;
+                // A document in another currency is settled in full by what
+                // the bank booked: the amount is in the company's currency.
+                let default_amount = if s.currency.is_empty() { ((s.open - s.discount) * 100.0).round() / 100.0 } else { s.open_company };
+                let open_text = if s.currency.is_empty() { fmt::num(s.open) } else { format!("{} {} (≈ {} today)", fmt::num(s.open), s.currency, fmt::num(s.open_company)) };
                 let (invoice_id, bill_id) = (s.invoice_id, s.bill_id);
                 view! {
                     <tr>
@@ -261,7 +264,7 @@ pub fn SettleLine(show: RwSignal<bool>) -> impl IntoView {
                         <td>{s.number.clone()}</td>
                         <td>{s.partner.clone()}</td>
                         <td>{s.due_date.clone()}</td>
-                        <td class="num">{fmt::num(s.open)}</td>
+                        <td class="num">{open_text}</td>
                         <td class="num">{fmt::num(s.discount)}</td>
                         <td>
                             <input type="number" step="0.01" class="num" aria-label=format!("Amount for {}", s.number) prop:value=default_amount.to_string() on:input=move |ev| {
@@ -529,7 +532,7 @@ pub fn DunningRun(show: RwSignal<bool>) -> impl IntoView {
                         <td>{r.customer.clone()}</td>
                         <td>{r.due_date.clone()}</td>
                         <td class="num">{r.days_overdue}</td>
-                        <td class="num">{fmt::num(r.open)}</td>
+                        <td class="num">{if r.currency.is_empty() { fmt::num(r.open) } else { format!("{} {}", fmt::num(r.open), r.currency) }}</td>
                         <td>{format!("{} · {}", r.level, r.title)}</td>
                         <td class="num">{fmt::num(r.fee)}</td>
                         <td class="num">{fmt::num(r.interest)}</td>

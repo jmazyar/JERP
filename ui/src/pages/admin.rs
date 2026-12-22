@@ -65,7 +65,7 @@ pub fn SettingsPage() -> impl IntoView {
 
     view! {
         <div class="page narrow">
-            <PageHeader title="Company settings" icon="settings" subtitle="Your company details, currency, taxes and appearance.">
+            <PageHeader title="Company settings" icon="settings" subtitle="Your company details, currency, taxes, logo, colors and documents.">
                 <button class="btn primary" on:click=save disabled=move || st.busy.get()><Icon name="check"/><span>"Save settings"</span></button>
             </PageHeader>
             <div class="card">
@@ -112,6 +112,7 @@ pub fn SettingsPage() -> impl IntoView {
             <super::tax_settings::LegalSettingsCard settings=s/>
             <super::sales_settings::SalesSettingsCard settings=s/>
             <super::finance_settings::FinanceSettingsCard settings=s/>
+            <super::currency_settings::CurrencySettingsCard settings=s/>
             <div class="card">
                 <div class="card-head"><h3>"Document numbers"</h3></div>
                 <p class="muted pad">"Invoices, credit notes and bills get their number when they are posted (drafts show Draft), one after the other without gaps. Use {YYYY}, {YY} and {MM} for the document's year and month, and {seq} or {seq:5} (00001) for the running number. Documents that already have a number keep it."</p>
@@ -219,6 +220,8 @@ pub fn SettingsPage() -> impl IntoView {
             <super::automation::MailSettingsCard settings=s/>
             <super::automation::SecuritySettingsCard settings=s/>
             <super::automation::JobSettingsCard settings=s/>
+            <super::branding_settings::BrandingSettingsCard settings=s/>
+            <super::custom_fields_settings::CustomFieldsCard settings=s/>
             <div class="card">
                 <div class="card-head"><h3>"Appearance"</h3></div>
                 <div class="theme-row">

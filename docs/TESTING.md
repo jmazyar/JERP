@@ -72,6 +72,12 @@ must pass validation, and the integrity check must find nothing critical.
 | `the_demo_company_is_sound` | The demo data is consistent, and sign-in accepts only the right password. |
 | `order_to_cash` | Sales order → delivery (stock goes down) → invoice (VAT is right) → payment. Overpaying is refused. |
 | `procure_to_pay` | Purchase order → receipt (stock goes up) → bill → payment to the vendor. |
+| `a_request_for_quotation_to_three_vendors_…`, `approved_purchase_requests_are_put_out_for_quotes` | A request for quotation goes to three vendors; only those vendors quote, once each. The comparison picks the lowest landed cost per line, freight included; a quote that ran out can't be awarded. Awarding per line makes one draft purchase order per vendor at the quoted prices, closes the request, orders its purchase requests and can't be done twice. |
+| `late_goods_lower_a_vendors_on_time_rate` | A late goods receipt lowers the vendor's on-time rate and score. |
+| `portal_accounts_see_only_their_own_customer` | Sales staff invite a contact to the customer portal (one account per address, only the customer's own contacts, never from the user form). The account's data holds only its customer's records, never unshown quotations, drafts, internal records or other customers; serialized and in the changes too. |
+| `a_customer_answers_its_quotations_in_the_portal` | A portal account accepts its own shown quotation with a typed signature and order number (once); staff then confirm it. Another customer's, an unshown, an outdated or a staff-signed quotation is refused; declining needs a reason. |
+| `the_portal_refuses_everything_else` | A portal account cannot change settings, post invoices, save records, invite or show quotations; staff switch its access off, and then it does nothing. |
+| `portal_requests_reach_the_company` | A return request from the portal is a draft return for the invoice line (not more than invoiced, not another customer's invoice); requests and changes of details become cases, and the customer record stays as it is. |
 | `return_credit_and_refund` | A return can't exceed what was sold. Prices come from the invoice. A return is credited once. Only a manager can refund, and only once. |
 | `contract_billing_is_bounded` | Contract billing finishes, never bills a period twice, and refuses impossible dates. |
 | `closed_periods_refuse_backdated_postings` | Once the books are closed, nothing can be booked into the closed period. |
@@ -191,6 +197,19 @@ must pass validation, and the integrity check must find nothing critical.
 | `exports_for_the_tax_adviser_and_auditors` | The bookings export has its column header and the revenue against the customer's own account number; the data export starts with index.xml and has the journal. |
 | `statements_of_account_and_ledger_reports_agree_with_the_books` | A customer's statement ends at the customer's balance with one open item; the general ledger of receivables ends at the account's balance; the cash flow ends at the cash received. |
 | `receivables_and_payables_close_on_their_own_dates` | Closing the receivables needs the setting; then an invoice in the closed period is refused while a bill is still posted; changing the settings does not take the dates back. |
+| `an_invoice_in_dollars_is_booked_in_euros_and_its_payment_books_the_exchange_gain` | An invoice in US dollars takes the rate of its date (0.90): receivables, revenue and VAT in euros, the dollars kept on the receivable's line; balances and aging in euros; paid in full at 0.92, the bank gets the euros of the day and the difference is a realized exchange gain. |
+| `a_payment_in_parts_takes_its_share_of_the_booked_value` | Half of a dollar invoice takes half of its booked value off receivables, the rest takes what is left; each payment books the difference to what the bank booked as exchange gain. |
+| `a_bill_in_pounds_paid_at_a_higher_rate_books_the_exchange_loss` | A vendor in pounds gives its bills its currency; the bill is booked at 1.20, paid at 1.25, and the difference is a realized exchange loss. |
+| `a_document_in_another_currency_needs_its_rate` | A currency the company does not use is refused; without a rate on or before its date an invoice in dollars is not posted, with a rate entered on it it is; a rate on a document in euros is dropped; the currency of open documents cannot be removed. |
+| `one_bank_line_pays_documents_of_one_currency` | A line paying documents in two currencies is refused; the euros of a line settle a dollar invoice in full with the exchange gain. |
+| `sepa_files_and_customer_credit_stay_in_euros` | A bill in dollars is proposed with a problem, is not in a SEPA file and not in a payment run; customer credit in euros does not settle a dollar invoice. |
+| `open_items_are_revalued_and_the_revaluation_is_reversed_the_next_day` | Open items in dollars and pounds are revalued at the rate of the day as unrealized gains and losses, reversed the next day; not twice on one day, not with nothing open, not in a closed year; payments still book the difference to the documents' rates. |
+| `documents_in_the_companys_currency_stay_as_they_were` | Invoices and payments in euros store nothing new and old data loads as before; the VAT return and the sales analysis take dollar invoices at their rate. |
+| `the_cash_forecast_puts_invoices_bills_and_salaries_in_their_weeks` | Thirteen weeks from Monday open with the cash in the bank; an invoice due in week 2 and a bill due in week 3 land there; December's and January's salaries, not run yet, are November's net pay on the last day of the month, also for a manager without payroll; each week closes with opening + receipts − payments and opens with the closing before, in every scenario; customers pay earliest in the optimistic and latest in the pessimistic one; orders count only when asked; a monthly loan repayment lands in weeks 2, 7 and 11; weeks below the minimum are flagged; planned items without a description or with a wrong date are refused. |
+| `my_day_and_the_exceptions_follow_each_persons_work_and_rights` | A salesperson's My day has his quotation running out in three days and his customer with an overdue invoice, and the same on the data his screen holds; another salesperson does not get them. The manager gets the time off of her team to decide, and among her exceptions the invoice overdue for 75 days and the product below its reorder level; finance the invoice, not the stock; the warehouse the low stock and nothing of finance or sales; sales, the warehouse and employees have no exceptions. |
+| `fields_of_your_own_are_checked_and_kept` | Only the administrator adds fields of your own, not named like a field the record has and with choices for a choice field; keys come from the labels; a salesperson saves a customer with a tier written in any case; a new customer without the required field, an emptied value, a value that is not a choice and an unknown field are refused; the change is in the history; a field with values is neither removed nor given another type; an archived field keeps its value. |
+| `a_field_for_hr_only_is_seen_and_changed_only_by_hr` | HR sets an employee's HR-only value; HR and the administrator get it, the employee, the manager, sales and finance get it neither in their data nor in the history; the employee saving his own record keeps it, and what he sends for it is not taken. |
+| `an_import_fills_fields_of_your_own_by_their_label` | A column named like the field fills it, a choice in any case; a value that is not a choice and a missing required value name their rows and nothing is imported; an empty cell keeps the stored value. |
 
 ### 2. Robustness: `core/tests/robustness.rs`
 
@@ -219,6 +238,12 @@ contract date changes and period closing, by different roles. After every step:
 - no return refunds more than its credit;
 - all stored data passes validation;
 - a refused command changes nothing.
+
+A second property pays invoices and bills in US dollars in random parts, at
+random rates and bank amounts, and revalues them on random days. After every
+step the books balance, receivables and payables equal their documents (no
+critical integrity finding), and a document paid in full has taken exactly its
+booked value off them.
 
 They also check that only real calendar dates are accepted as dates, and that
 syncing only the changes gives the same screen as a full download.
@@ -259,6 +284,9 @@ This test runs against a real PostgreSQL server. It checks:
 - job applications with documents (CV required, wrong types and sizes
   refused, only applications accepted without signing in) and who may
   download, attach and delete documents;
+- the customer portal: an invited contact chooses a password with the link,
+  sees only their customer's documents and cannot reach staff commands or
+  endpoints;
 - sign-out.
 
 It also checks the reliability guarantees:
@@ -321,6 +349,7 @@ Chromium with two signed-in users, and an iPhone in Safari's engine (WebKit). It
   and recruiters downloading the CV from the candidate;
 - approving hours, and on the iPhone: every page fits the screen, entering time, staying signed in, the home-screen icon;
 - the integrity check;
+- the cash forecast: 13 weeks in each scenario, and an invoice opened from a week;
 - idle sign-out that hides the data;
 - sign-out.
 

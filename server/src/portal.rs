@@ -1,0 +1,123 @@
+//! The customer portal on a company server: the link with which an invited
+//! contact of a customer chooses their password (`portal_link`).
+//!
+//! The account itself is made by the engine ([`jerp_core::PortalAction::Invite`]);
+//! it has no password until the person chooses one. The link works like a
+//! "Forgot password?" link (see `reset`): a random token of which the server
+//! keeps only the fingerprint, valid once, for a week, and a new one ends the
+//! older ones. With e-mail set up the server sends it to the account's
+//! address and does not show it, so that nobody else can sign in as the
+//! customer (and accept quotations in their name); without e-mail it is
+//! shown to the staff member, who passes it on.
+//!
+//! Only staff with access to sales ask for links, and only for portal
+//! accounts: never for a colleague's account, which a link would take over.
+//! Once the person chose a password, a new link only goes out by e-mail:
+//! shown to staff, it would let them sign in as the customer.
+
+use axum::http::StatusCode;
+use axum::response::Response;
+use jerp_core::{Id, Module, Role, User};
+use serde_json::{json, Value};
+
+use crate::api::{failure, reply, Failure};
+use crate::mfa::{hex, random_bytes, sha256_hex};
+use crate::side::NewMail;
+use crate::{App, MAINTENANCE};
+
+/// How long an invitation link works (minutes): a week.
+const INVITE_MINUTES: i64 = 7 * 24 * 60;
+
+/// The requests answered here.
+pub fn handles(cmd: &str) -> bool {
+    cmd == "portal_link"
+}
+
+pub async fn handle(app: &App, args: &Value, token: Option<&str>) -> Response {
+    reply(link(app, args, token).await, 0, None)
+}
+
+/// The account, its address and the company, if `token` belongs to staff
+/// who may invite to the portal and `user_id` is a portal account.
+async fn invitee(app: &App, user_id: Id, token: Option<&str>) -> Result<(User, String), Failure> {
+    let data = app.data.read().await;
+    if data.broken.is_some() {
+        return Err(failure(StatusCode::SERVICE_UNAVAILABLE, MAINTENANCE));
+    }
+    let Some(staff) = app.session_user(&data.db, token, true) else {
+        return Err(failure(StatusCode::UNAUTHORIZED, "Please sign in again"));
+    };
+    if staff.role == Role::Customer || !staff.role.can(Module::Sales) {
+        return Err(failure(StatusCode::FORBIDDEN, "Only sales staff invite customers to the portal"));
+    }
+    match data.db.get::<User>(user_id) {
+        Some(u) if u.role == Role::Customer && data.db.portal_customer(u).is_some() && u.active => {
+            Ok((u.clone(), data.db.settings.company_name.clone()))
+        }
+        _ => Err(failure(StatusCode::NOT_FOUND, "This portal account does not exist or is switched off")),
+    }
+}
+
+async fn link(app: &App, args: &Value, token: Option<&str>) -> Result<String, Failure> {
+    if token.is_some_and(crate::tokens::is_token) {
+        return Err(failure(StatusCode::FORBIDDEN, "Invitations are sent from the app, not with an API token"));
+    }
+    let user_id = args.get("user_id").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<Id>().ok())));
+    let Some(user_id) = user_id else {
+        return Err(failure(StatusCode::BAD_REQUEST, "Bad request: user_id"));
+    };
+    let (user, company) = invitee(app, user_id, token).await?;
+    let url = crate::reset::public_url();
+    let email = user.email.trim().to_string();
+    let can_mail = url.is_some() && app.mail_ready() && !email.is_empty();
+    let has_password = !user.password_hash.is_empty();
+    if has_password && !can_mail {
+        let msg = "This person has chosen a password already. A new link can only be sent by e-mail (set up e-mail on the server), or an administrator sets a password";
+        return Err(failure(StatusCode::CONFLICT, msg));
+    }
+    let secret = hex(&random_bytes(32));
+    let unavailable = |e: String| {
+        tracing::warn!("cannot make a portal invitation: {e}");
+        failure(StatusCode::SERVICE_UNAVAILABLE, "The company database cannot be reached right now. Try again in a moment.")
+    };
+    app.side.resets_end(user.id).await.map_err(unavailable)?;
+    app.side.reset_create(&sha256_hex(&secret), user.id, INVITE_MINUTES).await.map_err(unavailable)?;
+    // The address of the web app; without one, the browser adds its own.
+    let path = format!("/#reset={secret}");
+    let mailed = match &url {
+        Some(url) if can_mail => {
+            let body = format!(
+                "Hello {name},\n\n{company} invites you to its customer portal. There you see your quotations, orders, \
+                 deliveries and invoices, accept quotations and send us requests.\n\n\
+                 Choose your password here (the link works once, for 7 days):\n{url}{path}\n\n\
+                 Then sign in with your username: {username}\n",
+                name = user.full_name,
+                username = user.username,
+            );
+            let mail = NewMail {
+                user: Some(user.id),
+                record: "Portal invitation".into(),
+                to: email.clone(),
+                subject: format!("{company}: your access to our customer portal"),
+                body,
+                ..Default::default()
+            };
+            match app.queue_mail(mail).await {
+                Ok(_) => true,
+                Err(e) => {
+                    tracing::warn!("cannot send a portal invitation: {e}");
+                    false
+                }
+            }
+        }
+        _ => false,
+    };
+    app.events.info(format!("A customer portal invitation was made for {}", user.username));
+    if !mailed && has_password {
+        let _ = app.side.resets_end(user.id).await;
+        return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "The e-mail with the link could not be sent. Try again later"));
+    }
+    // Sent by e-mail: the link is not shown, so only the customer has it.
+    let shown = (!mailed).then(|| format!("{}{path}", url.unwrap_or_default()));
+    Ok(json!({ "mailed": mailed, "email": email, "link": shown, "username": user.username }).to_string())
+}

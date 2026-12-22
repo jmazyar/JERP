@@ -6,7 +6,7 @@ use leptos::prelude::*;
 
 use crate::api;
 use crate::components::{Empty, PageHeader};
-use crate::entity::{cell, vstr, Sums};
+use crate::entity::{cell, custom_columns, is_custom_column, vstr, Sums};
 use crate::fmt;
 use crate::icons::Icon;
 use crate::state::use_app;
@@ -29,6 +29,8 @@ impl Group {
 fn groupable(f: &Field) -> bool {
     matches!(f.kind, FieldKind::Select(_) | FieldKind::Status | FieldKind::Ref(_) | FieldKind::Bool | FieldKind::Date)
         || (f.kind == FieldKind::Text && matches!(f.key, "category" | "city" | "country" | "industry" | "source" | "location" | "unit" | "period"))
+        // Fields of your own: texts and choices.
+        || (f.kind == FieldKind::Text && is_custom_column(f.key))
 }
 
 fn measurable(f: &Field) -> bool {
@@ -58,6 +60,9 @@ pub fn ReportBuilder() -> impl IntoView {
     let from = RwSignal::new(String::new());
     let to = RwSignal::new(String::new());
     let sort_by_value = RwSignal::new(true);
+    // Only the records whose field contains a text.
+    let only_field = RwSignal::new(String::new());
+    let only_value = RwSignal::new(String::new());
 
     // Sensible defaults whenever the record type changes.
     Effect::new(move |_| {
@@ -71,9 +76,17 @@ pub fn ReportBuilder() -> impl IntoView {
             .unwrap_or_default();
         group_by.set(g);
         measure.set(String::new());
+        only_field.set(String::new());
+        only_value.set(String::new());
     });
 
-    let fields = Memo::new(move |_| schema(kind.get()));
+    // The record's own fields and the user's fields of your own.
+    let fields = Memo::new(move |_| {
+        let k = kind.get();
+        let mut fs = schema(k);
+        fs.extend(custom_columns(st, k, true));
+        fs
+    });
     let date_field = Memo::new(move |_| fields.with(|fs| fs.iter().find(|f| f.kind == FieldKind::Date).map(|f| (f.key, f.label))));
 
     let groups = Memo::new(move |_| {
@@ -86,10 +99,19 @@ pub fn ReportBuilder() -> impl IntoView {
         let dkey = date_field.get().map(|d| d.0);
         let Some(gf) = fs.iter().find(|f| f.key == gkey).cloned() else { return Vec::new() };
         let mf = fs.iter().find(|f| f.key == mkey).cloned();
+        let only = only_field.with(|k| fs.iter().find(|f| f.key == *k).cloned());
+        let wanted = only_value.get().trim().to_lowercase();
         st.db.with(|d| {
             let sums = Sums::new(d, k);
             let mut out: Vec<Group> = Vec::new();
             for v in d.list_values(k) {
+                // Fields of your own are read as `custom.<key>`.
+                let v = jerp_core::custom_fields::flatten(d, k, &v).unwrap_or(v);
+                if let Some(of) = &only {
+                    if !wanted.is_empty() && !cell(d, &sums, k, of, &v).text.to_lowercase().contains(&wanted) {
+                        continue;
+                    }
+                }
                 if let Some(dk) = dkey {
                     let date = vstr(&v, dk);
                     if (!from.is_empty() && date.as_str() < from.as_str()) || (!to.is_empty() && (date.is_empty() || date.as_str() > to.as_str())) {
@@ -311,6 +333,22 @@ pub fn ReportBuilder() -> impl IntoView {
                     <label class="field">
                         <span class="label">"to"</span>
                         <input type="date" prop:value=move || to.get() on:input=move |ev| to.set(event_target_value(&ev))/>
+                    </label>
+                })}
+                <label class="field">
+                    <span class="label">"Only where"</span>
+                    <select on:change=move |ev| only_field.set(event_target_value(&ev))>
+                        <option value="" prop:selected=move || only_field.get().is_empty()>"All records"</option>
+                        {move || fields.get().into_iter().filter(groupable).map(|f| {
+                            let key = f.key;
+                            view! { <option value=key prop:selected=move || only_field.get() == key>{f.label}</option> }
+                        }).collect_view()}
+                    </select>
+                </label>
+                {move || (!only_field.get().is_empty()).then(|| view! {
+                    <label class="field">
+                        <span class="label">"contains"</span>
+                        <input type="text" prop:value=move || only_value.get() on:input=move |ev| only_value.set(event_target_value(&ev))/>
                     </label>
                 })}
                 <div class="field">

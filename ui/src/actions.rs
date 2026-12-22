@@ -112,7 +112,7 @@ fn finance_actions(kind: EntityKind, v: &Value, d: &Database, status: &str, id: 
                 a.push(confirm(
                     "Pay less discount",
                     "wallet",
-                    finance(F::PayDocument { invoice_id, bill_id, amount: pay, date: today.clone(), bank_account: String::new(), reference: String::new(), rest: jerp_core::ItemRest::Discount }),
+                    finance(F::PayDocument { invoice_id, bill_id, amount: pay, date: today.clone(), bank_account: String::new(), reference: String::new(), rest: jerp_core::ItemRest::Discount, amount_company: 0.0 }),
                     &format!("{} is paid today from the default bank account, and the early-payment discount of {} is booked with its VAT corrected.", fmt::num(pay), fmt::num(discount)),
                 ));
             }
@@ -197,6 +197,11 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
                 a.push(run("Confirm order", "check", true, Command::ConfirmSalesOrder { id }));
                 a.push(print());
                 a.push(run("Revise (new version)", "rotate", false, Command::ReviseQuote { id }));
+                if crate::api::is_server() && vstr(v, "accepted_at").is_empty() {
+                    let shown = !vstr(v, "portal_shared_on").is_empty();
+                    let label = if shown { "Hide from customer portal" } else { "Show in customer portal" };
+                    a.push(run(label, "globe", false, Command::Portal { action: jerp_core::PortalAction::ShowQuote { id, shown: !shown } }));
+                }
                 a.push(cancel("quotation"));
             }
             "Expired" => {
@@ -842,6 +847,10 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
             }
             "Approved" => {
                 a.push(run("Create purchase order", "clipboard", true, Command::OrderRequisition { id }));
+                match d.open_rfq_of(id) {
+                    Some(q) => a.push(act("Open request for quotation", "send", false, ActKind::Open { kind: E::Rfq, id: q.id })),
+                    None => a.push(run("Request quotations", "send", false, Command::RequestQuotes { ids: vec![id] })),
+                }
                 if can_change(user, d, kind, v) {
                     a.push(cancel("request"));
                 }
@@ -853,6 +862,36 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
             }
             _ => {}
         },
+        E::Rfq => {
+            let unsent = v.get("vendors").and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| vid(x, "vendor_id").is_some() && vstr(x, "sent_on").is_empty()));
+            match status.as_str() {
+                "Draft" => a.push(confirm(
+                    "Send to vendors",
+                    "send",
+                    Command::SendRfq { id },
+                    "The request gets its number and is marked as sent to every vendor on it. Then print it, or e-mail it to each vendor. Its items can no longer be changed.",
+                )),
+                "Sent" if unsent => a.push(confirm(
+                    "Send to new vendors",
+                    "send",
+                    Command::SendRfq { id },
+                    "The request is marked as sent to the vendors added since. Print it or e-mail it to them.",
+                )),
+                _ => {}
+            }
+            a.push(print());
+            if matches!(status.as_str(), "Draft" | "Sent") {
+                a.push(confirm("Cancel", "ban", Command::Cancel { kind, id }, "The request is cancelled and the quotes received for it are declined."));
+            }
+        }
+        E::VendorQuote => {
+            if let Some(rfq) = vid(v, "rfq_id") {
+                a.push(act("Open request for quotation", "send", true, ActKind::Open { kind: E::Rfq, id: rfq }));
+            }
+            if status == "Received" {
+                a.push(confirm("Decline", "x", Command::Cancel { kind, id }, "The quote is declined: it can no longer be awarded."));
+            }
+        }
         E::Inspection if status == "Planned" => {
             a.push(run("Mark passed", "check", true, Command::SetStage { kind, id, stage: "Passed".into() }));
             a.push(run("Mark failed", "x", false, Command::SetStage { kind, id, stage: "Failed".into() }));
@@ -889,6 +928,7 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
         }
         E::Vendor => {
             a.push(act("New purchase order", "clipboard", true, ActKind::New { kind: E::PurchaseOrder, prefill: json!({"vendor_id": id}) }));
+            a.push(act("New request for quotation", "send", false, ActKind::New { kind: E::Rfq, prefill: json!({"vendors": [{"vendor_id": id}]}) }));
         }
         E::Product if vstr(v, "kind") != "Service" => {
             a.push(act(

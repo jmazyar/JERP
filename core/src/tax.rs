@@ -1176,8 +1176,9 @@ impl Database {
             if g.is_empty() && s.is_empty() {
                 continue;
             }
-            let goods = self.booked_net(i.status, &i.date, i.journal_id, &g, range);
-            let services = self.booked_net(i.status, &i.date, i.journal_id, &s, range);
+            // In the company's currency, at the invoice's rate.
+            let goods = i.in_company(self.booked_net(i.status, &i.date, i.journal_id, &g, range));
+            let services = i.in_company(self.booked_net(i.status, &i.date, i.journal_id, &s, range));
             let e = rows.entry(i.customer_id).or_default();
             *e = (money::add(e.0, goods), money::add(e.1, services));
         }
@@ -1191,7 +1192,8 @@ impl Database {
                 continue;
             }
             let e = rows.entry(r.customer_id).or_default();
-            *e = (money::add(e.0, -totals(&g).0), money::add(e.1, -totals(&s).0));
+            let at_rate = |x: f64| self.to_company(&r.currency, r.exchange_rate, x, date);
+            *e = (money::add(e.0, -at_rate(totals(&g).0)), money::add(e.1, -at_rate(totals(&s).0)));
         }
         rows.into_iter()
             .filter(|(_, (g, s))| money::cents(*g) != 0 || money::cents(*s) != 0)

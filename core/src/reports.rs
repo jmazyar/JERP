@@ -249,12 +249,12 @@ impl Database {
         if receivable {
             for i in &self.invoices {
                 let name = i.customer_id.map(|c| self.title_of(EntityKind::Customer, c)).unwrap_or_default();
-                put(name, &i.due_date, i.open_amount());
+                put(name, &i.due_date, i.open_company());
             }
         } else {
             for b in &self.bills {
                 let name = b.vendor_id.map(|v| self.title_of(EntityKind::Vendor, v)).unwrap_or_default();
-                put(name, &b.due_date, b.open_amount());
+                put(name, &b.due_date, b.open_company());
             }
         }
         let mut rows: Vec<AgingRow> = map.into_values().collect();
@@ -351,11 +351,11 @@ impl Database {
             expenses_ytd,
             profit_ytd: ytd.result,
             cash: self.cash_balance(),
-            receivables: round2(self.invoices.iter().map(|i| i.open_amount()).sum_exact()),
+            receivables: round2(self.invoices.iter().map(|i| i.open_company()).sum_exact()),
             overdue_receivables: round2(
-                self.invoices.iter().filter(|i| i.due_date.as_str() < today).map(|i| i.open_amount()).sum_exact(),
+                self.invoices.iter().filter(|i| i.due_date.as_str() < today).map(|i| i.open_company()).sum_exact(),
             ),
-            payables: round2(self.bills.iter().map(|b| b.open_amount()).sum_exact()),
+            payables: round2(self.bills.iter().map(|b| b.open_company()).sum_exact()),
             inventory_value: round2(stock.iter().map(|s| s.value).sum_exact()),
             low_stock: stock.iter().filter(|s| s.low()).count(),
             open_sales_orders: self
@@ -421,9 +421,9 @@ impl Database {
     /// Open balance of a customer (`true`) or vendor (`false`).
     pub fn partner_balance(&self, customer: bool, id: Id) -> f64 {
         if customer {
-            round2(self.invoices.iter().filter(|i| i.customer_id == Some(id)).map(|i| i.open_amount()).sum_exact())
+            round2(self.invoices.iter().filter(|i| i.customer_id == Some(id)).map(|i| i.open_company()).sum_exact())
         } else {
-            round2(self.bills.iter().filter(|b| b.vendor_id == Some(id)).map(|b| b.open_amount()).sum_exact())
+            round2(self.bills.iter().filter(|b| b.vendor_id == Some(id)).map(|b| b.open_company()).sum_exact())
         }
     }
 
@@ -463,13 +463,13 @@ impl Database {
             }
         };
         for i in &self.invoices {
-            put(i.customer_id, self.booked_net(i.status, &i.date, i.journal_id, &i.lines, (from, to)));
+            put(i.customer_id, i.in_company(self.booked_net(i.status, &i.date, i.journal_id, &i.lines, (from, to))));
         }
         for r in self.return_orders.iter().filter(|r| r.status == ReturnStatus::Credited) {
             // Credited on the day of the credit note, not of the return.
             let date = r.journal_id.and_then(|j| self.get::<JournalEntry>(j)).map_or(r.date.as_str(), |j| j.date.as_str());
             if date >= from && date <= to {
-                put(r.customer_id, -self.credited_amounts(r).0);
+                put(r.customer_id, -self.to_company(&r.currency, r.exchange_rate, self.credited_amounts(r).0, date));
             }
         }
         let mut v: Vec<(String, f64)> = map.into_iter().filter(|(_, v)| *v != 0.0).collect();

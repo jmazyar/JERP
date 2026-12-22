@@ -107,6 +107,10 @@ pub struct EInvoiceData {
     pub issue_date: String,
     pub due_date: String,
     pub currency: String,
+    /// When the invoice is in another currency than the books: the
+    /// company's currency (BT-6) and the VAT total in it (BT-111).
+    pub tax_currency: String,
+    pub tax_total_company: f64,
     pub buyer_reference: String,
     pub notes: Vec<String>,
     pub seller: Party,
@@ -263,7 +267,12 @@ impl Database {
                 if r.status != ReturnStatus::Credited {
                     return Err(vec!["Issue the credit note first".into()]);
                 }
-                let inv = r.invoice_id.and_then(|i| self.get::<Invoice>(i)).cloned().unwrap_or_else(|| Invoice { customer_id: r.customer_id, ..Default::default() });
+                let inv = r.invoice_id.and_then(|i| self.get::<Invoice>(i)).cloned().unwrap_or_else(|| Invoice {
+                    customer_id: r.customer_id,
+                    currency: r.currency.clone(),
+                    exchange_rate: r.exchange_rate,
+                    ..Default::default()
+                });
                 let date = r.journal_id.and_then(|j| self.get::<JournalEntry>(j)).map_or_else(|| r.date.clone(), |j| j.date.clone());
                 let preceding = (!inv.number.is_empty()).then(|| (inv.number.clone(), inv.date.clone()));
                 (inv, r.lines.clone(), r.credit_number.clone(), date, preceding, true)
@@ -282,7 +291,7 @@ impl Database {
             type_code: if credit { "381".into() } else { "380".into() },
             issue_date: date.clone(),
             due_date: if credit { String::new() } else { inv.due_date.clone() },
-            currency: self.settings.currency.trim().to_uppercase(),
+            currency: self.currency_of(&inv.currency).to_uppercase(),
             seller: self.seller_party(),
             buyer: self.buyer_party(customer),
             payment_reference: number.clone(),
@@ -363,6 +372,11 @@ impl Database {
         }
         let (sub, tax, total) = totals(&lines);
         (d.line_total, d.tax_total, d.grand_total, d.payable) = (sub, tax, total, total);
+        // In another currency: the VAT also in the company's, as booked (line by line).
+        if inv.at_rate() && self.is_foreign(&inv.currency) {
+            d.tax_currency = self.company_currency().to_uppercase();
+            d.tax_total_company = crate::money::sum(lines.iter().map(|l| inv.in_company(l.tax())));
+        }
         if d.taxes.iter().any(|t| t.category == "K") {
             d.delivery_country = d.buyer.country.clone();
         }
@@ -640,6 +654,9 @@ pub fn write_cii(d: &EInvoiceData, xrechnung: bool) -> String {
     x.close("ram:ApplicableHeaderTradeDelivery");
     x.open("ram:ApplicableHeaderTradeSettlement");
     x.leaf("ram:PaymentReference", &d.payment_reference);
+    if !d.tax_currency.is_empty() {
+        x.leaf("ram:TaxCurrencyCode", &d.tax_currency);
+    }
     x.leaf("ram:InvoiceCurrencyCode", &d.currency);
     if !d.iban.is_empty() {
         x.open("ram:SpecifiedTradeSettlementPaymentMeans");
@@ -691,6 +708,9 @@ pub fn write_cii(d: &EInvoiceData, xrechnung: bool) -> String {
     }
     x.leaf("ram:TaxBasisTotalAmount", &amt(d.line_total - allowances + charges));
     x.leaf_with("ram:TaxTotalAmount", &[("currencyID", d.currency.as_str())], &amt(d.tax_total));
+    if !d.tax_currency.is_empty() {
+        x.leaf_with("ram:TaxTotalAmount", &[("currencyID", d.tax_currency.as_str())], &amt(d.tax_total_company));
+    }
     x.leaf("ram:GrandTotalAmount", &amt(d.grand_total));
     x.leaf("ram:DuePayableAmount", &amt(d.payable));
     x.close("ram:SpecifiedTradeSettlementHeaderMonetarySummation");
@@ -781,6 +801,9 @@ pub fn write_ubl(d: &EInvoiceData) -> String {
         x.leaf("cbc:Note", n);
     }
     x.leaf("cbc:DocumentCurrencyCode", &d.currency);
+    if !d.tax_currency.is_empty() {
+        x.leaf("cbc:TaxCurrencyCode", &d.tax_currency);
+    }
     x.leaf("cbc:BuyerReference", &d.buyer_reference);
     if !d.service_from.is_empty() && !d.service_to.is_empty() {
         x.open("cac:InvoicePeriod");
@@ -839,6 +862,11 @@ pub fn write_ubl(d: &EInvoiceData) -> String {
         x.close("cac:TaxSubtotal");
     }
     x.close("cac:TaxTotal");
+    if !d.tax_currency.is_empty() {
+        x.open("cac:TaxTotal");
+        x.leaf_with("cbc:TaxAmount", &[("currencyID", d.tax_currency.as_str())], &amt(d.tax_total_company));
+        x.close("cac:TaxTotal");
+    }
     let (allowances, charges) = allowance_totals(d);
     let exclusive = d.line_total - allowances + charges;
     x.open("cac:LegalMonetaryTotal");
@@ -1342,8 +1370,13 @@ impl Database {
         }
         let mut warnings = Vec::new();
         let currency = self.settings.currency.trim().to_uppercase();
-        if !d.currency.is_empty() && !d.currency.eq_ignore_ascii_case(&currency) {
-            return Err(format!("The e-invoice is in {}, the books are kept in {currency}", d.currency));
+        // Another currency of the company's: the bill is in it.
+        let bill_currency = d.currency.trim().to_uppercase();
+        if !bill_currency.is_empty() && bill_currency != currency && !self.settings.currencies.currencies.contains(&bill_currency) {
+            return Err(format!(
+                "The e-invoice is in {}, the books are kept in {currency}. Add {} in Company settings → Currencies to enter it",
+                d.currency, bill_currency
+            ));
         }
         // Is it for us?
         let ours = normalize_vat_id(&self.settings.tax_id);
@@ -1463,6 +1496,7 @@ impl Database {
         notes.extend(d.notes.iter().take(5).map(|n| n.chars().take(500).collect::<String>()));
         let bill = Bill {
             vendor_id: vendor.map(|v| v.id),
+            currency: if bill_currency == currency { String::new() } else { bill_currency },
             vendor_reference: d.number.clone(),
             date: if d.issue_date.is_empty() { String::new() } else { iso_date(&d.issue_date) },
             due_date: if d.due_date.is_empty() { String::new() } else { iso_date(&d.due_date) },

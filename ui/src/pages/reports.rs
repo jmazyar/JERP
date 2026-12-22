@@ -253,9 +253,11 @@ pub fn Reports() -> impl IntoView {
                 let by = group.get();
                 let rows = st.db.with(|d| d.sales_analysis(&f, &t, by));
                 let total = |x: fn(&jerp_core::SalesRow) -> f64| rows.iter().map(x).sum_exact();
-                let (revenue, cost, margin) = (total(|r| r.revenue), total(|r| r.cost), total(|r| r.margin));
+                let (revenue, cost, margin, uncosted) = (total(|r| r.revenue), total(|r| r.cost), total(|r| r.margin), total(|r| r.uncosted));
                 let pct = |p: Option<f64>| p.map(|p| format!("{p:.1} %")).unwrap_or_default();
-                let total_pct = (revenue.abs() > 0.005).then(|| margin / revenue * 100.0);
+                // Of the revenue whose cost is known, as on each row.
+                let costed = revenue - uncosted;
+                let total_pct = (costed.abs() > 0.005).then(|| (costed - cost) / costed * 100.0);
                 let body = rows
                     .iter()
                     .map(|r| {
@@ -265,6 +267,7 @@ pub fn Reports() -> impl IntoView {
                                 <td class="num">{fmt::num(r.quantity)}</td>
                                 <td class="num">{fmt::money(r.revenue, &cur)}</td>
                                 <td class="num">{fmt::money(r.cost, &cur)}</td>
+                                <td class="num">{if r.uncosted.abs() > 0.005 { fmt::money(r.uncosted, &cur) } else { String::new() }}</td>
                                 <td class="num">{fmt::money(r.margin, &cur)}</td>
                                 <td class="num">{pct(r.margin_pct)}</td>
                                 <td class="num">{r.documents.to_string()}</td>
@@ -277,7 +280,7 @@ pub fn Reports() -> impl IntoView {
                 let (f2, t2) = (f.clone(), t.clone());
                 let export = move |_| {
                     let header: Vec<String> =
-                        [by.label(), "Quantity", "Net revenue", "Cost", "Margin", "Margin %", "Invoices"].iter().map(|x| x.to_string()).collect();
+                        [by.label(), "Quantity", "Net revenue", "Cost", "Revenue without cost", "Margin", "Margin % (where cost is known)", "Invoices"].iter().map(|x| x.to_string()).collect();
                     let rows: Vec<Vec<String>> = data.with_value(|rows| {
                         rows.iter()
                             .map(|r| {
@@ -286,6 +289,7 @@ pub fn Reports() -> impl IntoView {
                                     fmt::csv_num(r.quantity),
                                     fmt::csv_num(r.revenue),
                                     fmt::csv_num(r.cost),
+                                    fmt::csv_num(r.uncosted),
                                     fmt::csv_num(r.margin),
                                     r.margin_pct.map(fmt::csv_num).unwrap_or_default(),
                                     r.documents.to_string(),
@@ -317,14 +321,14 @@ pub fn Reports() -> impl IntoView {
                             view! {
                                 <div class="table-wrap">
                                     <table class="table report">
-                                        <thead><tr><th>{by.label()}</th><th class="num">"Quantity"</th><th class="num">"Net revenue"</th><th class="num">"Cost"</th><th class="num">"Margin"</th><th class="num">"Margin %"</th><th class="num">"Invoices"</th></tr></thead>
+                                        <thead><tr><th>{by.label()}</th><th class="num">"Quantity"</th><th class="num">"Net revenue"</th><th class="num">"Cost"</th><th class="num" title="Revenue of services and of goods invoiced without a delivery: JERP does not know their cost">"Without cost"</th><th class="num">"Margin"</th><th class="num" title="Of the revenue whose cost is known">"Margin %"</th><th class="num">"Invoices"</th></tr></thead>
                                         <tbody>{body}</tbody>
-                                        <tfoot><tr class="result good"><td colspan="2">"Total"</td><td class="num">{fmt::money(revenue, &cur)}</td><td class="num">{fmt::money(cost, &cur)}</td><td class="num">{fmt::money(margin, &cur)}</td><td class="num">{pct(total_pct)}</td><td></td></tr></tfoot>
+                                        <tfoot><tr class="result good"><td colspan="2">"Total"</td><td class="num">{fmt::money(revenue, &cur)}</td><td class="num">{fmt::money(cost, &cur)}</td><td class="num">{fmt::money(uncosted, &cur)}</td><td class="num">{fmt::money(margin, &cur)}</td><td class="num">{pct(total_pct)}</td><td></td></tr></tfoot>
                                     </table>
                                 </div>
                             }.into_any()
                         }}
-                        <p class="muted small">"Posted invoices of the period minus credit notes for returns; cancelled invoices do not count. Cost is what the goods delivered for the invoiced orders cost (from stock movements); services and invoices without an order have no cost."</p>
+                        <p class="muted small">"Posted invoices of the period minus credit notes for returns; cancelled invoices do not count. Cost is what the goods delivered for the invoiced orders cost, up to each invoice's date (from stock movements). Services and goods invoiced without a delivery have no known cost: their revenue is under Without cost, and Margin % leaves it out instead of counting it as all margin."</p>
                     </div>
                 }
                 .into_any()

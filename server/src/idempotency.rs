@@ -84,6 +84,8 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::BillContracts { .. }
         | C::RenewContract { .. }
         | C::OrderRequisition { .. }
+        // Purchase orders from the quotes: twice would order twice.
+        | C::AwardRfq { .. }
         | C::RunMrp
         | C::InvoiceProject { .. }
         | C::StartWorkOrder { .. }
@@ -115,6 +117,8 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::RemindInvoice { .. }
         | C::SubmitRequisition { .. }
         | C::DecideRequisition { .. }
+        | C::RequestQuotes { .. }
+        | C::SendRfq { .. }
         | C::PlanMaintenance { .. }
         | C::CompleteMaintenance { .. }
         | C::RejectCandidate { .. }
@@ -140,6 +144,8 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::ExpireQuotes { .. }
         | C::AnonymizePerson { .. }
         | C::PurgePersonalData { .. }
+        // The customer portal: answers, requests and accounts, no money or stock.
+        | C::Portal { .. }
         | C::UpdateSettings { .. } => false,
     }
 }
@@ -182,5 +188,7 @@ mod tests {
         assert!(needs_request_id(&Command::CompleteTransfer { id: 1 }));
         assert!(!needs_request_id(&Command::Save { kind: EntityKind::Customer, record: json!({}) }));
         assert!(!needs_request_id(&Command::DecideLeave { id: 1, approve: true }));
+        assert!(needs_request_id(&Command::AwardRfq { id: 1, awards: Vec::new(), update_prices: false }));
+        assert!(!needs_request_id(&Command::SendRfq { id: 1 }));
     }
 }

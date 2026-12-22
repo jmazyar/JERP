@@ -10,11 +10,12 @@
 - Roles: **Administrator**, **Manager**, **Accountant**, **Sales**, **Purchasing**, **Warehouse**, **HR**, **Recruiter**, **Employee** and **Support**. Each role sees only its modules, and the engine enforces this too. Invoices, bills, payments and assets go only to roles with a page that shows them. Salaries, bank details and payslips go only to HR, accountants and administrators, not to managers; every employee gets their own payslips. Colleagues' birth dates, addresses, emergency contacts, notes and reasons for time off go only to HR, administrators and the managers of their team; colleagues see sick leave and other time off (except vacation) only as *Absent*. Expense claims go to their owner, the managers of their team, HR and finance. Performance reviews go only to managers, HR and administrators. Interviewers see only their own interviews and the candidate's name and job. See [Who sees what about colleagues](people-and-recruiting.md#who-sees-what-about-colleagues).
 - Accountants also see **Projects** and the **People** pages every employee has: they bill projects, and enter their own hours, time off and expenses. They cannot approve requests or change employee records.
 - Every user linked to an employee has **My HR**, whatever their role: their own time off, expense claims, working time, payslips, certificates and contact details, never a colleague's. See [My HR (self-service)](people-and-recruiting.md#my-hr-self-service).
+- **Customer** is the role of [customer portal](sales-and-crm.md#customer-portal) accounts only. They are made from the customer's record, never under **Users & roles**, and see nothing but their own customer's documents.
 - At least one active administrator with a password always remains.
 
 ## Company settings
 
-Company name, address, tax number, currency, default VAT rate, payment terms, flat income-tax and social-security rates (used without [payroll rules](people-and-recruiting.md#payroll-by-the-rules-of-your-country)), the company's bank account for salary payment files, invoice footer, what happens to [orders over a credit limit](sales-and-crm.md#credit-limits), whether a [payroll provider](people-and-recruiting.md#payroll-through-a-provider) calculates the payroll, and theme. Click **Save settings**.
+Company name, address, tax number, currency, default VAT rate, payment terms, flat income-tax and social-security rates (used without [payroll rules](people-and-recruiting.md#payroll-by-the-rules-of-your-country)), the company's bank account for salary payment files, invoice footer, what happens to [orders over a credit limit](sales-and-crm.md#credit-limits), whether a [payroll provider](people-and-recruiting.md#payroll-through-a-provider) calculates the payroll, and theme (light or dark, remembered by each browser). Your logo, colors and the look of documents: see [Logo, colors and documents](#logo-colors-and-documents). Click **Save settings**.
 
 **Taxes**: the tax codes (code, rate, kind, VAT accounts, boxes of the VAT return, the note printed on invoices, active), the mappings that turn a code into another for customers and vendors abroad, and:
 
@@ -27,6 +28,8 @@ Company name, address, tax number, currency, default VAT rate, payment terms, fl
 | **Invoices need a delivery or service date** | off | Invoices are posted only with a service date or period (or a delivery of their sales order), as the EU VAT rules ask. |
 
 See [Taxes and VAT](finance.md#taxes-and-vat). Saving refuses codes used twice, rates outside 0–100 %, accounts that are not in the chart and mappings to codes that do not exist.
+
+**Currencies & exchange rates**: the other currencies customers and vendors can be in, and their rates by date (typed, or pasted as `date;currency;rate`). Saving refuses codes that are not three letters, the company's own currency, a rate of a currency not listed or of zero, two rates of one currency on one day, and removing a currency of open documents. See [Other currencies](finance.md#other-currencies).
 
 **Legal details on invoices**: legal form, managing directors, register court and number, tax number (besides the VAT ID in **Company**), bank name and the contact for invoice questions, and **Print the legal details on invoices** (on by default). The card lists what is still missing for invoices that meet the legal requirements, such as the company's address or a VAT ID in the wrong format. See [Printed invoices](finance.md#printed-invoices).
 
@@ -48,6 +51,25 @@ See [Taxes and VAT](finance.md#taxes-and-vat). Saving refuses codes used twice, 
 **Passwords and sign-in**: the shortest password, whether passwords need upper and lower case letters and a digit, after how many days a password has to be changed (0: never), who must use [two-factor sign-in](#two-factor-sign-in) (nobody, administrators, finance and HR, or everyone), and whether people can get a password link by e-mail and for how long it works. All are off or at their mildest by default.
 
 **Daily jobs** (company server): what the server does by itself once a day and when: bill due contracts, book depreciation on the first of the month, propose payment reminders, anonymize old rejected candidates, run material planning, plan maintenance, send the notification e-mails, expire quotations whose validity ended, anonymize contacts and leads untouched for the retention period of the sales settings, and post the recurring journal entries and deferred revenue that are due. All are off by default; see the [server guide](../SERVER.md#-daily-jobs).
+
+### Logo, colors and documents
+
+**Logo & colors**: **Choose logo** takes a PNG, JPEG, WebP, SVG or GIF picture. It is made smaller in your browser before it is kept (an SVG becomes a picture, so no script in it is kept), and appears instead of JERP's in the menu, on the sign-in and careers pages, as the browser tab's icon and on printed and e-mailed documents. **Show the logo in the app** and **Show the logo on documents** switch the places off one by one. **Brand color** offers a few colors with one click, or any color with the picker; buttons, links, highlights and the titles of documents take it. Dark mode uses a lighter shade of it, chosen so that text stays readable, and a note warns when white text on the color would be hard to read. The preview shows a button, a highlight, a link and a document title in it.
+
+**Document layout**:
+
+| Setting | Default | What it means |
+| --- | --- | --- |
+| **Paper** | A4 | A4 or US Letter, for printing and saving as PDF. |
+| **Header** | Logo on the left | The logo and address on the left and the title on the right, or the other way round. |
+| **Typeface** | Modern | Modern (sans-serif), Classic (serif) or Clean (narrow sans-serif). Only fonts every computer has, so an e-mailed document looks the same for the customer. |
+| **Document titles in the brand color** | on | Off: titles such as *Invoice* in black. A color too light to read on paper is printed darker. |
+| **Company details in columns at the foot** | off | The footer of sales documents in columns (address, contact, register and management, bank and tax), as on a business letter, instead of centred lines. |
+| **Terms on quotations / order confirmations / invoices** | empty | Printed on every document of the kind, after the payment terms and bank details (not on reminders and credit notes). |
+
+**Careers page**: a **header picture** behind the page's title (darkened so the text stays readable) and **About the company**, shown above the open positions. The page also shows your logo and color.
+
+Nothing changes until you click **Save settings**. Saving refuses pictures that are not PNG, JPEG or WebP inside, a logo over 200 KB, a header picture over 600 KB, and colors that are not in the form `#1a2b3c`.
 
 ### Finance settings
 
@@ -72,6 +94,8 @@ The **Finance** card of Company settings. Everything has a default, so existing 
 | **Close receivables and payables on their own dates** | off | Offers closing customers and vendors separately under Financial reports → Year-end. |
 | **Spread revenue over service periods** | off | Invoices with a service period longer than a month defer their revenue month by month. |
 | **Recurring journal entries** | none | Name, every month / quarter / year, next date, end date, lines (*account debit credit text*, separated by semicolons), reversed next month (an accrual), active. |
+| **Cash forecast** | minimum 0; delay counted up to 60 days; pessimistic: 14 days later, 25 % of overdue never collected; salaries on the last day, payroll taxes on the 10th; VAT monthly, paid 10 days after; discounts taken; orders not counted | What [Finance → Cash forecast](finance.md#cash-forecast) assumes, and the weeks it flags below the minimum cash. |
+| **Planned cash items** | none | Date, description, amount (negative: money out), once / monthly / quarterly, until. Loan repayments, investments, tax prepayments, one-off receipts for the cash forecast. |
 | **Fixed asset classes** | office, IT, vehicles, machinery | Code, name, useful life in months and, if they differ from the roles', the asset, accumulated depreciation and depreciation expense accounts. |
 | **Accounts of the roles** | JERP's standard chart | The account JERP posts each role to (bank, receivables, payables, VAT, revenue, discounts, retained earnings …). **Use the template's accounts** maps every role to the German standard chart for small companies (1200 bank, 1400 receivables, 1600 payables, 8400 revenue …) for a chart in that numbering. A code that is not in the chart yet is added when first used. |
 | **Bookings export for the tax adviser** | customers from 10000, vendors from 70000 | Where the account numbers of customers and vendors start in the export, and the adviser's and the company's numbers in its header. |
@@ -154,6 +178,27 @@ The **People** cards set how time off, working time, leavers, certificates and t
 | **Self-service for all employees** | on | Every user linked to an employee gets **My HR**: their own payslips, certificates and contact details, whatever their role. Off: only roles with Human resources keep their own records. See [My HR](people-and-recruiting.md#my-hr-self-service). |
 | **Request time off** / **File expense claims** / **Record working time** | on | What self-service covers besides payslips, certificates and contact details. |
 
+### Fields of your own
+
+Every company keeps a few things JERP has no field for: a customer's loyalty tier, an employee's shirt size, a project's internal code. Under **Company settings → Fields of your own**, choose the kind of record (customers, contacts, leads, deals, orders, products, employees, projects and most others) and click **Add field**:
+
+| Setting | What it means |
+| --- | --- |
+| **Label** | The field's name in forms, lists, files and the history. It cannot be the name of a field the record already has. |
+| **Type** | Text, long text, number, amount of money, date, yes / no, one choice, several choices, or a link to another record (choose which kind). |
+| **Choices** | For the two choice types: one per line. |
+| **Default for new records** | Filled in when a record is created; several choices separated by commas. |
+| **Help text** | Shown below the field in the form. |
+| **Required** | New records need a value, and a value once given cannot be emptied. Records from before keep working. |
+| **Column in lists** | The list shows it as a column, and gets a filter for choice and yes / no fields. |
+| **Only these roles** | None ticked: everybody who sees the record sees the field. Ticked: only those roles (and administrators) see and change it; for example **HR** for a field of employees. Other roles do not get the values at all, not in lists, exports, reports or the history. |
+
+The fields appear in the record's form after its own fields, in the order you set with the arrows. Lists can search them and export them, the [report builder](projects-and-tools.md#report-builder) can show, group and filter by them, and every change is in the record's history.
+
+**Importing**: a column of the file named like the field's label fills it, the same way as the record's own columns: choices are matched without regard to case, dates and numbers are read as in the rest of the file, and an empty cell keeps what is stored. A row with a value that is not one of the choices, or without a required field, is named in the check.
+
+A field keeps its name in the data once it is saved, so you can change its label later. A field whose records have values cannot be removed and its type cannot change (except between text and long text, or number and amount): tick **Archived** instead. It then disappears from forms and lists, and its values are kept. Click **Save settings** to apply the changes.
+
 ## Data & backup
 
 <img src="../icons/data.svg" width="32" align="left"/>
@@ -170,9 +215,21 @@ The **People** cards set how time off, working time, leavers, certificates and t
 - **Safety copies.** Before **Import backup**, **Reset demo company** or **Start fresh** replaces your data in the desktop or mobile app, JERP saves the data from before to the `safety-copies` folder next to `jerp.sqlite`. It keeps the last 5. The message after the action names the file, and **Import backup** brings it back. On a company server, the server does the same: before **Import backup**, **Reset demo company**, **Start fresh** or **Restore** in the [Server console](#server-console), it writes a backup of the data from before (listed in the Server console as *Before import*, *Before demo reset*, *Before start fresh* or *Before restore*). The message after the action names it. If that backup cannot be written, nothing is replaced.
 - A backup is checked before it replaces anything. A backup with broken links or impossible values is refused, and your current data stays as it was.
 
-**Working as a team (company server).** When your company runs the JERP server (see the [company server administrator guide](../SERVER.md)), everyone opens JERP in the browser and works on the same data. The bottom of the sidebar says **Company server**. Colleagues' changes appear on your screen within about 15 seconds, or as soon as you switch back to the JERP window. If you save a record that a colleague changed after you opened it, JERP does not overwrite their work: close the panel, open the record again to see their changes, and make yours.
+**Working as a team (company server).** When your company runs the JERP server (see the [company server administrator guide](../SERVER.md)), everyone opens JERP in the browser (or in the [connected app](#connect-the-app-to-the-company-server)) and works on the same data. The bottom of the sidebar says **Company server**. Colleagues' changes appear on your screen within about 15 seconds, or as soon as you switch back to the JERP window. If you save a record that a colleague changed after you opened it, JERP does not overwrite their work: close the panel, open the record again to see their changes, and make yours.
 
-**Connect the desktop app to the company server.** On **Data & backup**, under **Company server**, enter the address your administrator gave you (for example `http://jerp.company.local:8080`) and click **Connect**. From then on the app opens the team's data, and you sign in with your company account. To go back, click **Use this device's data instead** on the sign-in screen or **This device's data** at the bottom of the sidebar. If the server cannot be reached when the app starts, JERP opens this device's data and tells you.
+### Connect the app to the company server
+
+The desktop app (Windows, macOS, Linux) and the mobile app (Android, iOS) can work on the company server's data instead of their own. An administrator sets this up once on each device:
+
+1. Sign in to the app's own data as an administrator (on a new installation: *admin* / *admin*). Only administrators see **Data & backup**, and the app refuses to connect for any other role.
+2. On **Data & backup**, under **Company server**, enter the server's address (for example `https://jerp.example.com`, or `http://jerp.company.local:8080` on a trusted network) and click **Connect**. If nothing answers there, JERP says so and nothing changes.
+3. The app remembers the address and shows the server's sign-in page. Everyone signs in with their own account on the server, with the rights of their role there.
+
+From then on the app opens the server every time it starts. If the server cannot be reached, the app opens this device's own data and says so, and tries the server again next time. In the app the server's pages work exactly like in a browser: they cannot reach the device's own data or files.
+
+To go back, click **Use this device's data instead** on the sign-in screen or **This device's data** at the bottom of the sidebar. The app forgets the server's address (anyone using the device can do this) and opens the device's own data, which is kept as it was. To use the server again, an administrator connects again.
+
+On phones and tablets, use the server's `https://` address: Android and iOS may refuse to open unencrypted `http://` pages in the app.
 
 ## Audit log
 

@@ -81,6 +81,7 @@ mod mail;
 mod metrics;
 mod mfa;
 mod pg;
+mod portal;
 mod reset;
 mod scheduler;
 mod session;

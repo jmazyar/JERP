@@ -337,6 +337,9 @@ pub fn YearEndView() -> impl IntoView {
     let ap_until = RwSignal::new(ap);
     let vat_until = RwSignal::new(vat);
     let run_until = RwSignal::new(today.clone());
+    let reval_on = RwSignal::new(today.clone());
+    // Only for a company with other currencies.
+    let other_currencies = st.db.with_untracked(|d| !d.settings.currencies.currencies.is_empty());
 
     let finance = move |action: FinanceAction| st.run(Command::Finance { action }, |_| ());
     let items = move || {
@@ -408,6 +411,18 @@ pub fn YearEndView() -> impl IntoView {
                     </button>
                 </div>
             </div>
+            {other_currencies.then(|| view! {
+                <div class="pad">
+                    <p><strong>"Open items in other currencies"</strong></p>
+                    <p class="muted small">"Values the open invoices and bills in other currencies at the exchange rate of the date (usually the last day of the year or month) and books the difference as unrealized exchange gains and losses. The entry is reversed on the next day, so payments still book the difference to the rate of the document."</p>
+                    <div class="inline-form">
+                        <input type="date" aria-label="Revalue on" prop:value=move || reval_on.get() on:input=move |ev| reval_on.set(event_target_value(&ev))/>
+                        <button class="btn ghost" disabled=move || st.busy.get() on:click=move |_| finance(FinanceAction::RevalueOpenItems { date: reval_on.get_untracked() })>
+                            <Icon name="refresh"/><span>"Revalue open items"</span>
+                        </button>
+                    </div>
+                </div>
+            })}
         </div>
     }
 }

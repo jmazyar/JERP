@@ -493,6 +493,8 @@ impl Database {
             f.clear();
         }
         c.answers.clear();
+        // Fields of your own may hold personal data too.
+        c.custom.clear();
         c.expected_salary = 0.0;
         c.notice_period.clear();
         c.available_from.clear();

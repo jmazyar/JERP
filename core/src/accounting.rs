@@ -54,6 +54,12 @@ pub enum AccountRole {
     AssetLoss,
     Rounding,
     Expense,
+    /// Exchange differences of payments of documents in other currencies.
+    FxGain,
+    FxLoss,
+    /// Revaluation of open items in other currencies (reversed the next day).
+    FxUnrealizedGain,
+    FxUnrealizedLoss,
 }
 
 /// A role, its standard account and what the account is called when JERP
@@ -72,7 +78,7 @@ const fn role(role: AccountRole, standard: &'static str, label: &'static str, ki
 }
 
 /// Every role, with its standard account.
-pub const ROLES: [RoleInfo; 27] = [
+pub const ROLES: [RoleInfo; 31] = [
     role(AccountRole::Bank, "1000", "Default bank account", AccountKind::Asset),
     role(AccountRole::Receivables, "1100", "Accounts receivable", AccountKind::Asset),
     role(AccountRole::Inventory, "1200", "Inventory", AccountKind::Asset),
@@ -100,6 +106,10 @@ pub const ROLES: [RoleInfo; 27] = [
     role(AccountRole::AssetLoss, "6880", "Losses on disposal of assets", AccountKind::Expense),
     role(AccountRole::Rounding, "6890", "Rounding and payment differences", AccountKind::Expense),
     role(AccountRole::Expense, "6900", "Expenses (default)", AccountKind::Expense),
+    role(AccountRole::FxGain, "4850", "Exchange rate gains (realized)", AccountKind::Income),
+    role(AccountRole::FxUnrealizedGain, "4860", "Exchange rate gains (unrealized)", AccountKind::Income),
+    role(AccountRole::FxLoss, "6860", "Exchange rate losses (realized)", AccountKind::Expense),
+    role(AccountRole::FxUnrealizedLoss, "6870", "Exchange rate losses (unrealized)", AccountKind::Expense),
 ];
 
 /// The roles whose account holds the balance of open documents: their
@@ -191,6 +201,10 @@ impl ChartTemplate {
                 (R::AssetLoss, "2310"),
                 (R::Rounding, "4980"),
                 (R::Expense, "4900"),
+                (R::FxGain, "2660"),
+                (R::FxUnrealizedGain, "2661"),
+                (R::FxLoss, "2150"),
+                (R::FxUnrealizedLoss, "2151"),
             ],
         };
         codes.iter().map(|(role, code)| RoleAccount { role: *role, code: code.to_string() }).collect()
@@ -489,6 +503,9 @@ pub struct FinanceSettings {
     /// The tax adviser's and the company's numbers in the export's header.
     pub adviser_number: String,
     pub client_number: String,
+    /// The cash forecast: minimum cash, scenarios, pay days, VAT dates and
+    /// planned items (see [`crate::forecast`]).
+    pub cash_forecast: crate::forecast::CashForecastSettings,
 }
 
 impl Default for FinanceSettings {
@@ -532,6 +549,7 @@ impl Default for FinanceSettings {
             vendor_account_start: 70000,
             adviser_number: String::new(),
             client_number: String::new(),
+            cash_forecast: Default::default(),
         }
     }
 }
@@ -683,6 +701,7 @@ pub fn check_finance_settings(s: &FinanceSettings, db: &Database) -> Result<(), 
             }
         }
     }
+    crate::forecast::check_cash_forecast_settings(&s.cash_forecast)?;
     check_role_accounts(s, db)
 }
 
@@ -824,6 +843,10 @@ pub enum FinanceAction {
         reference: String,
         #[serde(default)]
         rest: ItemRest,
+        /// Of a document in another currency: what the bank booked in the
+        /// company's currency (0: the amount at the rate of the date).
+        #[serde(default)]
+        amount_company: f64,
     },
     /// Set an unapplied customer payment against an invoice of the customer.
     ApplyCustomerCredit {
@@ -893,6 +916,13 @@ pub enum FinanceAction {
         #[serde(default)]
         name: String,
     },
+    /// Value the open invoices and bills in other currencies at the rate of
+    /// `date` (empty: today): the difference is booked as unrealized
+    /// exchange gains and losses, and reversed on the next day.
+    RevalueOpenItems {
+        #[serde(default)]
+        date: String,
+    },
     /// Sell (`proceeds` > 0, paid into a bank account) or scrap an asset.
     DisposeAsset {
         id: Id,
@@ -928,6 +958,7 @@ impl FinanceAction {
             F::RunRecurring { .. } => "Post recurring entries",
             F::CapitalizeBillLine { .. } => "Capitalize bill line",
             F::DisposeAsset { .. } => "Dispose of asset",
+            F::RevalueOpenItems { .. } => "Revalue open items in other currencies",
         }
         .into()
     }
@@ -970,8 +1001,8 @@ impl Database {
             F::ImportStatement { bank_account, format, content, profile } => self.import_statement(ctx, &bank_account, format, &content, profile),
             F::SettleBankLine { id, items, rest, account, tax_code, customer_id } => self.settle_bank_line(ctx, id, &items, rest, &account, &tax_code, customer_id),
             F::ApplyMatchRules => self.apply_match_rules(false),
-            F::PayDocument { invoice_id, bill_id, amount, date, bank_account, reference, rest } => {
-                self.pay_document(ctx, invoice_id, bill_id, amount, &date, &bank_account, &reference, rest)
+            F::PayDocument { invoice_id, bill_id, amount, date, bank_account, reference, rest, amount_company } => {
+                self.pay_document(ctx, invoice_id, bill_id, amount, amount_company, &date, &bank_account, &reference, rest)
             }
             F::ApplyCustomerCredit { payment_id, invoice_id, amount } => self.apply_customer_credit(ctx, payment_id, invoice_id, amount),
             F::ReversePayment { id, date } => self.reverse_payment(ctx, id, &date),
@@ -993,6 +1024,7 @@ impl Database {
             F::RunRecurring { date } => self.run_recurring(ctx, &date),
             F::CapitalizeBillLine { bill_id, line, asset_class, name } => self.capitalize_bill_line(ctx, bill_id, line, &asset_class, &name),
             F::DisposeAsset { id, date, proceeds, tax_code, bank_account } => self.dispose_asset(ctx, id, &date, proceeds, &tax_code, &bank_account),
+            F::RevalueOpenItems { date } => self.revalue_open_items(ctx, &date),
         }
     }
 
@@ -1209,7 +1241,7 @@ impl Database {
         if !term.text.trim().is_empty() {
             return Some(term.text.trim().to_string());
         }
-        let cur = &self.settings.currency;
+        let cur = self.currency_of(&inv.currency);
         let mut parts = Vec::new();
         for (pct, until) in [(inv.early_pct, &inv.early_until), (inv.early2_pct, &inv.early2_until)] {
             if pct > 0.0 && !until.is_empty() {

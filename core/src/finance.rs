@@ -263,15 +263,28 @@ impl Database {
             inv.number = self.next_doc_number(DocSeq::Invoice, &inv.date);
         }
         let customer = inv.customer_id.map(|c| self.title_of(EntityKind::Customer, c)).unwrap_or_default();
+        // In another currency: booked at the rate entered, else of its date.
+        let foreign = self.is_foreign(&inv.currency);
+        let rate = if foreign { self.posting_rate(&inv.currency, inv.exchange_rate, &inv.date, "invoice")? } else { 0.0 };
         // Revenue per line (account, cost center, project) and VAT per code.
         let mut parts = self.sale_parts(&inv.lines, inv.project_id)?;
-        parts.push(Part::plain(self.acct("1100")?, total));
+        let receivables = self.acct("1100")?;
+        parts.push(Part::plain(receivables, total));
+        let company_total = if foreign { crate::currency::convert_parts(&mut parts, rate, receivables, None) } else { 0.0 };
         self.check_subledger_open(true, &inv.date)?;
         let je = self.post_parts(&inv.date, &format!("Invoice {} · {customer}", inv.number), "Sales", &inv.number, parts)?;
+        if foreign {
+            self.tag_currency(je, receivables, &inv.currency, total);
+        }
         if let Some(i) = self.get_mut::<Invoice>(id) {
             i.number = inv.number.clone();
             i.status = InvoiceStatus::Posted;
             i.journal_id = je;
+            if foreign {
+                i.exchange_rate = rate;
+                i.company_total = company_total;
+                i.paid_company = 0.0;
+            }
         }
         // Revenue of a service period over several months (if the company defers it).
         let note = self.defer_invoice(id)?;
@@ -299,20 +312,40 @@ impl Database {
             bill.number = self.next_doc_number(seq, &bill.date);
         }
         self.check_subledger_open(false, &bill.date)?;
+        let foreign = self.is_foreign(&bill.currency);
         if bill.credit_note {
+            if foreign {
+                return Err(format!(
+                    "{}: vendor credit notes are entered in {} for now. Enter it in {} at the rate of its date",
+                    bill.title(),
+                    self.company_currency(),
+                    self.company_currency()
+                ));
+            }
             return self.post_vendor_credit(bill, total);
         }
+        let rate = if foreign { self.posting_rate(&bill.currency, bill.exchange_rate, &bill.date, "bill")? } else { 0.0 };
         // Goods received for a purchase order are already in the books
         // against GR/IR clearing (2050): the bill settles that.
         let fixed = if bill.purchase_order_id.is_some() { Some(self.acct("2050")?) } else { None };
         let vendor = bill.vendor_id.map(|v| self.title_of(EntityKind::Vendor, v)).unwrap_or_default();
         let mut parts = self.purchase_parts(&bill.lines, fixed, bill.expense_account_id, bill.vendor_id)?;
-        parts.push(Part::plain(self.acct("2000")?, -total));
+        let payables = self.acct("2000")?;
+        parts.push(Part::plain(payables, -total));
+        let company_total = if foreign { -crate::currency::convert_parts(&mut parts, rate, payables, None) } else { 0.0 };
         let je = self.post_parts(&bill.date, &format!("Bill {} · {vendor}", bill.number), "Purchasing", &bill.number, parts)?;
+        if foreign {
+            self.tag_currency(je, payables, &bill.currency, -total);
+        }
         if let Some(b) = self.get_mut::<Bill>(id) {
             b.number = bill.number.clone();
             b.status = InvoiceStatus::Posted;
             b.journal_id = je;
+            if foreign {
+                b.exchange_rate = rate;
+                b.company_total = company_total;
+                b.paid_company = 0.0;
+            }
         }
         Ok(Outcome::new(format!("{} posted", bill.number), Some(EntityKind::Bill), Some(id)))
     }
@@ -417,7 +450,7 @@ impl Database {
         let mut open: Vec<Bill> = self
             .bills
             .iter()
-            .filter(|b| b.vendor_id == credit.vendor_id && !b.credit_note && b.open_amount() > 0.0)
+            .filter(|b| b.vendor_id == credit.vendor_id && !b.credit_note && b.open_amount() > 0.0 && !b.at_rate())
             .cloned()
             .collect();
         open.sort_by_key(|b| (b.due_date.clone(), b.id));
@@ -518,6 +551,18 @@ impl Database {
         };
         let method = if method.trim().is_empty() { "Bank transfer".to_string() } else { method };
         let incoming = direction == PaymentDirection::Incoming;
+        // A document in another currency: the bank books the amount at the
+        // rate of the payment's date, the difference is an exchange gain or loss.
+        let foreign = if incoming { self.get::<Invoice>(doc_id).is_some_and(|i| i.at_rate()) } else { self.get::<Bill>(doc_id).is_some_and(|b| b.at_rate()) };
+        if foreign {
+            let d = if incoming { crate::banking::Doc::Invoice(doc_id) } else { crate::banking::Doc::Bill(doc_id) };
+            let number = if incoming { self.title_of(EntityKind::Invoice, doc_id) } else { self.title_of(EntityKind::Bill, doc_id) };
+            let pid = self.settle_document_at(d, amount, None, PaymentKind::Bank, &date, "", &reference, &method)?;
+            let fx = self.fx_note(pid);
+            let note = self.after_registered_payment(incoming, doc_id, &date)?;
+            let kind = if incoming { EntityKind::Invoice } else { EntityKind::Bill };
+            return Ok(Outcome::new(format!("Payment of {amount:.2} recorded for {number}{fx}{note}"), Some(kind), Some(doc_id)));
+        }
         let (kind, number, open) = if incoming {
             let inv = self.get::<Invoice>(doc_id).ok_or("Invoice not found")?;
             (EntityKind::Invoice, inv.number.clone(), inv.open_amount())

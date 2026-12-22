@@ -53,7 +53,9 @@ pub fn EntityPage(
     let st = use_app();
     let m = meta(kind);
     let fields = schema(kind);
-    let cols: Vec<Field> = fields.iter().filter(|f| f.list).cloned().collect();
+    let mut cols: Vec<Field> = fields.iter().filter(|f| f.list).cloned().collect();
+    // Fields of your own marked as list columns.
+    cols.extend(super::custom::custom_columns(st, kind, false));
     let status_field: Option<Field> = cols.iter().find(|f| matches!(f.key, "status" | "stage")).cloned();
     let has_number = fields.iter().any(|f| matches!(f.key, "number" | "date"));
     let default_sort = if has_number || cols.is_empty() { String::new() } else { cols[0].key.to_string() };
@@ -65,6 +67,8 @@ pub fn EntityPage(
     let sort = RwSignal::new((default_sort, true));
     let page_no = RwSignal::new(0usize);
     let open: RwSignal<Option<Value>> = RwSignal::new(None);
+    // Filters by fields of your own: (key, value).
+    let custom_filter = RwSignal::new(Vec::<(String, String)>::new());
 
     focus_effect(kind, open);
 
@@ -76,8 +80,13 @@ pub fn EntityPage(
             d.list_values(kind)
                 .into_iter()
                 .map(|v| {
-                    let cells: Vec<Cell> = cols_m.iter().map(|f| cell(d, &sums, kind, f, &v)).collect();
-                    let search = cells.iter().map(|c| c.text.to_lowercase()).collect::<Vec<_>>().join("\n");
+                    // Fields of your own are read as `custom.<key>`.
+                    let flat = jerp_core::custom_fields::flatten(d, kind, &v);
+                    let shown = flat.as_ref().unwrap_or(&v);
+                    let cells: Vec<Cell> = cols_m.iter().map(|f| cell(d, &sums, kind, f, shown)).collect();
+                    let mut search = cells.iter().map(|c| c.text.to_lowercase()).collect::<Vec<_>>().join("\n");
+                    search.push('\n');
+                    search.push_str(&jerp_core::custom_fields::search_text(d, kind, &v));
                     Row { id: vid(&v, "id").unwrap_or(0), value: v, cells, search }
                 })
                 .collect::<Vec<Row>>()
@@ -104,6 +113,7 @@ pub fn EntityPage(
                     _ => true,
                 })
                 .filter(|(_, r)| q.is_empty() || r.search.contains(&q))
+                .filter(|(_, r)| custom_filter.with(|cf| super::custom::passes(&r.value, cf)))
                 .map(|(i, _)| i)
                 .collect();
             match cols_s.iter().position(|f| f.key == skey) {
@@ -151,7 +161,12 @@ pub fn EntityPage(
         let semicolon = st.db.with_untracked(|d| d.settings.csv_semicolon);
         let csv = base.with_untracked(|b| {
             rows.with_untracked(|rs| {
-                fmt::csv(&header, rs.iter().map(|i| b[*i].cells.iter().zip(&cols_csv).map(|(c, f)| c.csv(f)).collect()), semicolon)
+                // The fields of your own that are not columns come last.
+                let values: Vec<&Value> = rs.iter().map(|i| &b[*i].value).collect();
+                let (more, extra) = super::custom::csv_extra(st, kind, &cols_csv, &values);
+                let header: Vec<String> = header.iter().cloned().chain(more).collect();
+                let lines = rs.iter().zip(extra).map(|(i, more)| b[*i].cells.iter().zip(&cols_csv).map(|(c, f)| c.csv(f)).chain(more).collect());
+                fmt::csv(&header, lines, semicolon)
             })
         });
         let name = format!("{}-{}.csv", plural.to_lowercase().replace(' ', "-"), api::today());
@@ -310,6 +325,7 @@ pub fn EntityPage(
                             })
                         }}
                     </div>
+                    {super::custom::filter_view(st, kind, custom_filter, page_no)}
                     {has_owner.then(|| view! {
                         <button
                             class=move || if mine.get() { "chip mine active" } else { "chip mine" }
@@ -332,11 +348,12 @@ pub fn EntityPage(
                     </table>
                     {move || (count() == 0).then(|| {
                         // Tell an empty list apart from a search or filter that hides everything.
-                        let filtered = query.with(|q| !q.trim().is_empty()) || chip.with(|c| !c.is_empty()) || mine.get();
+                        let filtered = query.with(|q| !q.trim().is_empty()) || chip.with(|c| !c.is_empty()) || mine.get() || custom_filter.with(|f| !f.is_empty());
                         let clear = move |_| {
                             query.set(String::new());
                             chip.set(String::new());
                             mine.set(false);
+                            custom_filter.set(Vec::new());
                             page_no.set(0);
                         };
                         view! {

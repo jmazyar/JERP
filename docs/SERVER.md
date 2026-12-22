@@ -40,7 +40,7 @@ For using JERP itself (sales, finance, HR and so on) see the [user guide](GUIDE.
 
 ## 💡 What it is & requirements
 
-The company server gives your whole team **one shared company database**. People open JERP in their browser (or connect the desktop app), sign in with their own account and see each other's changes within seconds. It is the same ERP, CRM and HR engine as the desktop app, with the data in PostgreSQL.
+The company server gives your whole team **one shared company database**. People open JERP in their browser (or [connect the desktop or mobile app](guide/administration.md#connect-the-app-to-the-company-server)), sign in with their own account and see each other's changes within seconds. It is the same ERP, CRM and HR engine as the desktop app, with the data in PostgreSQL.
 
 `docker compose` starts these containers:
 
@@ -251,7 +251,7 @@ Administrators also have **Data & backup → Export backup** and **Import backup
 ## 👥 Users, roles and sessions
 
 - Create accounts under **Users & roles → New**. A new user cannot sign in until you give them a password with **Set password** (at least 8 characters); ask them to change it afterwards.
-- Each role (Administrator, Manager, Accountant, Sales, Purchasing, Warehouse, HR, Recruiter, Employee, Support) sees only its modules. The server checks permissions for every request, not only the screen, and sends each user only the records their role may see. Without signing in, it sends only the published jobs, their departments' names, and the company name, currency and careers texts.
+- Each role (Administrator, Manager, Accountant, Sales, Purchasing, Warehouse, HR, Recruiter, Employee, Support) sees only its modules; *Customer* accounts of the customer portal see only their customer's documents (see below). The server checks permissions for every request, not only the screen, and sends each user only the records their role may see. Without signing in, it sends only the published jobs, their departments' names, and the company name, currency, careers texts and look (logo, colors, document layout, careers header picture).
 - Passwords are stored as Argon2id hashes. Wrong passwords are slowed down, and after 10 for the same name from the same address (or 100 from anywhere) within 15 minutes that name has to wait. Restarting `app` ends the wait.
 
 **Sessions.** Sign-in is kept in a secure, HttpOnly cookie. A session ends:
@@ -277,6 +277,8 @@ JERP_SESSION_MINUTES=60
 **Forgot password by e-mail** (off by default). With e-mail set up (see [E-mail](#-e-mail)) and **Company settings → Passwords and sign-in → Forgotten passwords by e-mail** switched on, the sign-in page offers *Forgot password?*. The person enters their username and gets a link to the address of their account; it works once and for 30 minutes (5 minutes to 24 hours, in the settings). The link points at `JERP_PUBLIC_URL` (default `https://<JERP_DOMAIN>`). The answer is the same whether the account exists or not, and an address may ask 30 times in 15 minutes. Accounts without an e-mail address, and everybody when it is off, ask an administrator.
 
 **Forgot the admin password?** Another administrator can set a new one under **Users & roles**. If there is none, restore a backup.
+
+**Customer portal.** Sales staff invite contacts of a customer from the customer's record (see the [user guide](guide/sales-and-crm.md#customer-portal)). Such an account has the role *Customer*, belongs to exactly one customer and has no password at first: the person chooses one with a link (`POST /api/portal_link`, sales staff only, never with an API token and never for a colleague's account). The link works once, for 7 days, and a new one ends the older ones; the server keeps only its fingerprint. With e-mail set up it goes to the account's address and is not shown to staff (so nobody else can sign in and accept a quotation in the customer's name); without e-mail it is shown to the staff member to pass on, starting with `JERP_PUBLIC_URL` when set. Signed in, the account gets only its customer's documents (also in the changes the app asks for), sends only the portal's own commands (accept or decline a shown quotation, open a request, ask for a return or a change of details, change its password), and reaches none of the staff endpoints (history, documents, backups, server console, API tokens). Its requests may be at most as large as signed-out ones.
 
 ### Uploaded documents and job applications
 

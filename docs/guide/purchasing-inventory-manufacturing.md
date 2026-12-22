@@ -53,7 +53,7 @@ On **Post** JERP matches the bill against the order and the receipts:
 | Quantity | Not more than was received (plus *Bills: more than received allowed*). |
 | Price | Within *Bills: price difference allowed without approval* (5 % by default) of the order's price. Beyond it someone in finance or a manager clicks **Approve price difference** first. |
 
-The received goods are cleared from GR/IR (2050) at exactly the value they were received at; a price difference goes to **Purchase price variances** (5200), other charges to their accounts. Cancelling a posted bill reverses all of it, and what it billed can be billed again.
+The received goods are cleared from GR/IR (2050) at exactly the value they were received at; a price difference goes to **Purchase price variances** (5200), other charges to their accounts. An order in [another currency](finance.md#other-currencies) (the vendor's **Currency**) fixes its rate when it is sent: goods are received at that rate, the bill is booked at its own, and the difference between the two goes to the price variances too. Cancelling a posted bill reverses all of it, and what it billed can be billed again.
 
 ### Landed costs
 
@@ -64,6 +64,33 @@ Freight, customs duty or insurance can be added to the value of the goods they b
 **Vendor prices → New**: vendor, product, the vendor's item number, price (per unit, or per the unit you choose, for example a box), minimum order quantity, lead time in days and how long the price is valid. New purchase order lines without a price get the vendor's best price for the quantity; material planning buys from the vendor with the best price and plans with its lead time.
 
 Bills for things that are not stock, such as rent or utilities, can be entered directly under **Vendor bills → New** with their expense account. They start as drafts: check them and click **Post**. A bill must come to more than zero; a supplier's credit note is not entered as a negative bill.
+
+### Requests for quotation
+
+Before a larger purchase, ask several vendors for their prices and buy from the best.
+
+1. **Requests for quotation → New**: the items (product or description, quantity, unit and the date you need them), the date the answers are due, the vendors to ask and notes for them. Or open an approved purchase request and click **Request quotations**: the request's items go on a draft, with the request's vendor, the products' preferred vendors and every vendor with a price for them.
+2. Click **Send to vendors**. The request gets its number (RFQ-…). Click **Print** to print it, or to e-mail it to each vendor: choose the vendor, and **E-mail** opens your mail program with the vendor's address. A vendor added later gets it with **Send to new vendors**. Once sent, the items cannot be changed: cancel the request and make a new one.
+3. When a vendor answers, click **Enter quote** next to the vendor on the request. Enter, per line, the price of one unit, the quantity offered (empty: as asked), the lead time in days and the smallest quantity the vendor sells; then freight, other costs, payment terms and the date the quote is valid until. Only vendors on the request can quote, once each. Amounts are in the quote's currency (empty: the vendor's); the comparison shows quotes in [other currencies](finance.md#other-currencies) in the company's currency at today's rate, with their own amounts below, and the purchase orders of an award are in the quote's currency.
+4. The request shows the **comparison**: per line each vendor's price, total, share of freight and other costs (shared by value), landed cost per unit, delivery date against the date needed, and whether the quantity reaches the vendor's minimum; per quote the totals, payment terms, validity and the vendor's score. The best of each is marked. Quotes that ran out cannot be chosen.
+5. Choose the quote for each line (**Best per line** picks the lowest landed cost per unit, **All to** a vendor gives it every line it quoted), and click **Award**. Tick **Update vendor prices** to keep the quoted prices under **Vendor prices**. JERP makes one draft purchase order per vendor at the quoted prices; freight and other costs are written in its notes, to expect on the bill. The chosen quotes become *Selected*, the others *Rejected*, the request *Closed*, and its purchase requests *Ordered*. Send the orders as usual.
+
+**Cancel** on a request cancels it and declines its open quotes; **Decline** on a quote declines it alone. Requests for quotation and quotes are seen by the roles with purchasing.
+
+### Vendor scorecards
+
+The vendor's panel shows its **scorecard**, worked out from its history:
+
+| Measure | How |
+|---|---|
+| On time | Goods receipts that came by the order's expected date. |
+| Quantity accuracy | What came against what was ordered, on orders that are complete. |
+| Quality | Goods kept (not sent back) and inspections passed. |
+| Price trend | The last price paid for each product against the average before it. |
+| Response | Requests for quotation answered, and the days the answers took. |
+| Orders and spend | Orders sent and their net value. |
+
+The **score** weighs on time 40 %, quality 30 %, quantity 20 % and answering requests 10 %, of what there is to go by. The comparison of quotes shows it for each vendor.
 
 ---
 

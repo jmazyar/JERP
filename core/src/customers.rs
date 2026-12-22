@@ -355,7 +355,8 @@ impl Database {
             d => canonical_date(d).ok_or_else(|| format!("'{d}' is not a date"))?,
         };
         let n = self.sales_orders.update_where(
-            |q| q.status == OrderStatus::Quotation && !q.valid_until.is_empty() && q.valid_until.as_str() < day.as_str(),
+            // One the customer accepted in the portal in time waits to be confirmed.
+            |q| q.status == OrderStatus::Quotation && q.accepted_at.is_empty() && !q.valid_until.is_empty() && q.valid_until.as_str() < day.as_str(),
             |q| q.status = OrderStatus::Expired,
         );
         if n == 0 {

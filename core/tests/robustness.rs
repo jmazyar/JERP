@@ -140,7 +140,7 @@ proptest! {
     /// Any command decoded from random JSON (as a client could send it) is
     /// safe, for every role.
     #[test]
-    fn random_commands_from_the_wire(cmd in any_json(), tag in 0usize..64, user in prop_oneof![Just("admin"), Just("lukas"), Just("paul"), Just(""), Just("nobody")]) {
+    fn random_commands_from_the_wire(cmd in any_json(), tag in 0usize..COMMAND_TYPES.len(), user in prop_oneof![Just("admin"), Just("lukas"), Just("paul"), Just(""), Just("nobody")]) {
         let mut cmd = if cmd.is_object() { cmd } else { json!({}) };
         cmd["type"] = json!(COMMAND_TYPES[tag % COMMAND_TYPES.len()]);
         if let Ok(cmd) = serde_json::from_value::<Command>(cmd) {
@@ -158,14 +158,14 @@ const COMMAND_TYPES: &[&str] = &[
     "QuoteOpportunity", "OrderPurchase", "ReceivePurchase", "BillPurchase", "PostInvoice", "PostBill", "SettleVendorCredit", "PostJournal",
     "RegisterPayment", "RunDepreciation", "CloseBooks", "ImportBank", "AutoReconcile", "MatchBank", "BookBank", "UnmatchBank",
     "RemindInvoice", "ReceiveReturn", "CreditReturn", "RefundReturn", "BillContracts", "RenewContract", "SubmitRequisition",
-    "DecideRequisition", "OrderRequisition", "RunMrp", "PlanMaintenance", "CompleteMaintenance", "InvoiceProject",
+    "DecideRequisition", "OrderRequisition", "RequestQuotes", "SendRfq", "AwardRfq", "RunMrp", "PlanMaintenance", "CompleteMaintenance", "InvoiceProject",
     "DecideTime", "ApproveProjectTime",
     "RejectCandidate", "SubmitOffer", "DecideOffer", "ReviseOffer", "SendOffer", "RespondOffer", "EmailCandidate", "AnonymizeCandidate",
-    "PurgeCandidates", "StartWorkOrder", "CompleteWorkOrder", "ShipTransfer", "CompleteTransfer", "ReverseTransfer", "DecideLeave", "DecideExpense", "PayExpenses", "RunPayroll", "PayPayroll",
-    "HireCandidate", "Apply", "Attach", "SetPassword", "UpdateSettings", "ClearAll", "RecordFeedback", "ImportRecords",
+    "PurgeCandidates", "StartWorkOrder", "CompleteWorkOrder", "ShipTransfer", "CompleteTransfer", "ReverseTransfer", "DecideLeave", "DecideExpense", "PayExpenses", "RunPayroll", "ImportPayroll", "PayPayroll", "UndoPayroll",
+    "HireCandidate", "Apply", "Attach", "SetPassword", "UpdateSettings", "ResetDemo", "ClearAll", "Import", "RecordFeedback", "ImportRecords",
     "SendDocument", "SetNotifyPrefs", "MergeRecords", "ReviseQuote", "ExpireQuotes", "AnonymizePerson", "PurgePersonalData",
     "CreateDelivery", "ShipDelivery", "CreateReceipt", "ValidateReceipt", "ReturnToVendor", "ReverseReceipt", "DraftVendorBill",
-    "ApproveBillVariance", "PostCount", "ScanItem", "RunMrpFor", "Finance",
+    "ApproveBillVariance", "PostCount", "ScanItem", "RunMrpFor", "Finance", "Portal",
 ];
 
 /// Every command that names a record, given ids that do not exist.

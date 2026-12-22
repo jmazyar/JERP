@@ -208,7 +208,14 @@ impl Database {
     /// `{currency}`. The recipient is the customer's (or its main
     /// contact's) or the vendor's address.
     pub fn document_mail(&self, doc: DocMail, id: Id, sender: &str) -> Result<MailDraft, String> {
-        let cur = self.settings.currency.clone();
+        // The document's currency.
+        let own = match doc.kind() {
+            EntityKind::SalesOrder => self.get::<SalesOrder>(id).map(|o| o.currency.clone()),
+            EntityKind::Invoice => self.get::<Invoice>(id).map(|i| i.currency.clone()),
+            _ => self.get::<PurchaseOrder>(id).map(|o| o.currency.clone()),
+        }
+        .unwrap_or_default();
+        let cur = self.currency_of(&own).to_string();
         // The customer's language; vendors get the company's.
         let lang = match doc.kind() {
             EntityKind::SalesOrder => self.document_language(self.get::<SalesOrder>(id).and_then(|o| o.customer_id)),
@@ -553,6 +560,11 @@ impl Database {
     /// may see) as well as on all of it (a server's daily e-mail): every
     /// notice checks the user's rights itself.
     pub fn notifications_for(&self, user: &User, today: &str) -> Vec<Notice> {
+        // Customer portal accounts get no staff notices (nor their e-mail),
+        // even when a record names them by mistake.
+        if user.role == Role::Customer {
+            return Vec::new();
+        }
         let mut out: Vec<Notice> = Vec::new();
         let on = |k: NoticeKind| user.notify.mode(k) != NotifyMode::Off;
         let employee = |id: Option<Id>| id.and_then(|e| self.get::<Employee>(e)).map(Employee::full_name).unwrap_or_default();
@@ -657,7 +669,7 @@ impl Database {
         if on(NoticeKind::Overdue) && user.role.can(Module::Finance) {
             let overdue: Vec<&Invoice> = self.invoices.iter().filter(|i| i.open_amount() > 0.0 && !i.due_date.is_empty() && i.due_date.as_str() < today).collect();
             if !overdue.is_empty() {
-                let open = crate::money::sum(overdue.iter().map(|i| i.open_amount()));
+                let open = crate::money::sum(overdue.iter().map(|i| i.open_company()));
                 let due = self.reminders_due(today).len();
                 let detail = match due {
                     0 => format!("{cur} {open:.2} open"),
@@ -1153,14 +1165,26 @@ pub fn field_changes(old: &Value, new: &Value) -> Vec<FieldChange> {
     let mut keys: Vec<&String> = o.keys().chain(n.keys()).collect();
     keys.sort();
     keys.dedup();
-    keys.into_iter()
-        .filter(|k| !matches!(k.as_str(), "id" | "password_hash" | "salt"))
+    let mut out: Vec<FieldChange> = keys
+        .into_iter()
+        .filter(|k| !matches!(k.as_str(), "id" | "password_hash" | "salt" | "custom"))
         .filter_map(|k| {
             let (a, b) = (o.get(k).unwrap_or(&Value::Null), n.get(k).unwrap_or(&Value::Null));
             let (a, b) = (change_text(a), change_text(b));
             (a != b).then(|| FieldChange { field: k.clone(), old: a, new: b })
         })
-        .collect()
+        .collect();
+    // Fields of your own one by one, as `custom.<key>`.
+    let none = serde_json::Map::new();
+    let (oc, nc) = (o.get("custom").and_then(Value::as_object).unwrap_or(&none), n.get("custom").and_then(Value::as_object).unwrap_or(&none));
+    let mut custom: Vec<&String> = oc.keys().chain(nc.keys()).collect();
+    custom.sort();
+    custom.dedup();
+    out.extend(custom.into_iter().filter_map(|k| {
+        let (a, b) = (change_text(oc.get(k).unwrap_or(&Value::Null)), change_text(nc.get(k).unwrap_or(&Value::Null)));
+        (a != b).then(|| FieldChange { field: format!("{}{k}", crate::custom_fields::CHANGE_PREFIX), old: a, new: b })
+    }));
+    out
 }
 
 /// Shown instead of a personal value that anonymization removed.
@@ -1345,7 +1369,7 @@ impl Database {
             .filter(|a| a.entity == name && a.entity_id == Some(id))
             .cloned()
             .map(|mut a| {
-                for c in a.changes.iter_mut().filter(|c| hidden.contains(&c.field.as_str())) {
+                for c in a.changes.iter_mut().filter(|c| hidden.contains(&c.field.as_str()) || self.hides_custom_change(user.role, kind, &c.field)) {
                     c.old = HIDDEN_VALUE.into();
                     c.new = HIDDEN_VALUE.into();
                 }

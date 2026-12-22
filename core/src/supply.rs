@@ -10,6 +10,9 @@ impl Database {
     // ───────────────────────── purchasing ─────────────────────────
 
     pub(crate) fn order_po(&mut self, id: Id) -> Result<Outcome, String> {
+        // In another currency its goods are received at the rate fixed now.
+        let (currency, entered, date) = self.get::<PurchaseOrder>(id).map(|p| (p.currency.clone(), p.exchange_rate, p.date.clone())).ok_or("Purchase order not found")?;
+        let rate = if self.is_foreign(&currency) { self.posting_rate(&currency, entered, &date, "purchase order")? } else { 0.0 };
         let po = self.get_mut::<PurchaseOrder>(id).ok_or("Purchase order not found")?;
         if po.status != PoStatus::Draft {
             return Err("Only drafts can be ordered".into());
@@ -17,6 +20,7 @@ impl Database {
         if po.lines.is_empty() {
             return Err("Add at least one line first".into());
         }
+        po.exchange_rate = rate;
         po.status = PoStatus::Ordered;
         Ok(Outcome::new(format!("{} sent to vendor", po.number), Some(EntityKind::PurchaseOrder), Some(id)))
     }

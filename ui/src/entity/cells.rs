@@ -116,8 +116,9 @@ impl Sums {
         let levels = if kind == E::Product { d.stock_levels() } else { Vec::new() };
         let available = levels.iter().map(|r| (r.product_id, r.available)).collect();
         let sums = match kind {
-            E::Customer => total(d.invoices.iter().map(|i| (i.customer_id, i.open_amount()))),
-            E::Vendor => total(d.bills.iter().map(|b| (b.vendor_id, b.open_amount()))),
+            // In the company's currency (documents in another one at their rate).
+            E::Customer => total(d.invoices.iter().map(|i| (i.customer_id, i.open_company()))),
+            E::Vendor => total(d.bills.iter().map(|b| (b.vendor_id, b.open_company()))),
             E::Account => d.trial_balance(None, None).iter().map(|r| (r.account_id, r.balance())).collect(),
             E::Product => levels.iter().map(|r| (r.product_id, r.total)).collect(),
             // What each quota's owner won in its period (once per year, not once per row).
@@ -141,9 +142,22 @@ impl Sums {
     }
 }
 
+/// The currency of a record's amounts: a document's own, else the
+/// company's (a customer's or vendor's balance is in the company's).
+fn currency_of<'a>(d: &'a Database, kind: EntityKind, v: &'a Value) -> &'a str {
+    use EntityKind as E;
+    let own = match kind {
+        E::Invoice | E::Bill | E::SalesOrder | E::PurchaseOrder | E::ReturnOrder | E::VendorQuote | E::Contract | E::PriceList | E::Payment => {
+            v.get("currency").and_then(Value::as_str).unwrap_or("")
+        }
+        _ => "",
+    };
+    d.currency_of(own)
+}
+
 /// Display text and sort key of one cell. `sums`: [`Sums::new`] for `kind`.
 pub fn cell(d: &Database, sums: &Sums, kind: EntityKind, f: &Field, v: &Value) -> Cell {
-    let cur = d.settings.currency.as_str();
+    let cur = currency_of(d, kind, v);
     let id = vid(v, "id").unwrap_or(0);
     match &f.kind {
         FieldKind::Money => {
@@ -182,7 +196,7 @@ pub fn cell(d: &Database, sums: &Sums, kind: EntityKind, f: &Field, v: &Value) -
             Cell { text: fmt::humanize(&raw), sort: SortKey::Text(raw.clone()), raw, numeric: false }
         }
         // Invoices and bills are numbered when they are posted.
-        FieldKind::ReadOnly if f.key == "number" && matches!(kind, EntityKind::Invoice | EntityKind::Bill) && vstr(v, "number").is_empty() => {
+        FieldKind::ReadOnly if f.key == "number" && matches!(kind, EntityKind::Invoice | EntityKind::Bill | EntityKind::Rfq) && vstr(v, "number").is_empty() => {
             Cell::text("Draft".into())
         }
         FieldKind::Computed => computed(d, sums, kind, f.key, v, id),
@@ -192,7 +206,7 @@ pub fn cell(d: &Database, sums: &Sums, kind: EntityKind, f: &Field, v: &Value) -
 }
 
 fn computed(d: &Database, sums: &Sums, kind: EntityKind, key: &str, v: &Value, id: Id) -> Cell {
-    let cur = d.settings.currency.as_str();
+    let cur = currency_of(d, kind, v);
     let money = |x: f64| Cell::num(fmt::money(x, cur), x);
     use EntityKind as E;
     match (kind, key) {
@@ -200,7 +214,16 @@ fn computed(d: &Database, sums: &Sums, kind: EntityKind, key: &str, v: &Value, i
             let x: f64 = v.get("lines").and_then(|l| l.as_array()).map(|a| a.iter().map(|l| vnum(l, "debit")).sum_exact()).unwrap_or(0.0);
             money(x)
         }
+        // A vendor's quote: its goods, freight and other costs.
+        (E::VendorQuote, "total") => {
+            let goods: f64 = v.get("lines").and_then(|l| l.as_array()).map(|a| a.iter().map(|l| round2(vnum(l, "quantity") * vnum(l, "unit_price"))).sum_exact()).unwrap_or(0.0);
+            money(round2(goods + vnum(v, "freight") + vnum(v, "other_costs")))
+        }
         (_, "total") => money(doc_total(v)),
+        (E::Rfq, "quotes") => {
+            let n = d.vendor_quotes.iter().filter(|q| q.rfq_id == Some(id)).count();
+            Cell::num(n.to_string(), n as f64)
+        }
         // Same rule as `Invoice::open_amount` / `Bill::open_amount`, read from
         // the fields: a list of 100,000 invoices need not copy each record.
         (E::Invoice | E::Bill, "open") => {

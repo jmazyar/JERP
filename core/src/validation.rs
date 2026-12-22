@@ -128,6 +128,7 @@ impl Database {
                 }
                 let ov = o.and_then(|o| serde_json::to_value(o).ok());
                 self.check_value(&v, ov.as_ref(), known, &mut found);
+                crate::custom_fields::check_stored(self, T::KIND, r.custom(), o.and_then(|o| o.custom()), &mut found);
                 problems.extend(found.into_iter().map(|p| format!("{}: {p}", describe(T::KIND, &r.title()))));
             }
         }

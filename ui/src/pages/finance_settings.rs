@@ -6,14 +6,14 @@ use std::sync::Arc;
 
 use jerp_core::{
     default_dunning_levels, AssetClass, BankAccount, BankAccountKind, BillingCycle, ChartTemplate, CsvProfile, DunningLevel, MatchRule, PaymentTerm, RecurringEntry,
-    RecurringLine, RoleAccount, Settings, ROLES,
+    PlannedCash, PlannedRepeat, RecurringLine, RoleAccount, Settings, VatFilingPeriod, ROLES,
 };
 use leptos::prelude::*;
 
 use crate::icons::Icon;
 
 /// A column of a settings table: its label, how its value is read and how it is changed.
-enum Col<T> {
+pub(super) enum Col<T> {
     Text(&'static str, fn(&T) -> String, fn(&mut T, String)),
     Num(&'static str, fn(&T) -> f64, fn(&mut T, f64)),
     Int(&'static str, fn(&T) -> u32, fn(&mut T, u32)),
@@ -81,11 +81,11 @@ fn cell<T: 'static>(settings: RwSignal<Settings>, put: fn(&mut Settings) -> &mut
 }
 
 /// An extra button under a table: its label and what it does.
-type Extra = (&'static str, fn(&mut Settings));
+pub(super) type Extra = (&'static str, fn(&mut Settings));
 
 /// A table of settings rows that can be added and removed.
 #[allow(clippy::too_many_arguments)]
-fn table<T: Clone + 'static>(
+pub(super) fn table<T: Clone + 'static>(
     settings: RwSignal<Settings>,
     title: &'static str,
     hint: &'static str,
@@ -161,8 +161,8 @@ fn table<T: Clone + 'static>(
     }
 }
 
-/// A setting that is on or off.
-fn toggle(settings: RwSignal<Settings>, label: &'static str, hint: &'static str, get: fn(&Settings) -> bool, put: fn(&mut Settings, bool)) -> impl IntoView {
+/// A setting that is on or off (also used by the other settings cards).
+pub(super) fn toggle(settings: RwSignal<Settings>, label: &'static str, hint: &'static str, get: fn(&Settings) -> bool, put: fn(&mut Settings, bool)) -> impl IntoView {
     let initial = settings.with_untracked(get);
     view! {
         <label class="setting-row">
@@ -232,6 +232,15 @@ lists! {
     profiles, profiles_mut, csv_profiles, CsvProfile;
     classes, classes_mut, asset_classes, AssetClass;
     recurring, recurring_mut, recurring, RecurringEntry;
+}
+
+/// The planned items of the cash forecast.
+fn planned(s: &Settings) -> &Vec<PlannedCash> {
+    &s.finance.cash_forecast.planned
+}
+
+fn planned_mut(s: &mut Settings) -> &mut Vec<PlannedCash> {
+    &mut s.finance.cash_forecast.planned
 }
 
 /// The standard dunning levels, to change from there.
@@ -344,6 +353,19 @@ pub fn FinanceSettingsCard(settings: RwSignal<Settings>) -> impl IntoView {
         Col::Check("Reversed next month", |e| e.reverse_next_period, |e, v| e.reverse_next_period = v),
         Col::Check("Active", |e| e.active, |e, v| e.active = v),
     ];
+
+    let planned_cols = vec![
+        Col::<PlannedCash>::Text("Date", |p| p.date.clone(), |p, v| p.date = v.trim().to_string()),
+        Col::Text("Description", |p| p.description.clone(), |p, v| p.description = v),
+        Col::Num("Amount (negative: money out)", |p| p.amount, |p, v| p.amount = v),
+        Col::Pick("Repeat", PlannedRepeat::ALL, |p| p.repeat.as_str(), |p, v| p.repeat = PlannedRepeat::parse(v).unwrap_or_default()),
+        Col::Text("Until (empty: no end)", |p| p.until.clone(), |p, v| p.until = v.trim().to_string()),
+    ];
+    let vat_period = settings.with_untracked(|s| s.finance.cash_forecast.vat_period);
+    let vat_periods = VatFilingPeriod::ALL
+        .iter()
+        .map(|p| view! { <option value=*p prop:selected={*p == vat_period.as_str()}>{*p}</option> })
+        .collect_view();
 
     // Account roles: the chart template, and each role's account.
     let roles_drawn = RwSignal::new(0u32);
@@ -470,6 +492,35 @@ pub fn FinanceSettingsCard(settings: RwSignal<Settings>) -> impl IntoView {
                 "Posted on their next date by the daily job (Automation) or by hand under Reports → Year-end. Lines: account, debit, credit and a text, separated by semicolons, for example 6300 500 0 Rent; 1000 0 500. Reversed next month: an accrual, taken back on the first day of the next month.",
                 recurring, recurring_mut, recurring_cols,
                 |_| RecurringEntry { active: true, ..Default::default() },
+                None)}
+
+            <div class="card-head"><h3>"Cash forecast"</h3></div>
+            <p class="muted small pad">"Finance → Cash forecast shows the money expected in and out week by week and flags the weeks that close below the minimum cash. Expected: customers pay as late as they did on average. Optimistic: on the due date. Pessimistic: later by the days below, and part of what is overdue never comes in."</p>
+            <div class="form-grid">
+                {amount(settings, "Minimum cash", |x| x.finance.cash_forecast.minimum_cash, |x, v| x.finance.cash_forecast.minimum_cash = v)}
+                {whole(settings, "Count a customer's average delay up to (days)", |x| x.finance.cash_forecast.max_delay_days, |x, v| x.finance.cash_forecast.max_delay_days = v)}
+                {whole(settings, "Pessimistic: customers pay later by (days)", |x| x.finance.cash_forecast.pessimistic_delay_days, |x, v| x.finance.cash_forecast.pessimistic_delay_days = v)}
+                {amount(settings, "Pessimistic: overdue never collected (%)", |x| x.finance.cash_forecast.pessimistic_uncollected_pct, |x, v| x.finance.cash_forecast.pessimistic_uncollected_pct = v)}
+                {whole(settings, "Salaries paid on day (0: the last day of the month)", |x| x.finance.cash_forecast.payroll_day, |x, v| x.finance.cash_forecast.payroll_day = v)}
+                {whole(settings, "Payroll taxes paid on day … of the next month", |x| x.finance.cash_forecast.payroll_tax_day, |x, v| x.finance.cash_forecast.payroll_tax_day = v)}
+                <label class="field">
+                    <span class="label">"VAT returns filed"</span>
+                    <select on:change=move |ev| {
+                        if let Some(p) = VatFilingPeriod::parse(&event_target_value(&ev)) {
+                            settings.update(|s| s.finance.cash_forecast.vat_period = p);
+                        }
+                    }>{vat_periods}</select>
+                </label>
+                {whole(settings, "VAT paid … days after the period", |x| x.finance.cash_forecast.vat_due_days, |x, v| x.finance.cash_forecast.vat_due_days = v)}
+            </div>
+            {toggle(settings, "Pay bills within their discount", "The forecast pays a bill with an early-payment discount on the discount's last day, less the discount, as payment runs propose. Off: on the due date.",
+                |x| x.finance.cash_forecast.take_discounts, |x, v| x.finance.cash_forecast.take_discounts = v)}
+            {toggle(settings, "Count orders", "The forecast starts with confirmed sales orders not invoiced yet and purchase orders not billed yet (the page can switch them on and off).",
+                |x| x.finance.cash_forecast.include_orders, |x, v| x.finance.cash_forecast.include_orders = v)}
+            {table(settings, "Planned cash items",
+                "Money no document holds yet: loan repayments, investments, tax prepayments, an expected one-off receipt. Date like 2027-01-31; amount positive for money in, negative for money out; repeat once, monthly or quarterly until the date given.",
+                planned, planned_mut, planned_cols,
+                |_| PlannedCash::default(),
                 None)}
 
             {table(settings, "Fixed asset classes",

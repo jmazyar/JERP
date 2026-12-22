@@ -236,6 +236,8 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>, drafts:
             field_view(f, rec, st, kind, read_only)
         })
         .collect_view();
+    // Fields of your own, after the record's own.
+    let custom_form = super::custom::custom_form(kind, rec, st, read_only);
 
     let related = move || {
         panel.related.track();
@@ -293,7 +295,7 @@ fn DrawerBody(kind: EntityKind, v: Value, open: RwSignal<Option<Value>>, drafts:
             {credit.map(|text| view! { <div class="notice"><Icon name="alert"/>{text}</div> })}
             {approval.map(|text| view! { <div class="notice"><Icon name="check-circle"/>{text}</div> })}
             <div class="drawer-body">
-                <div class="form-grid">{form}</div>
+                <div class="form-grid">{form}{custom_form}</div>
                 {extra}
                 {(!is_new).then(|| view! { <super::history::History kind=kind id=id/> })}
             </div>

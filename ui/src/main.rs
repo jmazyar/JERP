@@ -5,6 +5,7 @@ mod actions;
 mod admin_api;
 mod api;
 mod app;
+mod branding;
 mod charts;
 mod components;
 mod data_import;

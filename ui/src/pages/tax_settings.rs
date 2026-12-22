@@ -5,26 +5,13 @@ use jerp_core::tax::template;
 use jerp_core::{legal_problems, EInvoiceFormat, Settings, TaxCode, TaxKind, TaxMapping, TaxPosition, TaxTemplate};
 use leptos::prelude::*;
 
+use super::finance_settings::toggle;
 use crate::fmt;
 use crate::icons::Icon;
 
 /// A text cell of a table row.
 fn text_cell(label: String, value: String, on: impl Fn(String) + 'static) -> impl IntoView {
     view! { <input type="text" aria-label=label prop:value=value on:input=move |ev| on(event_target_value(&ev))/> }
-}
-
-/// A setting that is on or off.
-fn toggle(settings: RwSignal<Settings>, label: &'static str, hint: &'static str, get: fn(&Settings) -> bool, put: fn(&mut Settings, bool)) -> impl IntoView {
-    let initial = settings.with_untracked(get);
-    view! {
-        <label class="setting-row">
-            <span class="setting-text"><strong>{label}</strong><span class="muted small">{hint}</span></span>
-            <span class="switch">
-                <input type="checkbox" aria-label=label prop:checked=initial on:change=move |ev| { let v = event_target_checked(&ev); settings.update(|x| put(x, v)); }/>
-                <span class="slider"></span>
-            </span>
-        </label>
-    }
 }
 
 /// The setter of a text field of a tax code.

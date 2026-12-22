@@ -9,7 +9,8 @@ use serde_json::Value;
 use crate::api;
 use crate::entity::{vid, vstr};
 use crate::fmt;
-use crate::icons::{Icon, Logo};
+use crate::branding::{head_class, DocLogo};
+use crate::icons::Icon;
 use crate::state::{use_app, Modal};
 
 #[component]
@@ -172,16 +173,47 @@ fn payment_view(
     let reference = RwSignal::new(String::new());
     let incoming = direction == PaymentDirection::Incoming;
     let kind = if incoming { EntityKind::Invoice } else { EntityKind::Bill };
+    // A document in another currency: its currency, and what the bank
+    // booked in the company's (proposed at today's rate).
+    let (doc_currency, company, foreign, proposed) = st.db.with_untracked(|d| {
+        let own = if incoming {
+            d.get::<jerp_core::Invoice>(doc_id).map(|i| i.currency.clone())
+        } else {
+            d.get::<jerp_core::Bill>(doc_id).map(|b| b.currency.clone())
+        }
+        .unwrap_or_default();
+        let foreign = d.is_foreign(&own);
+        let proposed = if foreign { d.to_company(&own, 0.0, open, &api::today()) } else { open };
+        (d.currency_of(&own).to_string(), d.company_currency().to_string(), foreign, proposed)
+    });
+    let booked = RwSignal::new(format!("{proposed:.2}"));
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let amt = amount.get_untracked().replace(',', ".").parse::<f64>().unwrap_or(0.0);
-        let cmd = Command::RegisterPayment {
-            direction,
-            doc_id,
-            amount: amt,
-            method: method.get_untracked(),
-            date: date.get_untracked(),
-            reference: reference.get_untracked(),
+        let cmd = if foreign {
+            // What the bank booked: the exchange difference is booked with it.
+            let (invoice_id, bill_id) = if incoming { (Some(doc_id), None) } else { (None, Some(doc_id)) };
+            Command::Finance {
+                action: jerp_core::FinanceAction::PayDocument {
+                    invoice_id,
+                    bill_id,
+                    amount: amt,
+                    date: date.get_untracked(),
+                    bank_account: String::new(),
+                    reference: reference.get_untracked(),
+                    rest: jerp_core::ItemRest::Open,
+                    amount_company: booked.get_untracked().replace(',', ".").parse::<f64>().unwrap_or(0.0),
+                },
+            }
+        } else {
+            Command::RegisterPayment {
+                direction,
+                doc_id,
+                amount: amt,
+                method: method.get_untracked(),
+                date: date.get_untracked(),
+                reference: reference.get_untracked(),
+            }
         };
         st.run_from(Some(base), cmd, move |_| {
             st.modal.set(None);
@@ -196,10 +228,14 @@ fn payment_view(
             <div class="modal-body">
                 <div class="modal-icon"><Icon name="wallet"/></div>
                 <h3>{if incoming { "Register customer payment" } else { "Pay vendor bill" }}</h3>
-                <p class="muted">{number} " · open " {st.money(open)}</p>
+                <p class="muted">{number} " · open " {fmt::money(open, &doc_currency)}</p>
                 <div class="form-grid">
-                    <label class="field"><span class="label">"Amount"</span>
+                    <label class="field"><span class="label">{format!("Amount ({doc_currency})")}</span>
                         <input type="number" step="0.01" class="num" prop:value=move || amount.get() on:input=move |ev| amount.set(event_target_value(&ev))/></label>
+                    {foreign.then(|| view! {
+                        <label class="field"><span class="label">{format!("Booked by the bank ({company})")}</span>
+                            <input type="number" step="0.01" class="num" prop:value=move || booked.get() on:input=move |ev| booked.set(event_target_value(&ev))/></label>
+                    })}
                     <label class="field"><span class="label">"Date"</span>
                         <input type="date" prop:value=move || date.get() on:input=move |ev| date.set(event_target_value(&ev))/></label>
                     <label class="field"><span class="label">"Method"</span>
@@ -302,7 +338,11 @@ th{background:#f4f5f8;font-weight:600}.num{text-align:right;font-variant-numeric
 .doc-totals{width:320px;margin-left:auto}.grand td{font-weight:700;font-size:16px}.muted{color:#5b6170}\
 .doc-notes{color:#5b6170}.doc-letter,.doc-letter-plain{white-space:pre-wrap;line-height:1.6}\
 .doc-foot{text-align:center;font-size:12px;color:#8a90a0;border-top:1px solid #e6e8ee;padding-top:14px}\
-svg{max-width:48px;max-height:48px}@media print{.doc{padding:0}}";
+svg{max-width:48px;max-height:48px}@media print{.doc{padding:0}}\
+.doc-logo{max-height:56px;max-width:200px;object-fit:contain}.doc-head.logo-right{flex-direction:row-reverse}\
+.doc-head.logo-right .doc-title{text-align:left}.doc-head.logo-right .doc-brand{flex-direction:row-reverse;text-align:right}\
+.doc-terms{white-space:pre-wrap;font-size:13px}.doc-foot.cols{text-align:left}.doc-foot-note{text-align:center;margin-bottom:10px}\
+.doc-foot-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px}.doc-foot-cols>div{display:flex;flex-direction:column}";
 
 /// E-mail a document (company server): the text from the company's
 /// template, the printable page attached. Elsewhere: how to send it by hand.
@@ -358,7 +398,9 @@ fn send_document_view(doc: jerp_core::DocMail, id: u64) -> AnyView {
         let attachment = if html.is_empty() {
             String::new()
         } else {
-            format!("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{MAIL_DOC_CSS}</style></head><body>{html}</body></html>")
+            // The company's paper, typeface and title color, fixed for a page on its own.
+            let look = st.db.with_untracked(|d| jerp_core::branding::document_css(&d.settings.branding, true));
+            format!("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>{MAIL_DOC_CSS}{look}</style></head><body>{html}</body></html>")
         };
         let cmd = Command::SendDocument {
             doc,
@@ -560,9 +602,9 @@ fn print_offer(id: u64) -> AnyView {
     let terms: Vec<String> = o.terms.lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect();
     view! {
         <div class="print-area doc">
-            <div class="doc-head">
+            <div class={head_class()}>
                 <div class="doc-brand">
-                    <Logo size=40/>
+                    <DocLogo/>
                     <div>
                         <strong>{s.company_name.clone()}</strong>
                         <span>{s.address.clone()}</span>
@@ -623,6 +665,9 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
     }
     if kind == EntityKind::Transfer {
         return print_transfer(id);
+    }
+    if kind == EntityKind::Rfq {
+        return crate::entity::print_rfq(id);
     }
     if matches!(kind, EntityKind::Delivery | EntityKind::Receipt | EntityKind::StockCount) {
         return print_goods_note(kind, id);
@@ -709,7 +754,8 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
         d.get::<jerp_core::ReturnOrder>(id).filter(|r| kind == EntityKind::ReturnOrder && r.status == jerp_core::ReturnStatus::Credited).map(|r| d.credited_amounts(r))
     });
     let (sub, tax, total) = credited.unwrap_or_else(|| totals(&lines));
-    let cur = s.currency.clone();
+    // In the document's currency.
+    let cur = st.db.with_untracked(|d| d.currency_of(&vstr(&v, "currency")).to_string());
     let money = |x: f64| if en { fmt::money(x, &cur) } else { jerp_core::lang::money(lang, x, &cur) };
     // The addresses as on the document (kept from when it was made), and
     // what the customer needs to find it again.
@@ -817,6 +863,13 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
     let taxed = matches!(kind, EntityKind::Invoice | EntityKind::Bill | EntityKind::SalesOrder | EntityKind::ReturnOrder | EntityKind::PurchaseOrder);
     let breakdown = if taxed { st.db.with_untracked(|d| jerp_core::vat_breakdown(d, &lines)) } else { Vec::new() };
     let mut code_notes: Vec<String> = Vec::new();
+    // In another currency: the rate it was booked at, and its VAT in the company's currency.
+    let rate = v.get("exchange_rate").and_then(Value::as_f64).unwrap_or(0.0);
+    if rate > 0.0 && cur != s.currency.trim().to_uppercase() {
+        let own = s.currency.trim().to_uppercase();
+        let vat = jerp_core::money::sum(lines.iter().map(|l| jerp_core::money::convert(l.tax(), rate)));
+        code_notes.push(format!("Exchange rate: 1 {cur} = {rate} {own}. VAT in {own}: {}", fmt::money(vat, &own)));
+    }
     for (c, _, _) in &breakdown {
         let n = c.invoice_note();
         if !n.is_empty() && !code_notes.contains(&n) {
@@ -849,9 +902,37 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
             .collect::<Vec<_>>()
             .join(" · ")]
     };
-    let footer = footer_lines.into_iter().map(|l| view! { <div>{l}</div> }).collect_view();
+    // In columns (address, contact, register, bank) when the company chose so.
+    let columns = (sales && s.legal.print_footer && s.branding.document.footer_columns).then(|| jerp_core::branding::footer_columns(&s));
+    let footer_class = if columns.is_some() { "doc-foot cols" } else { "doc-foot" };
+    let footer = match columns {
+        Some(cols) => {
+            let note = s.invoice_footer.trim().to_string();
+            view! {
+                {(!note.is_empty()).then(|| view! { <div class="doc-foot-note">{note}</div> })}
+                <div class="doc-foot-cols">
+                    {cols.into_iter().map(|c| view! { <div>{c.into_iter().map(|l| view! { <span>{l}</span> }).collect_view()}</div> }).collect_view()}
+                </div>
+            }
+            .into_any()
+        }
+        None => footer_lines.into_iter().map(|l| view! { <div>{l}</div> }).collect_view().into_any(),
+    };
+    // The company's own terms for quotations, order confirmations and invoices.
+    let doc_terms = {
+        let d = &s.branding.document;
+        let text = match (kind, vstr(&v, "status").as_str()) {
+            (EntityKind::SalesOrder, "Quotation") => d.quote_terms.trim(),
+            (EntityKind::SalesOrder, _) => d.order_terms.trim(),
+            (EntityKind::Invoice, _) if reminder == 0 && !is_credit => d.invoice_terms.trim(),
+            _ => "",
+        };
+        (!text.is_empty()).then(|| text.to_string())
+    };
     // What the invoice still lacks to meet the legal requirements (not printed).
-    let problems = if sales { jerp_core::legal_problems(&s) } else { Vec::new() };
+    // Not for a customer looking at it in the customer portal.
+    let staff = st.user.with_untracked(|u| u.as_ref().is_some_and(|u| u.role != jerp_core::Role::Customer));
+    let problems = if sales && staff { jerp_core::legal_problems(&s) } else { Vec::new() };
     // E-invoices: posted invoices, their credit notes and credited returns.
     let einvoice = match kind {
         EntityKind::Invoice => matches!(vstr(&v, "status").as_str(), "Posted" | "Partial" | "Paid" | "Cancelled"),
@@ -868,9 +949,9 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
     };
     view! {
         <div class="print-area doc">
-            <div class="doc-head">
+            <div class={head_class()}>
                 <div class="doc-brand">
-                    <Logo size=40/>
+                    <DocLogo/>
                     <div>
                         <strong>{s.company_name.clone()}</strong>
                         <span>{s.address.clone()}</span>
@@ -959,7 +1040,8 @@ fn print_doc(kind: EntityKind, id: u64) -> AnyView {
             {(!notes.is_empty()).then(|| view! { <p class="doc-notes">{notes}</p> })}
             {terms.map(|t| view! { <p class="doc-notes">{t}</p> })}
             {bank.map(|b| view! { <p class="doc-notes">{b}</p> })}
-            <footer class="doc-foot">{footer}</footer>
+            {doc_terms.map(|t| view! { <p class="doc-notes doc-terms">{t}</p> })}
+            <footer class=footer_class>{footer}</footer>
         </div>
         {(!problems.is_empty()).then(|| view! {
             <div class="modal-body no-print">
@@ -1023,9 +1105,9 @@ fn print_payslip(id: u64) -> AnyView {
     }
     view! {
         <div class="print-area doc">
-            <div class="doc-head">
+            <div class={head_class()}>
                 <div class="doc-brand">
-                    <Logo size=40/>
+                    <DocLogo/>
                     <div><strong>{s.company_name.clone()}</strong><span>{s.address.clone()}</span><span>{s.city.clone()}</span></div>
                 </div>
                 <div class="doc-title"><h2>"Payslip"</h2><span class="doc-number">{fmt::period(&p.period)}</span></div>
@@ -1216,9 +1298,9 @@ fn print_goods_note(kind: EntityKind, id: u64) -> AnyView {
     let [sig1, sig2] = n.signatures;
     view! {
         <div class="print-area doc">
-            <div class="doc-head">
+            <div class={head_class()}>
                 <div class="doc-brand">
-                    <Logo size=40/>
+                    <DocLogo/>
                     <div><strong>{n.company}</strong></div>
                 </div>
                 <div class="doc-title"><h2>{n.title}</h2><span class="doc-number">{n.number}</span></div>
@@ -1293,9 +1375,9 @@ fn print_transfer(id: u64) -> AnyView {
         .collect_view();
     view! {
         <div class="print-area doc">
-            <div class="doc-head">
+            <div class={head_class()}>
                 <div class="doc-brand">
-                    <Logo size=40/>
+                    <DocLogo/>
                     <div><strong>{company}</strong></div>
                 </div>
                 <div class="doc-title"><h2>"Transfer note"</h2><span class="doc-number">{t.number.clone()}</span></div>

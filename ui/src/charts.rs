@@ -165,3 +165,78 @@ pub fn donut(data: &[(String, f64)], center: &str, caption: &str) -> String {
     );
     s
 }
+
+/// One week of the cash forecast: its label, receipts, payments and closing cash.
+pub type CashBar = (String, f64, f64, f64);
+
+/// The cash forecast: receipts and payments of each week as bars, the
+/// closing cash as a line whose points turn red below `minimum`, and the
+/// minimum as a dashed line.
+pub fn cash_forecast(weeks: &[CashBar], minimum: f64, currency: &str) -> String {
+    let (w, h, pad_l, pad_b, pad_t) = (680.0, 260.0, 64.0, 28.0, 12.0);
+    let high = weeks.iter().map(|x| x.1.max(x.2).max(x.3)).fold(minimum.max(0.0), f64::max);
+    let low = weeks.iter().map(|x| x.3).fold(minimum.min(0.0), f64::min);
+    let top = nice_max(high);
+    let bottom = if low < 0.0 { -nice_max(-low) } else { 0.0 };
+    let span = (top - bottom).max(1.0);
+    let plot_w = w - pad_l - 8.0;
+    let plot_h = h - pad_b - pad_t;
+    let y = |v: f64| pad_t + plot_h - plot_h * ((v - bottom) / span);
+    let mut s = format!(r#"<svg viewBox="0 0 {w} {h}" class="chart-svg" role="img" preserveAspectRatio="xMidYMid meet">"#);
+    for i in 0..=4 {
+        let v = bottom + span * i as f64 / 4.0;
+        s += &format!(
+            r#"<line x1="{pad_l}" x2="{}" y1="{:.1}" y2="{:.1}" class="grid"/><text x="{}" y="{:.1}" class="axis" text-anchor="end">{}</text>"#,
+            w - 8.0,
+            y(v),
+            y(v),
+            pad_l - 8.0,
+            y(v) + 4.0,
+            esc(&compact_or_zero(v, currency))
+        );
+    }
+    let group = plot_w / weeks.len().max(1) as f64;
+    let bw = (group * 0.3).min(16.0);
+    let zero = y(0.0);
+    let mut line = String::new();
+    let mut dots = String::new();
+    for (i, (label, receipts, payments, closing)) in weeks.iter().enumerate() {
+        let cx = pad_l + group * i as f64 + group / 2.0;
+        for (v, x, cls, what) in [(*receipts, cx - bw - 1.0, "cf-in", "Receipts"), (*payments, cx + 1.0, "cf-out", "Payments")] {
+            let top_y = y(v.max(0.0));
+            s += &format!(
+                r#"<rect x="{x:.1}" y="{top_y:.1}" width="{bw:.1}" height="{:.1}" rx="3" class="{cls}"><title>{} · {what}: {}</title></rect>"#,
+                (zero - top_y).max(0.0),
+                esc(label),
+                esc(&fmt::money(v, currency))
+            );
+        }
+        let cy = y(*closing);
+        line += &format!("{}{cx:.1},{cy:.1}", if i == 0 { "" } else { " " });
+        let cls = if *closing < minimum { "cf-dot cf-low" } else { "cf-dot" };
+        dots += &format!(
+            r#"<circle cx="{cx:.1}" cy="{cy:.1}" r="4" class="{cls}"><title>{} · Closing cash: {}</title></circle>"#,
+            esc(label),
+            esc(&fmt::money(*closing, currency))
+        );
+        s += &format!(r#"<text x="{cx:.1}" y="{}" class="axis" text-anchor="middle">{}</text>"#, h - 8.0, esc(label));
+    }
+    s += &format!(
+        r#"<line x1="{pad_l}" x2="{}" y1="{:.1}" y2="{:.1}" class="cf-min"><title>Minimum cash: {}</title></line>"#,
+        w - 8.0,
+        y(minimum),
+        y(minimum),
+        esc(&fmt::money(minimum, currency))
+    );
+    s += &format!(r#"<polyline points="{line}" class="cf-line"/>{dots}</svg>"#);
+    s
+}
+
+/// An axis label: `0` without a currency sign.
+fn compact_or_zero(v: f64, currency: &str) -> String {
+    if v.abs() < 0.005 {
+        "0".into()
+    } else {
+        fmt::compact(v, currency)
+    }
+}

@@ -56,7 +56,7 @@ pub fn History(kind: EntityKind, id: Id) -> impl IntoView {
                                 let old = if c.old.is_empty() { "—".to_string() } else { c.old.clone() };
                                 let new = if c.new.is_empty() { "—".to_string() } else { c.new.clone() };
                                 view! {
-                                    <li><span class="hist-field">{fmt::humanize(&c.field)}</span>": "
+                                    <li><span class="hist-field">{super::custom::field_label(st, kind, &c.field)}</span>": "
                                         <span class="hist-old">{old}</span>" → "<span class="hist-new">{new}</span></li>
                                 }
                             })

@@ -527,6 +527,7 @@ impl Database {
         }
         let inv_id = self.insert(Invoice {
             customer_id: so.customer_id,
+            currency: self.inherited_currency(&so.currency, &self.customer_currency(so.customer_id)),
             sales_order_id: Some(id),
             date: ctx.today.clone(),
             lines,
@@ -677,6 +678,8 @@ impl Database {
             let ol = &po.lines[i];
             let (sub, ordered) = (ol.subtotal(), ol.quantity);
             let value = round2(money::prorate(sub, running[i] + l.quantity, ordered) - money::prorate(sub, running[i], ordered));
+            // Goods are valued in the company's currency, at the order's rate.
+            let value = if po.exchange_rate > 0.0 { money::convert(value, po.exchange_rate) } else { value };
             running[i] += l.quantity;
             match l.product_id.and_then(|p| self.get::<Product>(p)).cloned().filter(|p| p.kind != ProductKind::Service) {
                 Some(p) => {
@@ -952,6 +955,7 @@ impl Database {
             let ol = &po.lines[i];
             let (sub, ordered) = (ol.subtotal(), ol.quantity);
             let value = round2(money::prorate(sub, running[i], ordered) - money::prorate(sub, running[i] - l.quantity, ordered));
+            let value = if po.exchange_rate > 0.0 { money::convert(value, po.exchange_rate) } else { value };
             running[i] -= l.quantity;
             returned[i] += l.quantity;
             to_grir += value;
@@ -1041,6 +1045,7 @@ impl Database {
             let credited_bill = self.bills.iter().filter(|b| !b.credit_note && b.purchase_order_id == Some(po.id) && !matches!(b.status, InvoiceStatus::Draft | InvoiceStatus::Cancelled)).map(|b| b.id).max();
             let bill = self.insert(Bill {
                 vendor_id: po.vendor_id,
+                currency: self.inherited_currency(&po.currency, &self.vendor_currency(po.vendor_id)),
                 credit_note: true,
                 credits_bill_id: credited_bill,
                 date: ctx.today.clone(),
@@ -1122,7 +1127,8 @@ impl Database {
             Some(r) => format!("Purchase order {} · goods receipt {r}", po.number),
             None => format!("Purchase order {}", po.number),
         };
-        self.insert(Bill { vendor_id: po.vendor_id, purchase_order_id: Some(po_id), receipt_id: receipt, date: ctx.today.clone(), lines, notes, ..Default::default() })
+        let currency = self.inherited_currency(&po.currency, &self.vendor_currency(po.vendor_id));
+        self.insert(Bill { vendor_id: po.vendor_id, currency, purchase_order_id: Some(po_id), receipt_id: receipt, date: ctx.today.clone(), lines, notes, ..Default::default() })
     }
 
     /// Bill an order at once: a bill of what was received and not billed,
@@ -1146,18 +1152,24 @@ impl Database {
         let grir = self.acct("2050")?;
         let mut out = Vec::new();
         let mut over_price = Vec::new();
+        // In another currency: the bill at its rate, the goods at what their
+        // receipts booked (the order's rate). The difference is a price variance.
+        let bill_rate = if self.is_foreign(&bill.currency) { self.posting_rate(&bill.currency, bill.exchange_rate, &bill.date, "bill")? } else { 0.0 };
+        let at_bill = |x: f64| if bill_rate > 0.0 { money::convert(x, bill_rate) } else { x };
+        let at_order_rate = |x: f64| if po.exchange_rate > 0.0 { money::convert(x, po.exchange_rate) } else { x };
         for (n, l) in bill.lines.iter().enumerate() {
             if self.is_import_vat(l) {
                 continue;
             }
             let net = l.subtotal();
+            let net_company = at_bill(net);
             let Some(i) = l.source_line.map(|i| i as usize) else {
                 // Freight and other charges: to their own account.
                 let a = self.charge_account(bill, l)?;
-                if net > 0.0 {
-                    out.extend([(a, net, 0.0), (grir, 0.0, net)]);
-                } else if net < 0.0 {
-                    out.extend([(grir, -net, 0.0), (a, 0.0, -net)]);
+                if net_company > 0.0 {
+                    out.extend([(a, net_company, 0.0), (grir, 0.0, net_company)]);
+                } else if net_company < 0.0 {
+                    out.extend([(grir, -net_company, 0.0), (a, 0.0, -net_company)]);
                 }
                 continue;
             };
@@ -1181,7 +1193,7 @@ impl Database {
             }
             let at_order = round2(money::prorate(ol.subtotal(), after, ol.quantity) - money::prorate(ol.subtotal(), billed[i], ol.quantity));
             billed[i] = after;
-            let variance = money::add(net, -at_order);
+            let variance = money::add(net_company, -at_order_rate(at_order));
             if variance > 0.0 {
                 out.extend([(ppv, variance, 0.0), (grir, 0.0, variance)]);
             } else if variance < 0.0 {

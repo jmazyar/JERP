@@ -351,27 +351,29 @@ fn lines_editor(key: &'static str, sub: Vec<Field>, rec: RwSignal<Value>, st: Ap
 }
 
 /// The unit price and discount JERP gives a sales line of `product` for
-/// `qty`: the customer's price list, or else the product's sale price.
-fn system_price(st: AppState, customer: Option<Id>, date: &str, product: Id, qty: f64) -> Option<(f64, f64)> {
+/// `qty`: the customer's price list, or else the product's sale price; in
+/// the document's `currency` (empty: the customer's).
+fn system_price(st: AppState, customer: Option<Id>, date: &str, currency: &str, product: Id, qty: f64) -> Option<(f64, f64)> {
     let date = if date.is_empty() { api::today() } else { date.to_string() };
     st.db.with_untracked(|d| {
         let list = d.get::<jerp_core::Product>(product)?.sale_price;
-        Some(d.price_for(customer, product, qty.max(1.0), &date).unwrap_or((list, 0.0)))
+        let currency = if currency.trim().is_empty() { d.customer_currency(customer) } else { currency.to_string() };
+        Some(d.price_for_in(customer, product, qty.max(1.0), &date, &currency).unwrap_or((list, 0.0)))
     })
 }
 
 /// The new price and discount of a sales line whose quantity changes to
 /// `qty`, if JERP set its price (a price typed by hand stays) and the price
 /// for the new quantity differs (a volume price begins or ends).
-fn reprice(st: AppState, customer: Option<Id>, date: &str, before: &Value, qty: f64) -> Option<(f64, f64)> {
+fn reprice(st: AppState, customer: Option<Id>, date: &str, currency: &str, before: &Value, qty: f64) -> Option<(f64, f64)> {
     let product = vid(before, "product_id")?;
     let same = |a: f64, b: f64| (a - b).abs() < 0.005;
-    let (price, disc) = system_price(st, customer, date, product, vnum(before, "quantity"))?;
+    let (price, disc) = system_price(st, customer, date, currency, product, vnum(before, "quantity"))?;
     let has_disc = before.get("discount_pct").is_some();
     if !same(vnum(before, "unit_price"), price) || (has_disc && !same(vnum(before, "discount_pct"), disc)) {
         return None;
     }
-    let new = system_price(st, customer, date, product, qty)?;
+    let new = system_price(st, customer, date, currency, product, qty)?;
     (!same(new.0, price) || (has_disc && !same(new.1, disc))).then_some(new)
 }
 
@@ -513,11 +515,16 @@ fn line_row(
                                 });
                                 // Customer price list (sales documents only).
                                 if !purchase {
-                                    let (cust, date, qty) = rec.with_untracked(|r| {
-                                        (vid(r, "customer_id"), vstr(r, "date"), vnum(&r[key][i], "quantity"))
+                                    let (cust, date, qty, currency) = rec.with_untracked(|r| {
+                                        (vid(r, "customer_id"), vstr(r, "date"), vnum(&r[key][i], "quantity"), vstr(r, "currency"))
                                     });
                                     let date = if date.is_empty() { api::today() } else { date };
-                                    if let Some((price, disc)) = st.db.with_untracked(|d| d.price_for(cust, p.id, qty.max(1.0), &date)) {
+                                    // In the document's currency (empty: the customer's).
+                                    let found = st.db.with_untracked(|d| {
+                                        let currency = if currency.trim().is_empty() { d.customer_currency(cust) } else { currency };
+                                        d.price_for_in(cust, p.id, qty.max(1.0), &date, &currency)
+                                    });
+                                    if let Some((price, disc)) = found {
                                         rec.update(|r| {
                                             let line = &mut r[key][i];
                                             if line.get("quantity").is_some() {
@@ -553,6 +560,23 @@ fn line_row(
                                             l["unit_price"] = json!((per_unit * factor * 1_000_000.0).round() / 1_000_000.0);
                                         }
                                     });
+                                }
+                                // Purchase prices are kept in the company's currency: a
+                                // document in another one gets them at the rate of its date.
+                                if purchase {
+                                    let (vendor, date, currency, price) = rec.with_untracked(|r| (vid(r, "vendor_id"), vstr(r, "date"), vstr(r, "currency"), vnum(&r[key][i], "unit_price")));
+                                    let date = if date.is_empty() { api::today() } else { date };
+                                    let converted = st.db.with_untracked(|d| {
+                                        let currency = if currency.trim().is_empty() { d.vendor_currency(vendor) } else { currency };
+                                        d.is_foreign(&currency).then(|| d.from_company(&currency, price, &date))
+                                    });
+                                    if let Some(x) = converted {
+                                        rec.update(|r| {
+                                            if r[key][i].get("unit_price").is_some() {
+                                                r[key][i]["unit_price"] = json!(x);
+                                            }
+                                        });
+                                    }
                                 }
                                 rev.update(|x| *x += 1);
                             }
@@ -610,8 +634,8 @@ fn line_row(
                                     rec.update(|r| r[key][i][k] = json!(x));
                                 }
                                 if reprices {
-                                    let (cust, date) = rec.with_untracked(|r| (vid(r, "customer_id"), vstr(r, "date")));
-                                    if let Some((price, disc)) = reprice(st, cust, &date, &before, x) {
+                                    let (cust, date, currency) = rec.with_untracked(|r| (vid(r, "customer_id"), vstr(r, "date"), vstr(r, "currency")));
+                                    if let Some((price, disc)) = reprice(st, cust, &date, &currency, &before, x) {
                                         rec.update(|r| {
                                             let line = &mut r[key][i];
                                             line["unit_price"] = json!(price);

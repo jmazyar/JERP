@@ -20,6 +20,10 @@ struct Doc<'a, T: Record> {
     status: InvoiceStatus,
     total: f64,
     paid: f64,
+    /// Total and paid in the company's currency, as booked on the control
+    /// account (the same as total and paid but for documents in another currency).
+    total_company: f64,
+    paid_company: f64,
     journal_id: Option<Id>,
 }
 
@@ -47,7 +51,16 @@ pub(super) fn receivables(db: &Database, ledger: &Ledger) -> AreaReport {
     let docs: Vec<Doc<Invoice>> = db
         .invoices
         .iter()
-        .map(|i| Doc { rec: i, number: &i.number, status: i.status, total: i.total(), paid: i.paid, journal_id: i.journal_id })
+        .map(|i| Doc {
+            rec: i,
+            number: &i.number,
+            status: i.status,
+            total: i.total(),
+            paid: i.paid,
+            total_company: i.total_company(),
+            paid_company: if i.at_rate() { i.paid_company } else { i.paid },
+            journal_id: i.journal_id,
+        })
         .collect();
     let jes: HashMap<Id, &JournalEntry> = db.journal_entries.iter().map(|j| (j.id, j)).collect();
     let control = ledger.account(side.control);
@@ -69,8 +82,11 @@ pub(super) fn receivables(db: &Database, ledger: &Ledger) -> AreaReport {
         if !je.counts() {
             continue;
         }
-        // The credit note credits receivables with what it set against the invoice.
-        let applied = -je_net_debit(je, control);
+        // The credit note credits receivables with what it set against the
+        // invoice; booked in the company's currency for an invoice in another
+        // one, whose amount the return keeps.
+        let foreign = db.get::<Invoice>(inv).is_some_and(|i| i.at_rate());
+        let applied = if foreign { ret.credit_applied } else { -je_net_debit(je, control) };
         if applied != 0.0 {
             *settled.entry(inv).or_default() += money::dec(applied);
         }
@@ -95,7 +111,16 @@ pub(super) fn payables(db: &Database, ledger: &Ledger) -> AreaReport {
         .bills
         .iter()
         .filter(|b| !b.credit_note)
-        .map(|b| Doc { rec: b, number: &b.number, status: b.status, total: b.total(), paid: b.paid, journal_id: b.journal_id })
+        .map(|b| Doc {
+            rec: b,
+            number: &b.number,
+            status: b.status,
+            total: b.total(),
+            paid: b.paid,
+            total_company: b.total_company(),
+            paid_company: if b.at_rate() { b.paid_company } else { b.paid },
+            journal_id: b.journal_id,
+        })
         .collect();
     let jes: HashMap<Id, &JournalEntry> = db.journal_entries.iter().map(|j| (j.id, j)).collect();
     let mut settled: HashMap<Id, Decimal> = HashMap::new();
@@ -241,7 +266,7 @@ fn shared<T: Record>(
             }
             _ => {}
         }
-        open += money::dec(d.total) - money::dec(d.paid);
+        open += money::dec(d.total_company) - money::dec(d.paid_company);
         if d.paid < 0.0 {
             r.add(
                 Finding::new(Severity::Critical, area, format!("{} {n} has a negative paid amount.", cap(s.doc)))
@@ -332,16 +357,16 @@ fn shared<T: Record>(
                 ),
                 Some((_, Some(je))) => {
                     let booked = on_control(je);
-                    if !money::same(booked, d.total) {
+                    if !money::same(booked, d.total_company) {
                         r.add(
                             Finding::new(
                                 Severity::Critical,
                                 area,
-                                format!("Journal entry {} books {} on account {}, but {} {n} totals {}.", je.number, amount(booked), s.control, s.doc, amount(d.total)),
+                                format!("Journal entry {} books {} on account {}, but {} {n} totals {}.", je.number, amount(booked), s.control, s.doc, amount(d.total_company)),
                             )
                             .on(d.rec)
-                            .amounts(d.total, booked)
-                            .fix(format!("Post a correcting journal entry for the difference of {}.", amount(d.total - booked))),
+                            .amounts(d.total_company, booked)
+                            .fix(format!("Post a correcting journal entry for the difference of {}.", amount(d.total_company - booked))),
                         );
                     }
                     if je.reversed_by.is_some() {
@@ -375,16 +400,18 @@ fn shared<T: Record>(
         match p.journal_id.and_then(|j| jes.get(&j)) {
             Some(je) if je.counts() => {
                 let booked = -on_control(je);
-                if !money::same(booked, p.amount) {
+                // In another currency: the value it took off the control account.
+                let expected = if p.currency.is_empty() { p.amount } else { p.settled_company };
+                if !money::same(booked, expected) {
                     r.add(
                         Finding::new(
                             Severity::Critical,
                             area,
-                            format!("Journal entry {} of payment {} books {} on account {}, not the payment amount {}.", je.number, p.number, amount(booked), s.control, amount(p.amount)),
+                            format!("Journal entry {} of payment {} books {} on account {}, not the payment amount {}.", je.number, p.number, amount(booked), s.control, amount(expected)),
                         )
                         .on(*p)
-                        .amounts(p.amount, booked)
-                        .fix(format!("Post a correcting journal entry for the difference of {}.", amount(p.amount - booked))),
+                        .amounts(expected, booked)
+                        .fix(format!("Post a correcting journal entry for the difference of {}.", amount(expected - booked))),
                     );
                 }
             }

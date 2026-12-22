@@ -502,7 +502,8 @@ impl Database {
 
     pub(crate) fn sees_document(&self, user: &User, sight: &Sight, a: &Attachment) -> bool {
         use EntityKind as E;
-        if !attachment_seen(user, a, self.user_sees(user, a.record_kind)) {
+        // Customer portal accounts: documents attached to records are internal.
+        if user.role == Role::Customer || !attachment_seen(user, a, self.user_sees(user, a.record_kind)) {
             return false;
         }
         let attached_it = !a.uploaded_by.is_empty() && a.uploaded_by == user.username;

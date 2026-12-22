@@ -63,6 +63,9 @@ pub struct Database {
     pub vendors: Table<Vendor>,
     pub purchase_orders: Table<PurchaseOrder>,
     pub requisitions: Table<Requisition>,
+    /// Requests for quotation and the vendors' quotes (see [`crate::rfq`]).
+    pub rfqs: Table<crate::rfq::Rfq>,
+    pub vendor_quotes: Table<crate::rfq::VendorQuote>,
     pub price_lists: Table<PriceList>,
     pub return_orders: Table<ReturnOrder>,
     pub contracts: Table<Contract>,
@@ -264,6 +267,22 @@ pub enum Command {
     SubmitRequisition { id: Id },
     DecideRequisition { id: Id, approve: bool },
     OrderRequisition { id: Id },
+    /// A draft request for quotation of approved purchase requests (see [`crate::rfq`]).
+    RequestQuotes {
+        #[serde(default)]
+        ids: Vec<Id>,
+    },
+    /// Send a request for quotation to the vendors it did not go to yet.
+    SendRfq { id: Id },
+    /// Give lines of a request for quotation to quotes: draft purchase
+    /// orders, one per vendor; with `update_prices` the vendor prices too.
+    AwardRfq {
+        id: Id,
+        #[serde(default)]
+        awards: Vec<crate::rfq::RfqAward>,
+        #[serde(default)]
+        update_prices: bool,
+    },
     // planning, quality & maintenance
     RunMrp,
     PlanMaintenance { days: u32 },
@@ -432,6 +451,10 @@ pub enum Command {
     /// Banking, payment terms, dunning, year-end and fixed assets (see
     /// [`crate::accounting::FinanceAction`]).
     Finance { action: crate::accounting::FinanceAction },
+    /// The customer portal: inviting contacts, switching their accounts,
+    /// showing quotations there, and what customers do in it (see
+    /// [`crate::portal::PortalAction`]).
+    Portal { action: crate::portal::PortalAction },
     // admin
     SetPassword { user_id: Id, password: String },
     UpdateSettings { settings: Settings },
@@ -510,6 +533,7 @@ impl Command {
             C::ReceiveReturn { id } | C::CreditReturn { id } | C::RefundReturn { id } => (K::ReturnOrder, *id),
             C::RenewContract { id } => (K::Contract, *id),
             C::SubmitRequisition { id } | C::DecideRequisition { id, .. } | C::OrderRequisition { id } => (K::Requisition, *id),
+            C::SendRfq { id } | C::AwardRfq { id, .. } => (K::Rfq, *id),
             C::CompleteMaintenance { id } => (K::MaintenanceOrder, *id),
             C::InvoiceProject { id } | C::ApproveProjectTime { id, .. } => (K::Project, *id),
             C::DecideTime { id, .. } => (K::TimeEntry, *id),
@@ -528,6 +552,7 @@ impl Command {
             C::DecideExpense { id, .. } => (K::ExpenseClaim, *id),
             C::SetPassword { user_id, .. } => (K::User, *user_id),
             C::Finance { action } => return action.target(),
+            C::Portal { action } => return action.target(),
             C::RunDepreciation { .. }
             | C::CloseBooks { .. }
             | C::ImportBank { .. }
@@ -535,6 +560,8 @@ impl Command {
             | C::BillContracts { .. }
             | C::RunMrp
             | C::RunMrpFor { .. }
+            // A new request for quotation; the purchase requests stay as they are.
+            | C::RequestQuotes { .. }
             | C::PlanMaintenance { .. }
             | C::PurgeCandidates { .. }
             | C::ExpireQuotes { .. }
@@ -610,6 +637,9 @@ impl Command {
             C::SubmitRequisition { .. } => "Submit requisition".into(),
             C::DecideRequisition { approve, .. } => (if *approve { "Approve requisition" } else { "Reject requisition" }).into(),
             C::OrderRequisition { .. } => "Order requisition".into(),
+            C::RequestQuotes { .. } => "Request quotations".into(),
+            C::SendRfq { .. } => "Send request for quotation".into(),
+            C::AwardRfq { .. } => "Award request for quotation".into(),
             C::RunMrp => "Run material planning".into(),
             C::PlanMaintenance { .. } => "Plan maintenance".into(),
             C::CompleteMaintenance { .. } => "Complete maintenance".into(),
@@ -652,6 +682,7 @@ impl Command {
             C::ImportRecords { kind, .. } => format!("Import {}", kind.label().to_lowercase()),
             C::SetPassword { .. } => "Set password".into(),
             C::Finance { action } => action.label(),
+            C::Portal { action } => action.label(),
             C::UpdateSettings { .. } => "Update settings".into(),
             C::ResetDemo { .. } => "Reset demo data".into(),
             C::ClearAll { .. } => "Clear all data".into(),
@@ -703,6 +734,8 @@ impl Command {
             }
             C::RunDepreciation { .. } => Module::Assets,
             C::Finance { action } => action.module(),
+            // Checked in `authorize_portal` (customers' own actions have none).
+            C::Portal { action } => return action.module(),
             C::CloseBooks { .. } => Module::Finance,
             C::ImportBank { .. }
             | C::AutoReconcile
@@ -715,6 +748,7 @@ impl Command {
             }
             C::SubmitRequisition { .. } => Module::Dashboard,
             C::DecideRequisition { .. } | C::OrderRequisition { .. } => Module::Purchasing,
+            C::RequestQuotes { .. } | C::SendRfq { .. } | C::AwardRfq { .. } => Module::Purchasing,
             C::RunMrp | C::PlanMaintenance { .. } | C::CompleteMaintenance { .. } => Module::Manufacturing,
             C::InvoiceProject { .. } | C::DecideTime { .. } | C::ApproveProjectTime { .. } => Module::Projects,
             C::StartWorkOrder { .. } | C::CompleteWorkOrder { .. } => Module::Manufacturing,
@@ -1110,6 +1144,16 @@ impl Database {
                 v["date"] = today.into();
                 v["sample_size"] = 10.0.into();
             }
+            E::Rfq => {
+                v["date"] = today.into();
+                v["due_date"] = add_days(today, 7).into();
+                v["lines"] = json!([{"product_id": null, "description": "", "quantity": 1.0, "unit": "", "needed_on": add_days(today, 14)}]);
+                v["vendors"] = json!([{"vendor_id": null}]);
+            }
+            E::VendorQuote => {
+                v["received_on"] = today.into();
+                v["valid_until"] = add_days(today, 30).into();
+            }
             E::Equipment => {
                 v["interval_days"] = 90.into();
                 v["last_service"] = today.into();
@@ -1134,6 +1178,7 @@ Probation period: 6 months. Vacation: 30 days per year."
             _ => {}
         }
         self.people_defaults(kind, today, &mut v);
+        self.custom_defaults(kind, &mut v);
         v
     }
 
@@ -1386,6 +1431,11 @@ Probation period: 6 months. Vacation: 30 days per year."
         if self.access_ended(user, &ctx.today) {
             return Err("Your access ended with your last working day".into());
         }
+        // Customer portal accounts may do only what the portal offers, and
+        // the portal's commands have rules of their own (see `portal`).
+        if let Some(rule) = self.authorize_portal(user, cmd) {
+            return rule;
+        }
         match cmd {
             Command::SetPassword { user_id, .. } => {
                 if user.role == Role::Admin || user.id == *user_id {
@@ -1615,6 +1665,8 @@ Probation period: 6 months. Vacation: 30 days per year."
                 if let Some(user) = self.user_by_name(&ctx.user) {
                     self.keep_hidden(user, kind, &mut record);
                 }
+                // Fields of your own: checked, and kept as stored where the user may not change them.
+                crate::custom_fields::check_input(self, self.user_by_name(&ctx.user), kind, &mut record)?;
                 // Business dates are stored as plain YYYY-MM-DD (a time of day is dropped).
                 normalize_dates(&mut record);
                 let before = self.before_save_people(kind, &record);
@@ -1686,6 +1738,7 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::RunDepreciation { period } => self.run_depreciation(ctx, &period),
             C::CloseBooks { until } => self.close_books(ctx, &until),
             C::Finance { action } => self.apply_finance(ctx, action),
+            C::Portal { action } => self.apply_portal(ctx, action),
             C::ImportBank { csv } => self.import_bank(ctx, &csv),
             C::AutoReconcile => self.auto_reconcile(),
             C::MatchBank { id, payment_id } => self.match_bank(id, payment_id),
@@ -1700,6 +1753,9 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::SubmitRequisition { id } => self.submit_requisition(id),
             C::DecideRequisition { id, approve } => self.decide_requisition(ctx, id, approve),
             C::OrderRequisition { id } => self.order_requisition(ctx, id),
+            C::RequestQuotes { ids } => self.request_quotes(ctx, &ids),
+            C::SendRfq { id } => self.send_rfq(ctx, id),
+            C::AwardRfq { id, awards, update_prices } => self.award_rfq(ctx, id, &awards, update_prices),
             C::RunMrp => self.run_mrp(ctx),
             C::PlanMaintenance { days } => self.plan_maintenance(ctx, days),
             C::CompleteMaintenance { id } => self.complete_maintenance(ctx, id),
@@ -1799,6 +1855,7 @@ Probation period: 6 months. Vacation: 30 days per year."
                 crate::tax::check_tax_settings(&settings.tax, self)?;
                 crate::customers::check_sales_settings(&settings.sales)?;
                 crate::accounting::check_finance_settings(&settings.finance, self)?;
+                crate::branding::check_branding(&settings.branding)?;
                 if settings.company_name.trim().is_empty() {
                     return Err("Company name is required".into());
                 }
@@ -1817,9 +1874,12 @@ Probation period: 6 months. Vacation: 30 days per year."
                 }
                 let mut s = settings;
                 s.currency = s.currency.trim().to_uppercase();
+                let company_currency = s.currency.clone();
+                crate::currency::check_currency_settings(&mut s.currencies, &company_currency, self)?;
                 // Only "Close books" moves the closing date.
                 s.books_closed_until = self.settings.books_closed_until.clone();
                 crate::accounting::keep_command_fields(&mut s.finance, &self.settings.finance);
+                crate::custom_fields::settle(&mut s.custom_fields, self)?;
                 s.setup_pending = false;
                 self.settings = s;
                 Ok(Outcome::new("Settings saved", None, None))
@@ -2074,6 +2134,7 @@ Probation period: 6 months. Vacation: 30 days per year."
                 let n = c.number.clone();
                 done(&n)
             }
+            E::Rfq | E::VendorQuote => self.cancel_quotation(kind, id),
             _ => self.cancel_ops(kind, id),
         }
     }

@@ -634,7 +634,7 @@ fn same(a: &str, b: &str) -> bool {
 
 /// A number as people write it: `1234.5`, `1,234.50`, `1.234,50` (with
 /// `decimal_comma`), `€ 12`, `19 %`, `1'000`, `120.00-`.
-fn number(s: &str, decimal_comma: bool) -> Option<f64> {
+pub(crate) fn number(s: &str, decimal_comma: bool) -> Option<f64> {
     let mut t: String = s.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\'' | '’' | '€' | '$' | '£' | '¥' | '%')).collect();
     // Some systems put the minus sign last.
     if t.len() > 1 && t.ends_with('-') && !t.starts_with('-') {
@@ -649,7 +649,7 @@ fn number(s: &str, decimal_comma: bool) -> Option<f64> {
 
 /// `2026-12-31`, `31.12.2026`, `31/12/2026`, `31.12.26`; `12/31/2026` when
 /// the day can only come second. A time after the date is left out.
-fn date_cell(s: &str) -> Option<String> {
+pub(crate) fn date_cell(s: &str) -> Option<String> {
     let s = s.trim();
     if let Some(d) = canonical_date(s) {
         return Some(d);
@@ -671,7 +671,7 @@ fn date_cell(s: &str) -> Option<String> {
     parse_date(&iso).map(|_| iso)
 }
 
-fn boolean(s: &str) -> Option<bool> {
+pub(crate) fn boolean(s: &str) -> Option<bool> {
     match norm(s).as_str() {
         "yes" | "y" | "true" | "1" | "x" | "ja" | "j" | "active" | "aktiv" | "wahr" => Some(true),
         "no" | "n" | "false" | "0" | "nein" | "inactive" | "inaktiv" | "falsch" => Some(false),
@@ -912,6 +912,8 @@ struct Sheet {
     /// For each of `cols`, the file's column it is read from.
     at: Vec<Option<usize>>,
     decimal_comma: bool,
+    /// Columns that fill fields of your own, with their position.
+    custom: Vec<(crate::custom_fields::CustomField, usize)>,
 }
 
 impl Sheet {
@@ -939,7 +941,7 @@ impl Sheet {
             };
             matches.push(ColumnMatch { column: header.trim().to_string(), field, note });
         }
-        (Sheet { cols, at, decimal_comma }, matches)
+        (Sheet { cols, at, decimal_comma, custom: Vec::new() }, matches)
     }
 
     /// Refuse a file without the columns every row needs.
@@ -1040,7 +1042,7 @@ impl Sheet {
                 v[c.key] = x;
             }
         }
-        Ok(())
+        crate::custom_fields::fill_from_row(&self.custom, row, self.decimal_comma, v)
     }
 
     /// `12345` and `Berlin` → `12345 Berlin`.
@@ -1135,7 +1137,8 @@ impl Database {
             return Err("The file has no rows below its column names".into());
         }
         let restricted = self.restricted(&user, kind);
-        let (sheet, matches) = Sheet::read(kind, &columns, decimal_comma, &restricted);
+        let (mut sheet, mut matches) = Sheet::read(kind, &columns, decimal_comma, &restricted);
+        sheet.custom = crate::custom_fields::import_columns(self, &user, kind.entity(), &columns, &mut matches);
         sheet.check_columns(kind, &columns)?;
         let date = match date.trim() {
             "" => ctx.today.clone(),
@@ -1245,6 +1248,7 @@ impl Database {
     /// as it is stored, and the same rules apply.
     fn store<T: Record>(&mut self, ctx: &Ctx, user: &User, mut v: Value, found: Option<Id>) -> Result<Done, String> {
         self.keep_hidden(user, T::KIND, &mut v);
+        crate::custom_fields::check_input(self, Some(user), T::KIND, &mut v)?;
         if let Some(id) = found {
             let new: T = serde_json::from_value(v.clone()).map_err(|e| format!("Invalid data: {e}"))?;
             if self.get::<T>(id) == Some(&new) {

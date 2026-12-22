@@ -30,7 +30,11 @@
 //! * [`tax`]     – tax codes, tax positions, VAT IDs, the VAT return by box,
 //!   the EU sales list and the legal details of invoices; [`einvoice`] –
 //!   e-invoices (EN 16931 in CII and UBL), written and read
-//! * [`money`]   – exact decimal arithmetic and rounding for amounts
+//! * [`forecast`] – the 13-week cash forecast: open invoices and bills,
+//!   contracts, salaries, VAT, recurring entries and planned items, week by week
+//! * [`money`]   – exact decimal arithmetic and rounding for amounts;
+//!   [`currency`] – other currencies, exchange rates, exchange differences
+//!   and the revaluation of open items
 //! * [`numbering`] – document numbers given when invoices, credit notes and
 //!   bills are posted, from sequences without gaps
 //! * [`store`]   – saving the data as individual records (SQLite on desktop);
@@ -60,6 +64,14 @@
 //!   of a company server, sign-in security and the history of changes
 //! * [`auth`]    – password hashing, role based access control and the
 //!   data each role may see
+//! * [`portal`]  – the customer portal: contacts of a customer who sign in
+//!   on the company server, see their own documents and answer quotations
+//! * [`workday`] – My day, everybody's own work list, and the management
+//!   exceptions
+//! * [`custom_fields`] – fields of your own that administrators add to
+//!   records
+//! * [`rfq`]     – requests for quotation to several vendors, comparing
+//!   their quotes, awarding them to purchase orders, and vendor scorecards
 //!
 //! The same crate is compiled natively (inside the Tauri backend) and to
 //! WebAssembly (inside the browser build), so every platform runs the exact
@@ -69,12 +81,16 @@ pub mod accounting;
 pub mod auth;
 pub mod automation;
 pub mod banking;
+pub mod branding;
 pub mod crm;
+pub mod currency;
+pub mod custom_fields;
 pub mod customers;
 pub mod db;
 pub mod einvoice;
 pub mod files;
 pub mod finance;
+pub mod forecast;
 pub mod hiring;
 pub mod holidays;
 pub mod hr;
@@ -90,8 +106,10 @@ pub mod ops;
 pub mod payroll;
 pub mod payroll_import;
 pub mod people;
+pub mod portal;
 pub mod records;
 pub mod reports;
+pub mod rfq;
 pub mod sales;
 pub mod sales_analysis;
 pub mod schema;
@@ -104,6 +122,7 @@ pub mod tax;
 pub mod table;
 pub mod util;
 pub mod validation;
+pub mod workday;
 
 pub use accounting::{
     default_dunning_levels, role_info, AccountRole, AssetClass, BankAccount, ChartTemplate, CsvProfile, DunningLevel, FinanceAction, FinanceSettings, ItemRest,
@@ -115,8 +134,14 @@ pub use ledger::{months_between, CashFlow, ChecklistItem, ExportFile, GeneralLed
 pub use automation::*;
 pub use crm::*;
 pub use customers::{default_stages, SalesSettings, StageSetting, MERGEABLE};
+pub use currency::{check_currency_settings, is_iso_code, parse_rates, CurrencySettings, ExchangeRate, REVALUATION_SOURCE};
+pub use custom_fields::{CustomField, CustomType, CustomValues};
 pub use db::*;
 pub use files::{FileLimits, NewFile};
+pub use forecast::{
+    check_cash_forecast_settings, week_start, CashCategory, CashForecast, CashForecastOptions, CashForecastSettings, CashItem, CashScenario, CashWeek, PlannedCash,
+    PlannedRepeat, VatFilingPeriod, FORECAST_WEEKS,
+};
 pub use hiring::*;
 pub use holidays::{easter, public_holidays, region_name, HOLIDAY_REGIONS};
 pub use hr::{CertificateAlert, HrSettings, LeaveBalance, LeavePolicy, Overtime, OWN_DETAILS, SELF_SERVICE};
@@ -128,13 +153,16 @@ pub use payroll::{iban, payroll_templates, PayrollRun, SalaryTransfer};
 pub use payroll_import::{PayrollFile, PayrollInput, PayrollLine};
 pub use records::{Hooks, Record};
 pub use reports::*;
+pub use rfq::{LineComparison, LineOffer, QuoteComparison, QuoteLine, QuoteSummary, Rfq, RfqAward, RfqLine, RfqVendor, VendorScorecard, VendorQuote, DEFAULT_RFQ_NUMBER};
 pub use sales_analysis::{SalesGroup, SalesRow};
 pub use schema::*;
 pub use stock::{serials, StockAgeRow, LineProgress, LotRow, MovementRow, TraceRow, ValuationRow, STOCK_AGE_BUCKETS, PRICE_VARIANCE, QUARANTINE_BIN};
 pub use sync::{Delta, SyncResult};
+pub use portal::{PortalAction, PortalSummary};
 pub use einvoice::{EInvoiceData, EInvoiceImport};
 pub use tax::{
     check_vat_id, country_iso, legal_footer, legal_problems, normalize_vat_id, vat_breakdown, DimensionRow, EInvoiceFormat, EuSalesRow, LegalSettings,
     TaxCode, TaxKind, TaxMapping, TaxPosition, TaxRole, TaxSettings, TaxTag, TaxTemplate, VatBoxReport, VatBoxRow, VatCodeRow,
 };
 pub use integrity::{AreaReport, Finding, IntegrityReport, Severity};
+pub use workday::{Urgency, WorkArea, WorkItem, WorkRecord};

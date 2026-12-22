@@ -7,7 +7,8 @@ use leptos::prelude::*;
 use crate::api;
 use crate::components::Empty;
 use crate::fmt;
-use crate::icons::{Icon, Logo};
+use crate::branding::CompanyMark;
+use crate::icons::Icon;
 use crate::state::use_app;
 
 #[derive(Clone, PartialEq)]
@@ -132,6 +133,18 @@ pub fn Careers(#[prop(optional)] public: bool) -> impl IntoView {
     });
     let company = move || st.db.with(|d| d.settings.company_name.clone());
     let intro = move || st.db.with(|d| d.settings.careers_intro.clone());
+    let about = Memo::new(move |_| st.db.with(|d| d.settings.branding.careers.about.clone()));
+    // The company's picture behind the title, darkened so the text stays readable.
+    let hero_style = Memo::new(move |_| {
+        st.db.with(|d| {
+            let img = &d.settings.branding.careers.header_image;
+            if img.is_empty() {
+                String::new()
+            } else {
+                format!("background:linear-gradient(rgba(12,14,30,.55),rgba(12,14,30,.55)),url(\"{img}\") center/cover no-repeat")
+            }
+        })
+    });
 
     let list = move || {
         let js = jobs.get();
@@ -174,8 +187,8 @@ pub fn Careers(#[prop(optional)] public: bool) -> impl IntoView {
 
     view! {
         <div class={if public { "careers public" } else { "careers" }}>
-            <div class="careers-hero">
-                <Logo size=56/>
+            <div class="careers-hero" style=move || hero_style.get()>
+                <CompanyMark size=56/>
                 <h1>{move || format!("Careers at {}", company())}</h1>
                 <p>{intro}</p>
                 {public.then(|| view! {
@@ -184,6 +197,15 @@ pub fn Careers(#[prop(optional)] public: bool) -> impl IntoView {
                     </button>
                 })}
             </div>
+            {move || {
+                let text = about.get();
+                (!text.trim().is_empty()).then(|| view! {
+                    <section class="card careers-about">
+                        <h2>{move || format!("About {}", company())}</h2>
+                        <p>{text}</p>
+                    </section>
+                })
+            }}
             {move || done.get().map(|msg| view! {
                 <div class="card success-card">
                     <div class="modal-icon"><Icon name="check"/></div>

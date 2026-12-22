@@ -5,10 +5,15 @@
 //!   period, less the invoices cancelled in it and the credit notes issued in
 //!   it (as [`Database::sales_by_customer`] counts them).
 //! * **Cost** is the cost of goods sold where JERP knows it: the cost at which
-//!   the goods of the invoice's sales order left the warehouse. Services,
-//!   and invoices written without an order, have no cost here. Goods that
-//!   came back into stock with a return take their cost back.
-//! * **Margin** is revenue less cost.
+//!   the goods of the invoice's sales order left the warehouse, up to the
+//!   invoice's date (a later delivery of the same order belongs to a later
+//!   invoice and does not change this one). Goods that came back into stock
+//!   with a return take their cost back.
+//! * **Without cost** is the revenue of lines whose cost JERP does not know:
+//!   services, and goods invoiced without a delivery of a sales order. An
+//!   unknown cost is not a cost of zero.
+//! * **Margin** is revenue less cost; **margin %** is that of the lines whose
+//!   cost is known, so lines without a cost do not make it look higher.
 
 use std::collections::HashMap;
 
@@ -71,10 +76,48 @@ pub struct SalesRow {
     /// Cost of goods sold, where known.
     pub cost: f64,
     pub margin: f64,
-    /// Margin in percent of revenue (`None` without revenue).
+    /// Revenue of the lines whose cost is not known (services, goods sold
+    /// without a delivery): their margin is unknown, not 100 %.
+    pub uncosted: f64,
+    /// Margin in percent of the revenue whose cost is known (`None` without such revenue).
     pub margin_pct: Option<f64>,
     /// Invoices and credit notes in the group.
     pub documents: usize,
+}
+
+/// Goods of a sales order that left the warehouse.
+struct Delivered<'a> {
+    date: &'a str,
+    product: Id,
+    quantity: f64,
+    unit_cost: f64,
+}
+
+/// The deliveries of each sales order.
+type Deliveries<'a> = HashMap<Id, Vec<Delivered<'a>>>;
+
+/// The average cost per unit of each product of some deliveries.
+fn average_costs<'a>(moves: impl Iterator<Item = &'a Delivered<'a>>) -> HashMap<Id, f64> {
+    let mut sums: HashMap<Id, (f64, f64)> = HashMap::new();
+    for m in moves {
+        let e = sums.entry(m.product).or_insert((0.0, 0.0));
+        e.0 += m.quantity;
+        e.1 += m.quantity * m.unit_cost;
+    }
+    sums.into_iter().filter(|(_, (q, _))| *q > 0.0).map(|(p, (q, c))| (p, c / q)).collect()
+}
+
+/// The cost per unit at which each product of a sales order left the
+/// warehouse, by the deliveries up to `until` (all of them when none was by
+/// then, as for an invoice written before the goods went out).
+fn delivered_costs(deliveries: &Deliveries, order: Option<Id>, until: &str) -> HashMap<Id, f64> {
+    let Some(moves) = order.and_then(|o| deliveries.get(&o)) else { return HashMap::new() };
+    let by_then = average_costs(moves.iter().filter(|m| m.date <= until));
+    if by_then.is_empty() {
+        average_costs(moves.iter())
+    } else {
+        by_then
+    }
 }
 
 /// One line sold (or credited, with negative amounts).
@@ -89,22 +132,22 @@ struct Sold<'a> {
     /// Goods went out or came back (not for a credit note of amounts only).
     counts_qty: bool,
     document: String,
+    /// The exchange rate of a document in another currency (0: the company's).
+    rate: f64,
 }
 
 impl Database {
-    /// The cost per unit at which each product of a sales order left the
-    /// warehouse (from its delivery moves).
-    fn delivered_costs(&self, order: Option<Id>) -> HashMap<Id, f64> {
-        let Some(so) = order.and_then(|o| self.get::<SalesOrder>(o)) else { return HashMap::new() };
-        let mut sums: HashMap<Id, (f64, f64)> = HashMap::new();
-        for m in self.stock_moves.iter().filter(|m| m.kind == MoveKind::Delivery && !so.number.is_empty() && m.reference.contains(so.number.as_str())) {
-            if let Some(p) = m.product_id {
-                let e = sums.entry(p).or_insert((0.0, 0.0));
-                e.0 += -m.quantity;
-                e.1 += -m.quantity * m.unit_cost;
+    /// The delivery moves of each sales order, found in one pass over the
+    /// stock moves (a delivery move names its order's number).
+    fn deliveries_by_order(&self) -> Deliveries<'_> {
+        let by_number: HashMap<&str, Id> = self.sales_orders.iter().filter(|o| !o.number.is_empty()).map(|o| (o.number.as_str(), o.id)).collect();
+        let mut out: Deliveries = HashMap::new();
+        for m in self.stock_moves.iter().filter(|m| m.kind == MoveKind::Delivery) {
+            if let (Some(p), Some(o)) = (m.product_id, by_number.get(m.reference.as_str())) {
+                out.entry(*o).or_default().push(Delivered { date: m.date.as_str(), product: p, quantity: -m.quantity, unit_cost: m.unit_cost });
             }
         }
-        sums.into_iter().filter(|(_, (q, _))| *q > 0.0).map(|(p, (q, c))| (p, c / q)).collect()
+        out
     }
 
     /// The sales analysis of a period, grouped. Rows by revenue (months in
@@ -113,6 +156,7 @@ impl Database {
         let (from, to) = (range_bound(from), range_bound(to));
         let within = |d: &str| d >= from.as_str() && d <= to.as_str();
         let mut sold: Vec<Sold> = Vec::new();
+        let deliveries = self.deliveries_by_order();
         for i in &self.invoices {
             let reversal = || {
                 i.journal_id
@@ -136,11 +180,12 @@ impl Database {
                 _ if within(&i.date) => (1.0, i.date.as_str()),
                 _ => continue,
             };
-            let costs = self.delivered_costs(i.sales_order_id);
+            let costs = delivered_costs(&deliveries, i.sales_order_id, &i.date);
             let owner = i.owner_id.or_else(|| i.sales_order_id.and_then(|o| self.get::<SalesOrder>(o)).and_then(|o| o.owner_id));
+            let rate = if i.at_rate() { i.exchange_rate } else { 0.0 };
             for line in &i.lines {
                 let unit_cost = line.product_id.and_then(|p| costs.get(&p).copied());
-                sold.push(Sold { customer: i.customer_id, owner, date, line, sign, unit_cost, counts_qty: true, document: i.title() });
+                sold.push(Sold { customer: i.customer_id, owner, date, line, sign, unit_cost, counts_qty: true, document: i.title(), rate });
             }
         }
         for r in self.return_orders.iter().filter(|r| r.status == ReturnStatus::Credited) {
@@ -149,16 +194,21 @@ impl Database {
                 continue;
             }
             let invoice = r.invoice_id.and_then(|i| self.get::<Invoice>(i));
-            let costs = if r.restock && !r.credit_only { self.delivered_costs(invoice.and_then(|i| i.sales_order_id)) } else { HashMap::new() };
+            let costs = match invoice {
+                Some(i) if r.restock && !r.credit_only => delivered_costs(&deliveries, i.sales_order_id, &i.date),
+                _ => HashMap::new(),
+            };
             let owner = invoice.and_then(|i| i.owner_id);
             let document = if r.credit_number.is_empty() { r.number.clone() } else { r.credit_number.clone() };
+            let rate = if self.is_foreign(&r.currency) { r.exchange_rate } else { 0.0 };
             for line in &r.lines {
                 let unit_cost = line.product_id.and_then(|p| costs.get(&p).copied());
-                sold.push(Sold { customer: r.customer_id, owner, date, line, sign: -1.0, unit_cost, counts_qty: !r.credit_only, document: document.clone() });
+                sold.push(Sold { customer: r.customer_id, owner, date, line, sign: -1.0, unit_cost, counts_qty: !r.credit_only, document: document.clone(), rate });
             }
         }
 
-        let mut rows: HashMap<String, (SalesRow, Vec<String>)> = HashMap::new();
+        // Per group: the row, its documents, and the revenue whose cost is known.
+        let mut rows: HashMap<String, (SalesRow, Vec<String>, f64)> = HashMap::new();
         for s in &sold {
             let product = s.line.product_id.and_then(|p| self.get::<Product>(p));
             let label = match group {
@@ -175,14 +225,23 @@ impl Database {
                     .unwrap_or_else(|| "Unassigned".into()),
                 SalesGroup::Month => period_of(s.date),
             };
-            let (row, docs) = rows.entry(label.clone()).or_insert_with(|| (SalesRow { label, ..Default::default() }, Vec::new()));
+            let (row, docs, costed) = rows.entry(label.clone()).or_insert_with(|| (SalesRow { label, ..Default::default() }, Vec::new(), 0.0));
             // A credit note of amounts only (a price reduction) brings no goods back.
             if s.counts_qty {
                 row.quantity += s.sign * s.line.quantity;
             }
-            row.revenue = money::add(row.revenue, s.sign * s.line.subtotal());
-            if let Some(c) = s.unit_cost {
-                row.cost = money::add(row.cost, money::round2(s.sign * c * s.line.quantity));
+            // In the company's currency, at the document's rate.
+            let net = s.sign * s.line.subtotal();
+            let revenue = if s.rate > 0.0 { money::convert(net, s.rate) } else { net };
+            row.revenue = money::add(row.revenue, revenue);
+            match s.unit_cost {
+                Some(c) => {
+                    row.cost = money::add(row.cost, money::round2(s.sign * c * s.line.quantity));
+                    *costed = money::add(*costed, revenue);
+                }
+                // A credit note of amounts only has no goods: its cost is not unknown.
+                None if !s.counts_qty => *costed = money::add(*costed, revenue),
+                None => row.uncosted = money::add(row.uncosted, revenue),
             }
             if !docs.contains(&s.document) {
                 docs.push(s.document.clone());
@@ -190,10 +249,10 @@ impl Database {
         }
         let mut out: Vec<SalesRow> = rows
             .into_values()
-            .map(|(mut r, docs)| {
+            .map(|(mut r, docs, costed)| {
                 r.quantity = (r.quantity * 10_000.0).round() / 10_000.0;
                 r.margin = money::add(r.revenue, -r.cost);
-                r.margin_pct = (r.revenue != 0.0).then(|| (r.margin / r.revenue * 1000.0).round() / 10.0);
+                r.margin_pct = (costed != 0.0).then(|| (money::add(costed, -r.cost) / costed * 1000.0).round() / 10.0);
                 r.documents = docs.len();
                 r
             })

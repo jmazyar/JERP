@@ -1922,6 +1922,8 @@ impl Seeder {
             });
             let _ = id;
         }
+        // A request for quotation, sent to three vendors; two have answered.
+        crate::rfq::demo(&mut self.db, &today, vendors);
 
         // ── equipment and maintenance ──
         let equipment = [

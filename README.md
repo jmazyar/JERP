@@ -55,7 +55,7 @@ The web version opens with a demo company: sign in as **admin** / **admin**. You
 JERP covers the everyday work of a small or mid-sized company in one fast, private app. It does the jobs you would otherwise buy several products for: an ERP for finance, supply chain and production, a CRM for leads, deals, forecasts and customer service, and an HR suite for people, payroll and hiring.
 
 - **Simple.** One consistent screen layout everywhere: a list, a search box, filters, and a side panel to edit records.
-- **Complete.** Besides the everyday modules it covers the work that usually needs extra products: bank reconciliation, budgets, VAT returns, dunning, price lists, returns and credit notes, subscriptions and service contracts, sales quotas, a knowledge base, purchase requests with approval, material planning (MRP), quality inspections, plant maintenance, performance reviews, a shared calendar, a report builder and comments on every record.
+- **Complete.** Besides the everyday modules it covers the work that usually needs extra products: bank reconciliation, budgets, a 13-week cash forecast, invoices and bills in other currencies, VAT returns, dunning, price lists, returns and credit notes, subscriptions and service contracts, sales quotas, a knowledge base, a customer portal, purchase requests with approval, requests for quotation with vendor scorecards, material planning (MRP), quality inspections, plant maintenance, performance reviews, a shared calendar, a report builder, fields of your own and comments on every record.
 - **Connected.** Converting a lead creates the account, contact and opportunity. A quote made from an opportunity wins the deal when the customer confirms it. Delivering an order moves stock and books the cost of goods sold. Posting an invoice creates the journal entry. Hiring a candidate creates the employee record. You never type the same data twice.
 - **Correct.** Real double-entry bookkeeping, moving-average stock costing, locked posted documents and an audit log of every change.
 - **Private.** Offline-first. Your data stays on your device: in a local file in the desktop and mobile apps, or in browser storage in the web edition.
@@ -67,21 +67,23 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 
 | | Module | What you can do | Area |
 |---|---|---|---|
-| <img src="docs/icons/finance.svg" width="32"/> | **Finance** | Chart of accounts, journal entries, customer invoices, vendor bills, payments (partial too), VAT, cost centers, fixed assets with monthly depreciation, **payment reminders in three levels (dunning)** | ERP |
+| <img src="docs/icons/finance.svg" width="32"/> | **Finance** | Chart of accounts, journal entries, customer invoices, vendor bills, payments (partial too), VAT, cost centers, fixed assets with monthly depreciation, **payment reminders in three levels (dunning)**, **invoices and bills in other currencies** with exchange rates, realized and unrealized exchange gains and losses | ERP |
 | <img src="docs/icons/bank.svg" width="32"/> | **Bank reconciliation** | Import a bank statement (CSV file or pasted lines), automatic matching to payments by amount and reference, manual match, book fees and interest to any account, undo | ERP |
 | <img src="docs/icons/reports.svg" width="32"/> | **Reports** | Live P&L, balance sheet, trial balance, receivables/payables aging, sales by customer, **VAT return**, **budget vs actual**, **period closing**, monthly charts, CSV export, print to PDF | ERP |
 | <img src="docs/icons/builder.svg" width="32"/> | **Report builder** | Group any list (deals, invoices, cases, employees …) by any field or month, count or sum any amount, bar chart, table and CSV export | ERP · CRM · HR |
 | <img src="docs/icons/finance.svg" width="32"/> | **Budgets** | Yearly budgets per account and cost center, actual vs budget with percentage used | ERP |
+| <img src="docs/icons/finance.svg" width="32"/> | **Cash forecast** | 13 weeks of cash: open invoices and bills, contracts, salaries, VAT, recurring and planned items; expected, optimistic and pessimistic; weeks below the minimum flagged | ERP |
 | <img src="docs/icons/crm.svg" width="32"/> | **CRM** | Leads with automatic scoring, duplicate check and one-click conversion; accounts with a 360° view; contacts; opportunity board with stages, probabilities and weighted amounts; sales forecast by month and owner; record ownership with a *Mine* filter | CRM |
 | <img src="docs/icons/activities.svg" width="32"/> | **Activities** | Calls, e-mails, meetings, to-dos and notes on any lead, contact, account, deal or case; an activity timeline on every record; *My activities* agenda (overdue, today, next 7 days) | CRM |
 | <img src="docs/icons/campaigns.svg" width="32"/> | **Campaigns** | Marketing campaigns with budget and cost, linked leads and deals, won revenue and ROI, lead-source report | CRM |
 | <img src="docs/icons/sales.svg" width="32"/> | **Sales orders** | Quotes (also created from an opportunity) → orders → delivery → invoice, credit terms, customer balances, **customer price lists** with special prices, volume breaks and discounts | ERP |
+| <img src="docs/icons/web.svg" width="32"/> | **Customer portal** | On the company server, customers' contacts sign in to see their quotations, orders, deliveries, invoices and balance, accept or decline quotations with a typed signature, ask for returns and open requests | CRM · ERP |
 | <img src="docs/icons/returns.svg" width="32"/> | **Returns & credit notes** | Return orders (RMA) against an invoice, never more than was sold, goods back into stock at cost, credit note that settles the open invoice amount first and keeps the rest as customer credit, refund by a manager | ERP |
 | <img src="docs/icons/contracts.svg" width="32"/> | **Contracts & subscriptions** | Service, subscription, maintenance and support contracts; monthly, quarterly or yearly billing in advance; automatic renewal; MRR/ARR; contracts ending soon | CRM · ERP |
 | <img src="docs/icons/crm.svg" width="32"/> | **Sales quotas** | Quarterly or yearly targets per salesperson and live attainment from won deals | CRM |
 | <img src="docs/icons/service.svg" width="32"/> | **Customer service** | Support cases with priority, origin and status board, service-level due dates, overdue alerts, resolution notes, case history per account, **suggested knowledge articles** | CRM |
 | <img src="docs/icons/knowledge.svg" width="32"/> | **Knowledge base** | Help articles with categories, keywords, product link and draft/published/archived status | CRM |
-| <img src="docs/icons/purchasing.svg" width="32"/> | **Purchasing** | **Purchase requests with approval**, vendors, purchase orders, goods receipt, three-way matching via GR/IR, vendor bills | ERP |
+| <img src="docs/icons/purchasing.svg" width="32"/> | **Purchasing** | **Purchase requests with approval**, **requests for quotation** to several vendors with a comparison of landed costs and award per line, **vendor scorecards** (on time, quantity, quality, price, response), purchase orders, goods receipt, three-way matching via GR/IR, vendor bills | ERP |
 | <img src="docs/icons/inventory.svg" width="32"/> | **Inventory** | Products and services, multiple warehouses, stock moves and transfers, reorder levels, preferred vendor and lead time, low-stock alerts, valuation | ERP |
 | <img src="docs/icons/planning.svg" width="32"/> | **Material planning (MRP)** | Compares stock, open orders and demand; suggests what to buy (grouped by vendor) and what to make; creates draft purchase orders and work orders in one click | ERP |
 | <img src="docs/icons/manufacturing.svg" width="32"/> | **Manufacturing** | Bills of materials, work orders that consume components and produce finished goods at cost | ERP |
@@ -97,9 +99,10 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 | <img src="docs/icons/reports.svg" width="32"/> | **Recruiting reports** | Funnel with time in stage, sources and hire rate, time to hire, offer acceptance, jobs, disqualification reasons | HR |
 | <img src="docs/icons/projects.svg" width="32"/> | **Projects** | Projects with budgets, task board (kanban), timesheets, progress tracking, **billable hours invoiced at the project rate** (each hour only once) | ERP |
 | <img src="docs/icons/calendar.svg" width="32"/> | **Calendar** | One month view of meetings, interviews, absences, task and case due dates, maintenance and contract ends, with filters and *Only mine* | All |
+| <img src="docs/icons/activities.svg" width="32"/> | **My day** | Each person's work list for today (approvals, agenda, quotations running out, late orders, overdue customers, certificates …), and for management and finance the **exceptions** of the whole company | All |
 | <img src="docs/icons/approvals.svg" width="32"/> | **Approvals** | One inbox for time off, expense claims, purchase requests and job offers, approve or reject in one click | All |
 | <img src="docs/icons/comments.svg" width="32"/> | **Comments** | A comment feed on every record so colleagues can discuss a deal, invoice or machine where it lives | All |
-| <img src="docs/icons/admin.svg" width="32"/> | **Administration** | Users and 10 roles with permissions, company settings (currency, VAT, payment terms), backup/restore with automatic safety copies, audit log, **Data integrity** check of 15 areas, **Server console** for the company server (health, sessions, backups) | All |
+| <img src="docs/icons/admin.svg" width="32"/> | **Administration** | Users and 10 roles with permissions, company settings (currency, VAT, payment terms), your **logo, brand color and document layout**, **fields of your own** on records (text, numbers, dates, choices, links; visible to chosen roles only), backup/restore with automatic safety copies, audit log, **Data integrity** check of 15 areas, **Server console** for the company server (health, sessions, backups) | All |
 
 **Everywhere:** global search (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd> or <kbd>/</kbd>), light and dark theme, sortable and filterable lists, CSV export, printable documents, a mobile-friendly layout, and keyboard-friendly forms (<kbd>Esc</kbd> closes panels).
 
@@ -167,7 +170,7 @@ No. JERP has the same business features with or without one. You need the compan
 | **Desktop app** (Windows, macOS, Linux) | a database file on that computer | one person; works offline |
 | **Android app** | the phone's private storage | one person; works offline |
 | **[Web version](https://jmazyar.github.io/JERP/)** | that browser only; clearing the site data deletes it | trying JERP out |
-| **[Company server](#option-b-company-server-for-your-team-docker)**, opened in a browser or the desktop app | one shared PostgreSQL database | a team |
+| **[Company server](#option-b-company-server-for-your-team-docker)**, opened in a browser, the desktop app or the Android app | one shared PostgreSQL database | a team |
 
 Without a server:
 
@@ -213,7 +216,7 @@ Without the `https` profile, JERP is only reachable on the server computer itsel
 
 **Without building:** each release also publishes a ready-made image. Set `JERP_IMAGE=ghcr.io/jmazyar/jerp-server:latest` in `.env`, then run `docker compose pull app && docker compose --profile https up -d`.
 
-**From the desktop app:** an administrator opens **Data & backup → Company server**, enters the address and clicks **Connect**. The app then shows the team's data every time it starts. **Use this device's data instead** (on the login screen and at the bottom of the sidebar) switches back. The device's own data is kept.
+**From the desktop or Android app:** an administrator of the app's own data (on a new installation *admin* / *admin*) opens **Data & backup → Company server**, enters the server's address and clicks **Connect**; other roles cannot. The app then opens the server every time it starts, and everyone signs in there with their own account. **Use this device's data instead** (on the sign-in screen) or **This device's data** (at the bottom of the sidebar) switches back and forgets the address. The device's own data is kept. See [Connect the app to the company server](docs/guide/administration.md#connect-the-app-to-the-company-server).
 
 | Setting in `.env` | Meaning |
 |---|---|
@@ -457,7 +460,7 @@ flowchart LR
 ```
 
 - **One engine, every platform.** All business rules live in `core/`, a plain Rust library with no UI and no I/O. The desktop and mobile apps run it natively behind Tauri commands, the company server behind an HTTP API with the same commands. The web edition compiles the same code to WebAssembly.
-- **Desktop as a server client.** With a company server set, the desktop app shows the server's web app in its window. That page has no access to the app's local commands or files, so it behaves exactly like the browser version.
+- **Apps as server clients.** With a company server set, the desktop or mobile app shows the server's web app in its window. That page has no access to the app's local commands or files, so it behaves exactly like the browser version.
 - **Company server.** `server/` serves the web app and stores the data in PostgreSQL, using the same record-level storage as SQLite. Changes run one at a time (so they can never interleave half-way); reading data runs side by side. If saving fails, the data is read back from the database, so memory and database never disagree. Sign-in uses an HttpOnly cookie.
 - **No lost updates.** Every saved change gets a revision number, stored with each changed record. Every command on an existing record (and on the company settings) must name the revision its screen showed; the server refuses a save or workflow action (post, approve, hire …) on a record that a colleague changed in the meantime, instead of overwriting their work. `Command::target` names the record of each command. This works across server restarts. Commands that work on many records at once (payroll, contract billing, planning) are protected by their own rules, for example payroll runs once per month. Open screens pick up colleagues' changes within about 15 seconds, and a reply older than what is already on screen is never shown. The web app finds the server by itself (`POST api/health`); the same files still run stand-alone on a static host.
 - **Invalid data is never saved.** Every command runs on a copy of the data, then central validation (`core/src/validation.rs`) checks everything it changed. Dates must exist, links must point to existing records, journals must balance, payments can't exceed what is open, returns can't exceed what was sold, and posted documents can't be changed. Only then is the change kept; otherwise the whole command is taken back. Backups being imported go through the same checks.
@@ -588,14 +591,14 @@ JERP/
 - **Company server, no double bookings:** every command carries a request id, bound to that command by a fingerprint. If the connection drops and the app sends it again, the server returns the first result instead of booking a payment, payroll or posting twice. The same id with a different command is refused, and commands that move money or stock are refused without an id.
 - **Company server, never shows unsaved data:** if the database fails while saving, the change is taken back. If the server cannot tell whether it was saved, it pauses (and reports itself not ready) until it can read the database again. After reconnecting it compares the database's revision with the last one it saved, and reads the data again if they differ, so an outdated copy never overwrites newer data.
 
-> ⚠️ The desktop, mobile and stand-alone web editions are single-user: for a team working on the same data, use the [company server](#option-b-company-server-for-your-team-docker). In the local editions, anyone with access to the computer's user account can open the company database itself; in the stand-alone **web edition** all data sits in the browser. For confidential payroll data on shared machines, use separate operating-system accounts. Check the tax and payroll rules against your local law before using the numbers for real filings.
+> ⚠️ The desktop, mobile and stand-alone web editions are single-user: for a team working on the same data, use the [company server](#option-b-company-server-for-your-team-docker), in the browser or with the apps connected to it. In the local editions, anyone with access to the computer's user account can open the company database itself; in the stand-alone **web edition** all data sits in the browser. For confidential payroll data on shared machines, use separate operating-system accounts. Check the tax and payroll rules against your local law before using the numbers for real filings.
 
 ---
 
 ## ❓ FAQ
 
 **Can I change the currency, VAT rate or payment terms?**
-Yes. Go to **Company settings**. Amounts are formatted with your currency everywhere.
+Yes. Go to **Company settings**. Amounts are formatted with your currency everywhere. Customers and vendors can also be invoiced and paid in other currencies: list them with their rates under **Company settings → Currencies & exchange rates** (see [Other currencies](docs/guide/finance.md#other-currencies)).
 
 **How do I print or save an invoice as PDF?**
 Open the invoice, click **Print**, then **Print / PDF**, and choose *Save as PDF* in the print dialog. Payslips work the same way.
@@ -607,7 +610,7 @@ Use **Data & backup → Export backup** on the old device and **Import backup** 
 Yes. Jobs with status *Published* appear on the **Careers page**. Applicants answer the job's screening questions, add a cover letter and agree to the privacy notice. Applications arrive in the hiring pipeline as new candidates; those who fail a knockout question go straight to *Rejected* with the reason *Not qualified*. In the web edition you can host the careers page publicly.
 
 **What does recruiting cover?**
-The everyday applicant-tracking work: job posts with screening questions, careers page, pipeline with stage history, interview scorecards, offers with approval and a printable letter, e-mail templates, disqualification reasons, referrals, candidate privacy (consent, anonymize, retention clean-up), onboarding tasks and recruiting reports. Not included: posting to external job boards, sending e-mail from the app, interview self-scheduling, video interviews and AI sourcing.
+The everyday applicant-tracking work: job posts with screening questions, careers page, pipeline with stage history, interview scorecards, offers with approval and a printable letter, e-mail templates, disqualification reasons, referrals, candidate privacy (consent, anonymize, retention clean-up), onboarding tasks and recruiting reports. Not included: posting to external job boards, sending candidate e-mails from the app (they are logged and opened in your mail program), interview self-scheduling, video interviews and AI sourcing.
 
 **How do I turn a lead into a customer?**
 Open the lead and click **Convert**. JERP creates (or reuses) the account, adds the person as a contact and opens an opportunity with the lead's estimated value. The lead's activities move along with it.
@@ -628,7 +631,7 @@ Create a contract with an amount per billing period and set it to *Active*. **Bi
 Yes, in one of two ways. **Payroll rules** calculate it in JERP from tax brackets, allowances and contributions: there are templates for the UK, US federal payroll and China, and you can enter those of other countries. Or a **payroll provider** calculates it, and JERP exports the month's data and books the results; use this where the rules need certified software or formulas, as in Germany. JERP sends no reports to the authorities, and the rates have to be checked and renewed every year. See [Payroll by the rules of your country](docs/guide/people-and-recruiting.md#payroll-by-the-rules-of-your-country).
 
 **What is not included?**
-Multi-currency, official payroll reports to the authorities, batch and serial numbers, automatic workflow rules, sending e-mail and posting jobs to external job boards. Payment reminders, candidate e-mails and offer letters are logged and printed (or opened in your mail app); send them from your own mail program.
+Several companies in one data set, bank accounts, SEPA payment runs and payroll in other currencies (invoices, bills and orders can be in other currencies, see [Other currencies](docs/guide/finance.md#other-currencies)), official payroll reports to the authorities, workflow rules of your own, a portal for suppliers (there is one for customers on the company server), routings and capacity planning in manufacturing, and posting jobs to external job boards. E-mail goes out from the company server (documents, password links, notifications); the desktop and browser editions print documents or open them in your mail program.
 
 **I forgot the admin password.**
 Another administrator can set a new one under **Users & roles**. If there is none, restore a backup.

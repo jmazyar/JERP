@@ -25,6 +25,24 @@
 | **Search** (top) | Finds customers, contacts, deals, cases, contracts, articles, equipment, invoices, products, people and more, and pages by the words other systems use (*business partner*, *material*, *goods issue* …: see [Coming from another system](coming-from-another-erp.md)). Press <kbd>Ctrl</kbd>+<kbd>K</kbd>, <kbd>⌘</kbd>+<kbd>K</kbd> or <kbd>/</kbd>. |
 | **🌙 / ☀️** (top right) | Switches between light and dark theme. |
 | **Dashboard** | Key figures (weighted pipeline, won this year, open cases, activities due today), a revenue chart, the sales pipeline, items that need attention (overdue invoices, low stock, approvals, bank lines, contracts ending, overdue maintenance), upcoming interviews and headcount. Click a card to jump to the details. |
+| **My day** | Your own work list: see [My day](#my-day). The dashboard shows its most pressing items too. |
+
+### My day
+
+**Overview › My day** lists what waits for you today, grouped by area (approvals, your agenda, sales, service, purchasing, warehouse, finance, people, projects). Each line shows how many records it concerns and how pressing it is: red = critical, amber = warning, blue = for your information. Click a line to see its records, and click a record to open it; **Open the list** goes to the page that lists them all.
+
+You see only what your role allows, and mostly what is yours:
+
+- **Approvals:** time off, expense claims, purchase requests, job offers and project hours that you may decide.
+- **Your agenda:** your activities and project tasks that are overdue or due today, your interviews today and those still waiting for your feedback.
+- **Sales:** your deals without a next activity or with one today, your quotations that run out within 7 days, your orders late for delivery, your customers with overdue invoices.
+- **Service:** your cases that are overdue or due today.
+- **People:** your own time off and expense claims still waiting for a decision, time off that was not approved, your certificates that run out within 30 days.
+- **Warehouse and purchasing** (those roles): products below their safety stock or at their reorder level, purchase orders whose goods are late. **HR:** the certificates of the staff that run out within 30 days or are missing.
+
+**Exceptions** (administrators, managers and accountants) is a second tab with what is outside its limits in the whole company: customers above their credit limit, sales orders late for delivery, contracts that end within 30 days and do not renew, purchase orders with late receipts, products below safety stock or at the reorder level, projects over budget (booked costs plus the hours logged at the project's rate), certificates that run out within 30 days, invoices overdue for more than 60 days, vendor bills due within 7 days, bank lines unmatched for more than 14 days, a payroll not yet run from the 25th of the month, and from the 1st to the 10th the VAT return of the month before. Each item appears only for those who may see its records: finance items need finance rights, stock items inventory rights, payroll items payroll rights.
+
+Tick **Start on My day** to open it instead of the dashboard when you start JERP on this device or in this browser.
 
 ### Lists
 

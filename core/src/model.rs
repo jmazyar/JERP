@@ -60,7 +60,7 @@ str_enum!(
     EntityKind {
         Customer, Contact, Lead, Opportunity, Activity, Case, Campaign, SalesOrder,
         Contract, PriceList, ReturnOrder, Quota, Article,
-        Vendor, PurchaseOrder, Requisition,
+        Vendor, PurchaseOrder, Requisition, Rfq, VendorQuote,
         Product, Warehouse, StockMove, Transfer, Delivery, Receipt, StockCount, VendorPrice,
         Bom, WorkOrder, Inspection, Equipment, MaintenanceOrder,
         Account, CostCenter, JournalEntry, Invoice, Bill, Payment, BankTransaction, Budget,
@@ -106,7 +106,12 @@ str_enum!(
     }
 );
 
-str_enum!(Role { Employee, Admin, Manager, Accountant, Sales, Purchasing, Warehouse, Hr, Recruiter, Support });
+str_enum!(Role {
+    Employee, Admin, Manager, Accountant, Sales, Purchasing, Warehouse, Hr, Recruiter, Support,
+    /// A contact of a customer in the customer portal (company server): no
+    /// module, only the documents of its customer (see [`crate::portal`]).
+    Customer,
+});
 str_enum!(AccountKind { Asset, Liability, Equity, Income, Expense });
 str_enum!(DocStatus { Draft, Posted, Cancelled });
 str_enum!(InvoiceStatus { Draft, Posted, Partial, Paid, Cancelled });
@@ -270,6 +275,8 @@ str_enum!(
 str_enum!(BankStatus { Unmatched, Matched, Booked });
 str_enum!(ReturnStatus { Draft, Received, Credited, Cancelled });
 str_enum!(ReqStatus { Draft, Submitted, Approved, Rejected, Ordered });
+str_enum!(RfqStatus { Draft, Sent, Closed, Cancelled });
+str_enum!(QuoteStatus { Received, Selected, Rejected });
 str_enum!(InspectionKind { Incoming, InProcess, Final });
 str_enum!(InspectionStatus { Planned, Passed, Failed });
 str_enum!(EquipmentStatus { Operational, Down, Retired });
@@ -403,6 +410,12 @@ pub struct Settings {
     /// Finance: bank accounts, payment terms, dunning, bank matching, the
     /// fiscal year, accounts per role, asset classes and recurring entries.
     pub finance: crate::accounting::FinanceSettings,
+    /// The company's logo, brand color, document layout and careers page.
+    pub branding: crate::branding::Branding,
+    /// Fields of your own that administrators add to records.
+    pub custom_fields: Vec<crate::custom_fields::CustomField>,
+    /// The other currencies the company works with, and exchange rates.
+    pub currencies: crate::currency::CurrencySettings,
 }
 
 /// Company settings for the flow of goods.
@@ -528,6 +541,9 @@ impl Default for Settings {
             sales: Default::default(),
             setup_pending: false,
             finance: Default::default(),
+            branding: Default::default(),
+            custom_fields: Vec::new(),
+            currencies: Default::default(),
         }
     }
 }
@@ -551,6 +567,13 @@ pub struct User {
     pub password_set_on: String,
     /// What the user wants to hear about, and how.
     pub notify: crate::automation::NotifyPrefs,
+    /// A customer portal account (role Customer): the customer whose
+    /// documents it sees, and the contact person it belongs to. Set only by
+    /// inviting a contact (see [`crate::portal`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub customer_id: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contact_id: Option<Id>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -605,6 +628,13 @@ pub struct JournalLine {
     /// for it (net amount or VAT), for the VAT return by box.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tax: Option<crate::tax::TaxTag>,
+    /// Of a receivable, payable or revaluation posting of a document in
+    /// another currency: that currency, and the amount in it (signed like
+    /// debit − credit; the debit and credit are in the company's currency).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub currency: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub amount_currency: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -718,6 +748,9 @@ pub fn totals(lines: &[DocLine]) -> (f64, f64, f64) {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Invoice {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub customer_id: Option<Id>,
@@ -785,6 +818,21 @@ pub struct Invoice {
     /// The entry that moved the deferred revenue out of the revenue accounts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deferral_journal_id: Option<Id>,
+    /// The currency of the document (ISO 4217; empty: the company's). Its
+    /// lines, totals and what was paid are in it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub currency: String,
+    /// Units of the company's currency for one unit of `currency` (0: not
+    /// fixed yet). Fixed when the document is posted: the rate entered, else
+    /// the rate of its date (Company settings → Currencies).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub exchange_rate: f64,
+    /// Of a posted document in another currency: its total and what of it
+    /// was settled, in the company's currency at the values booked.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub company_total: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub paid_company: f64,
 }
 
 /// One month's share of deferred revenue.
@@ -818,6 +866,9 @@ impl Invoice {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bill {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub vendor_id: Option<Id>,
@@ -880,6 +931,21 @@ pub struct Bill {
     /// When the bill was put into a payment file.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub payment_run: String,
+    /// The currency of the document (ISO 4217; empty: the company's). Its
+    /// lines, totals and what was paid are in it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub currency: String,
+    /// Units of the company's currency for one unit of `currency` (0: not
+    /// fixed yet). Fixed when the document is posted: the rate entered, else
+    /// the rate of its date (Company settings → Currencies).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub exchange_rate: f64,
+    /// Of a posted document in another currency: its total and what of it
+    /// was settled, in the company's currency at the values booked.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub company_total: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub paid_company: f64,
 }
 
 /// A goods receipt a landed cost is added to.
@@ -944,6 +1010,16 @@ pub struct Payment {
     /// Of a reversal: the payment it reverses.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reverses_payment: Option<Id>,
+    /// Of a payment of a document in another currency: that currency (the
+    /// amount is in it), what the bank booked in the company's currency, and
+    /// the value the settled part of the document was booked at. Their
+    /// difference was booked as a realized exchange gain or loss.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub currency: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub amount_company: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub settled_company: f64,
 }
 
 impl Payment {
@@ -964,6 +1040,9 @@ impl Payment {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Asset {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub code: String,
     pub name: String,
@@ -1018,6 +1097,9 @@ impl Asset {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Customer {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub name: String,
     pub contact_person: String,
@@ -1071,6 +1153,9 @@ pub struct Customer {
     pub mandate_bic: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub mandate_holder: String,
+    /// The currency of the documents (ISO 4217; empty: the company's).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub currency: String,
 }
 
 impl Customer {
@@ -1148,6 +1233,9 @@ impl Address {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SalesOrder {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub customer_id: Option<Id>,
@@ -1182,6 +1270,30 @@ pub struct SalesOrder {
     /// the version that replaced it.
     pub supersedes_id: Option<Id>,
     pub superseded_by_id: Option<Id>,
+    /// Customer portal: the day the quotation was shown there (empty: not
+    /// shown; orders always are), and the customer's answer: which portal
+    /// account gave it, when it was accepted (with the full name typed as
+    /// the signature) or declined (and why).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub portal_shared_on: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub answered_by: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub accepted_at: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub signed_name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub declined_at: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub decline_reason: String,
+    /// The currency of the document (ISO 4217; empty: the company's). Its
+    /// lines, totals and what was paid are in it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub currency: String,
+    /// Units of the company's currency for one unit of `currency` (0: not
+    /// fixed yet). For information: its invoices are posted at the rate of their date.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub exchange_rate: f64,
 }
 
 // ────────────────────────────── CRM ──────────────────────────────
@@ -1195,6 +1307,9 @@ pub struct SalesOrder {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Lead {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub first_name: String,
     pub last_name: String,
@@ -1237,6 +1352,9 @@ impl Lead {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Contact {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub first_name: String,
     pub last_name: String,
@@ -1268,6 +1386,9 @@ impl Contact {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Opportunity {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub name: String,
@@ -1338,6 +1459,9 @@ impl Opportunity {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Activity {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub kind: ActivityKind,
     pub subject: String,
@@ -1368,6 +1492,9 @@ pub struct Activity {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Case {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub subject: String,
@@ -1408,6 +1535,9 @@ impl Priority {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Campaign {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub name: String,
     pub kind: CampaignKind,
@@ -1426,6 +1556,9 @@ pub struct Campaign {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Vendor {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub name: String,
     pub contact_person: String,
@@ -1451,11 +1584,17 @@ pub struct Vendor {
     /// The payment term (its code in Company settings → Finance).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub payment_term: String,
+    /// The currency of the documents (ISO 4217; empty: the company's).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub currency: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PurchaseOrder {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub vendor_id: Option<Id>,
@@ -1469,6 +1608,15 @@ pub struct PurchaseOrder {
     /// The rest of a partly received order will not come (the back order
     /// was closed).
     pub back_order_closed: bool,
+    /// The currency of the document (ISO 4217; empty: the company's). Its
+    /// lines, totals and what was paid are in it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub currency: String,
+    /// Units of the company's currency for one unit of `currency` (0: not
+    /// fixed yet). Fixed when the order goes to the vendor: its goods are received at
+    /// this rate.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub exchange_rate: f64,
 }
 
 // ─────────────────────────── inventory ───────────────────────────
@@ -1476,6 +1624,9 @@ pub struct PurchaseOrder {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Product {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub sku: String,
     pub name: String,
@@ -1573,6 +1724,9 @@ pub struct TransferLine {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Transfer {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub date: String,
@@ -1690,6 +1844,9 @@ pub struct CountLine {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StockCount {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub date: String,
@@ -1709,6 +1866,9 @@ pub struct StockCount {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VendorPrice {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub vendor_id: Option<Id>,
     pub product_id: Option<Id>,
@@ -1736,6 +1896,9 @@ pub struct BomLine {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bom {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub name: String,
     pub product_id: Option<Id>,
@@ -1747,6 +1910,9 @@ pub struct Bom {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkOrder {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub bom_id: Option<Id>,
@@ -1762,6 +1928,9 @@ pub struct WorkOrder {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Department {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub code: String,
     pub name: String,
@@ -1773,6 +1942,9 @@ pub struct Department {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Employee {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub employee_no: String,
     pub first_name: String,
@@ -1831,6 +2003,9 @@ impl Employee {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LeaveRequest {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub employee_id: Option<Id>,
     pub kind: LeaveKind,
@@ -1881,6 +2056,9 @@ impl LeaveRequest {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExpenseClaim {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub employee_id: Option<Id>,
@@ -2026,6 +2204,9 @@ pub struct PayItem {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Job {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub title: String,
     pub department_id: Option<Id>,
@@ -2170,6 +2351,9 @@ pub struct CriterionScore {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Offer {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub candidate_id: Option<Id>,
@@ -2205,6 +2389,9 @@ pub struct EmailTemplate {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Candidate {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub first_name: String,
     pub last_name: String,
@@ -2246,6 +2433,9 @@ impl Candidate {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Interview {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub candidate_id: Option<Id>,
     pub date: String,
@@ -2267,6 +2457,9 @@ pub struct Interview {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Project {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub code: String,
     pub name: String,
@@ -2286,6 +2479,9 @@ pub struct Project {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Task {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub project_id: Option<Id>,
     pub title: String,
@@ -2300,6 +2496,9 @@ pub struct Task {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TimeEntry {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub employee_id: Option<Id>,
     pub project_id: Option<Id>,
@@ -2382,6 +2581,9 @@ pub struct PriceListLine {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PriceList {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub name: String,
     /// Discount on every product that has no line of its own.
@@ -2391,12 +2593,20 @@ pub struct PriceList {
     pub active: bool,
     pub lines: Vec<PriceListLine>,
     pub notes: String,
+    /// The currency of its prices (empty: the company's). Documents in
+    /// another currency take the products' prices converted at the rate of
+    /// their date.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub currency: String,
 }
 
 /// Goods sent back by a customer (RMA) and the credit for them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReturnOrder {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub customer_id: Option<Id>,
@@ -2424,12 +2634,23 @@ pub struct ReturnOrder {
     pub credit_only: bool,
     /// The number of the credit note, given when it is issued.
     pub credit_number: String,
+    /// The currency of the return (its invoice's; empty: the company's) and
+    /// the rate its credit note is booked at (the invoice's). Of a return in
+    /// another currency, `customer_credit` and `refunded` are in the
+    /// company's currency: they are money on account 2150.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub currency: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub exchange_rate: f64,
 }
 
 /// A recurring agreement: service, subscription, maintenance or support.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Contract {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub name: String,
@@ -2449,6 +2670,9 @@ pub struct Contract {
     /// Billed up to and including this date.
     pub billed_until: String,
     pub description: String,
+    /// The currency it is billed in (empty: the company's).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub currency: String,
 }
 
 impl BillingCycle {
@@ -2505,6 +2729,9 @@ impl Quota {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Article {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub title: String,
@@ -2521,6 +2748,9 @@ pub struct Article {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Requisition {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub requested_by: Option<Id>,
@@ -2541,6 +2771,9 @@ pub struct Requisition {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Inspection {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub date: String,
@@ -2571,6 +2804,9 @@ impl Inspection {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Equipment {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub code: String,
     pub name: String,
@@ -2588,6 +2824,9 @@ pub struct Equipment {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MaintenanceOrder {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub number: String,
     pub equipment_id: Option<Id>,
@@ -2608,6 +2847,9 @@ pub struct MaintenanceOrder {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Review {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub employee_id: Option<Id>,
     pub reviewer_id: Option<Id>,
@@ -2683,6 +2925,9 @@ pub struct Attendance {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Training {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub employee_id: Option<Id>,
     pub title: String,
@@ -2699,6 +2944,9 @@ pub struct Training {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Termination {
+    /// Values of the company's fields of its own (see [`crate::custom_fields`]).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::custom_fields::CustomValues,
     pub id: Id,
     pub employee_id: Option<Id>,
     /// When notice was given.

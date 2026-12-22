@@ -116,6 +116,12 @@ pub fn line_net(quantity: f64, unit_price: f64, discount_pct: f64) -> f64 {
     num(round_dp(mul_d(gross, factor), 2))
 }
 
+/// An amount in another currency at `rate` (units of the other currency
+/// per unit of the amount's), rounded to cents: `convert(100, 0.9) = 90`.
+pub fn convert(amount: f64, rate: f64) -> f64 {
+    num(round_dp(mul_d(dec(amount), dec(rate)), 2))
+}
+
 /// `a × b / c`, rounded to cents (pro rata amounts). `c = 0` gives 0.
 pub fn prorate(a: f64, b: f64, c: f64) -> f64 {
     let c = dec(c);
@@ -170,5 +176,8 @@ mod tests {
         assert_eq!(percent_of(0.05, 50.0), 0.03); // 0.025 → 0.03
         assert_eq!(prorate(3000.0, 15.0, 31.0), 1451.61);
         assert_eq!(prorate(1.0, 1.0, 0.0), 0.0);
+        assert_eq!(convert(1190.0, 0.9), 1071.0);
+        assert_eq!(convert(10.01, 1.085), 10.86); // 10.86085
+        assert_eq!(convert(-0.05, 0.5), -0.03); // half away from zero
     }
 }

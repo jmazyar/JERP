@@ -173,7 +173,7 @@ pub fn badge_class(status: &str) -> &'static str {
         | "Consumption" | "Overdue" => "badge red",
         "New" | "Applied" | "Todo" | "Medium" => "badge blue",
         // operations
-        "Matched" | "Booked" | "Passed" | "Operational" | "Credited" | "Preventive" | "Final" => "badge green",
+        "Matched" | "Booked" | "Passed" | "Operational" | "Credited" | "Preventive" | "Final" | "Selected" => "badge green",
         "Unmatched" | "Submitted" | "Return" | "Corrective" | "InProcess" | "InTransit" => "badge amber",
         "Failed" | "Down" | "Expired" => "badge red",
         "Retired" | "Archived" => "badge gray",

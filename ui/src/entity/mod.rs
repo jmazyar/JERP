@@ -4,14 +4,18 @@
 //! paging, CSV export and a slide-in editor with workflow actions.
 
 mod cells;
+mod custom;
 mod documents;
 mod drawer;
 mod form;
 mod history;
 mod list;
 mod related;
+mod rfq;
 
 pub use cells::{cell, vid, vnum, vstr, Sums};
+pub use custom::{custom_columns, is_custom_column};
 pub use drawer::RecordDrawer;
 pub use list::{focus_effect, EntityPage};
 pub use related::activity_icon;
+pub use rfq::print_rfq;
