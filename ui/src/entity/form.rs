@@ -182,7 +182,7 @@ pub(super) fn field_view(f: Field, rec: RwSignal<Value>, st: AppState, kind: Ent
             }
             .into_any()
         }
-        FieldKind::Lines(sub) => lines_editor(key, sub, rec, st, kind, disabled),
+        FieldKind::Lines(sub) => lines_editor(key, transfer_extras(kind, key, sub, rec, disabled), rec, st, kind, disabled),
     };
 
     let caption = view! { <span class="label">{label}{required.then(|| view! { <em class="req">" *"</em> })}</span> };
@@ -217,6 +217,24 @@ pub(super) fn ref_select(label: Option<String>, opts: Vec<(Id, String)>, cur: Op
         </select>
     }
     .into_any()
+}
+
+/// The lines of a transfer also name the lot (or serial numbers) moved and
+/// the bins they leave and go into. Shown while the transfer can be changed,
+/// or when a line has them: other transfers read as before.
+fn transfer_extras(kind: EntityKind, key: &'static str, mut sub: Vec<Field>, rec: RwSignal<Value>, disabled: bool) -> Vec<Field> {
+    const EXTRAS: [(&str, &str); 3] = [("lot", "Lot / serial"), ("from_bin", "From bin"), ("to_bin", "To bin")];
+    if kind != EntityKind::Transfer || key != "lines" || sub.iter().any(|f| f.key == "lot") {
+        return sub;
+    }
+    let used = rec.with_untracked(|r| {
+        r.get(key).and_then(Value::as_array).is_some_and(|a| a.iter().any(|l| EXTRAS.iter().any(|&(k, _)| !vstr(l, k).trim().is_empty())))
+    });
+    if disabled && !used {
+        return sub;
+    }
+    sub.extend(EXTRAS.iter().map(|&(key, label)| Field { key, label, kind: FieldKind::Text, required: false, list: false, wide: false }));
+    sub
 }
 
 fn blank_line(sub: &[Field], tax: f64) -> Value {

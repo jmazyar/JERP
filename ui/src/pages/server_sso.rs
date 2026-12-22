@@ -217,7 +217,7 @@ pub fn SsoCard() -> impl IntoView {
             let last_sign_in = s.last_sign_in.clone().map(|l| format!("{} at {}", l.username, when(&l.at))).unwrap_or_else(|| "—".into());
             let last_error = s.last_error.clone().map(|e| (when(&e.at), e.message));
             let tokens = if s.scim.tokens.is_empty() {
-                table_message("5", "No SCIM tokens yet.".into())
+                table_message("4", "No SCIM tokens yet.".into())
             } else {
                 s.scim
                     .tokens

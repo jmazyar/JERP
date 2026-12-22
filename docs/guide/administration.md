@@ -206,9 +206,9 @@ Rules of your own make JERP act by itself: *when* something happens to a record,
 | Part | What you choose |
 | --- | --- |
 | **When a record of** | The kind of record the rule watches: orders, invoices, customers, leads, cases, employees, certificates and most others. |
-| **…** | What starts it: the record **is created**, **is changed**, **has a field changed** (to a value, or to anything), **has its status changed to** a status, **has a date coming up** (a number of days before a date field, e.g. a certificate's *Valid until*), or **has a date passed** (a number of days after it). |
+| **…** | What starts it: the record **is created**, **is changed**, **has a field changed** (to a value, or to anything), **has its status changed to** a status (chosen from the statuses that kind of record has), **has a date coming up** (a number of days before a date field, e.g. a certificate's *Valid until*), or **has a date passed** (a number of days after it). |
 | **If** | Conditions, all or any of them: a field, a comparison (=, ≠, >, <, contains, is empty, is not empty) and a value. Fields of your own count, and so do the fields of a linked record (e.g. *Customer → Country*), the total and net total of orders, invoices and bills, and *Customer or vendor abroad*. Amounts are in the company's currency, whatever the document's currency. |
-| **Then** | One or more actions: **Notify** the record's owner, a user or everyone with a role (in the bell, and in the daily e-mail of whoever chose it); **Create a to-do** for them, due a number of days later; **Set a field** to a value; **Send an e-mail** to them or to the record's contact; **Add a comment** to the record. |
+| **Then** | One or more actions: **Notify** the record's owner, a user or everyone with a role (in the bell, and in the daily e-mail of whoever chose it); **Create a to-do** for them, due a number of days later; **Set a field** to a value; **Send an e-mail** to them or to the record's contact (an e-mail to the contact fills in only the record's own fields, never fields of linked records or fields of your own kept to some roles); **Add a comment** to the record. |
 
 Titles, texts and e-mails can name the record's fields in braces: `{number}`, `{customer_id.name}`, `{valid_until}`; `{record}` is the record's name and `{today}` the date. A date to set can be `today` or `today+7`.
 
@@ -222,6 +222,8 @@ For example: *when a sales order has its status changed to Confirmed, if Total >
 - **E-mails** are sent by a company server with e-mail set up; the desktop app does not send them.
 - **Test on this record** shows, without changing anything, whether the conditions hold for a record you pick and what the rule would do.
 - **Versions and the log.** Every saved change of a rule gives it a new version. The **Rule log** below the rules shows the newest 200 entries: which rule (and version) did what to which record, and why a rule failed. Only administrators see the rules and the log. Switch a rule off with its switch to keep it without it running.
+- **Statuses.** A status trigger offers the real statuses of the record kind. Saving a rule with another status is refused.
+- **Kept apart from the settings.** The rule log, the notices and the dates acted on are stored on their own, not with the company settings. A rule that runs does not save the settings again, so it never clashes with an administrator saving them. Older data is moved over when it is opened.
 
 ## Data & backup
 

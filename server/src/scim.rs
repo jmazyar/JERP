@@ -18,7 +18,11 @@
 //!   `JERP_SCIM_MANAGE_ADMINS=1`.
 //!
 //! Every change runs as an engine command of the user `scim`, so it is in
-//! the audit log like any other, and is noted in `identity_log`.
+//! the audit log like any other, and is noted in `identity_log`. A change
+//! is saved only if the account was not changed in the app since it was
+//! read (as a screen that is out of date is refused); else it is worked out
+//! once more from what is there now, and when that meets another change too
+//! the answer is `412 Precondition Failed` for the provider to retry.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -468,11 +472,17 @@ fn describe(before: &User, c: &Changes) -> String {
     }
 }
 
-/// Save an account like any change (as the user `scim`).
-async fn save(app: &App, record: Value, what: String) -> Result<User, ScimError> {
-    let out = commands::run_system(app, Command::Save { kind: EntityKind::User, record }, SCIM_USER).await.map_err(|e| {
+/// Save an account like any change (as the user `scim`). `base`: the
+/// revision the account was read at; changed after it (in the app,
+/// meanwhile), nothing is saved and the answer is `412 Precondition Failed`
+/// (see [`changed`]).
+async fn save(app: &App, record: Value, what: String, base: Option<u64>) -> Result<User, ScimError> {
+    let cmd = Command::Save { kind: EntityKind::User, record };
+    let out = commands::run_system_from(app, cmd, SCIM_USER, base).await.map_err(|e| {
         if e == MAINTENANCE {
             error(StatusCode::SERVICE_UNAVAILABLE, "", e)
+        } else if e == commands::STALE {
+            error(StatusCode::PRECONDITION_FAILED, "", "The account changed in JERP meanwhile. Read it again and send the change once more")
         } else if e.contains("is taken") {
             error(StatusCode::CONFLICT, "uniqueness", e)
         } else {
@@ -488,10 +498,21 @@ async fn save(app: &App, record: Value, what: String) -> Result<User, ScimError>
 
 /// A staff account by its id.
 async fn user(app: &App, id: &str) -> Result<User, ScimError> {
+    user_at(app, id).await.map(|(u, _)| u)
+}
+
+/// A staff account by its id, and the revision of the data it was read at.
+async fn user_at(app: &App, id: &str) -> Result<(User, u64), ScimError> {
     let not_found = || error(StatusCode::NOT_FOUND, "", format!("User {id} not found"));
     let number = id.trim().parse::<jerp_core::Id>().map_err(|_| not_found())?;
-    let found = app.data.read().await.db.get::<User>(number).cloned();
-    found.filter(|u| is_staff(u.role)).ok_or_else(not_found)
+    let data = app.data.read().await;
+    let found = data.db.get::<User>(number).cloned().filter(|u| is_staff(u.role)).ok_or_else(not_found)?;
+    Ok((found, data.rev))
+}
+
+/// Did saving fail because the account changed meanwhile?
+fn changed(e: &ScimError) -> bool {
+    e.status == StatusCode::PRECONDITION_FAILED
 }
 
 async fn list_users(app: &App, q: &HashMap<String, String>) -> Result<Value, ScimError> {
@@ -533,20 +554,28 @@ async fn create_user(app: &App, sent: &Value) -> Result<Value, ScimError> {
     }
     let rec = record(None, &c, app.sso.scim.default_role)?;
     let what = format!("created (role {})", rec["role"].as_str().unwrap_or(""));
-    let user = save(app, rec, what).await?;
+    let user = save(app, rec, what, None).await?;
     Ok(user_json(&user, &app.sso.groups))
 }
 
-/// Change an account (nothing is written when nothing changes).
+/// Change an account (nothing is written when nothing changes). Read,
+/// changed and saved only if nobody changed it in between; else once more
+/// from what is there now, and then `412` for the identity provider to retry.
 async fn change_user(app: &App, id: &str, c: Changes) -> Result<Value, ScimError> {
-    let before = user(app, id).await?;
-    let rec = record(Some(&before), &c, app.sso.scim.default_role)?;
-    if serde_json::to_value(&before).ok().as_ref() == Some(&rec) {
-        return Ok(user_json(&before, &app.sso.groups));
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let (before, rev) = user_at(app, id).await?;
+        let rec = record(Some(&before), &c, app.sso.scim.default_role)?;
+        if serde_json::to_value(&before).ok().as_ref() == Some(&rec) {
+            return Ok(user_json(&before, &app.sso.groups));
+        }
+        guard(app, Some(&before), c.role)?;
+        match save(app, rec, describe(&before, &c), Some(rev)).await {
+            Err(e) if changed(&e) && tries < 2 => continue,
+            saved => return saved.map(|user| user_json(&user, &app.sso.groups)),
+        }
     }
-    guard(app, Some(&before), c.role)?;
-    let user = save(app, rec, describe(&before, &c)).await?;
-    Ok(user_json(&user, &app.sso.groups))
 }
 
 // ───────────────────────── groups ─────────────────────────
@@ -586,22 +615,30 @@ fn member_ids(v: &Value) -> Vec<String> {
 /// role). Members JERP does not know, and administrators (unless allowed),
 /// are left out.
 async fn member(app: &App, user_id: &str, role: Role, add: bool) -> Result<(), ScimError> {
-    let Ok(before) = user(app, user_id).await else { return Ok(()) };
-    let to = match (add, before.role == role) {
-        (true, _) => role,
-        (false, true) => app.sso.scim.default_role,
-        (false, false) => return Ok(()),
-    };
-    if before.role == to {
-        return Ok(());
+    // As `change_user`: once more when the account changed meanwhile.
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let Ok((before, rev)) = user_at(app, user_id).await else { return Ok(()) };
+        let to = match (add, before.role == role) {
+            (true, _) => role,
+            (false, true) => app.sso.scim.default_role,
+            (false, false) => return Ok(()),
+        };
+        if before.role == to {
+            return Ok(());
+        }
+        if guard(app, Some(&before), Some(to)).is_err() {
+            app.events.warn(format!("Provisioning left the role of {} as it is (administrators are not changed)", before.username));
+            return Ok(());
+        }
+        let mut rec = serde_json::to_value(&before).map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, "", e.to_string()))?;
+        rec["role"] = json!(to.as_str());
+        match save(app, rec, format!("role {} → {to}", before.role), Some(rev)).await {
+            Err(e) if changed(&e) && tries < 2 => continue,
+            saved => return saved.map(|_| ()),
+        }
     }
-    if guard(app, Some(&before), Some(to)).is_err() {
-        app.events.warn(format!("Provisioning left the role of {} as it is (administrators are not changed)", before.username));
-        return Ok(());
-    }
-    let mut rec = serde_json::to_value(&before).map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, "", e.to_string()))?;
-    rec["role"] = json!(to.as_str());
-    save(app, rec, format!("role {} → {to}", before.role)).await.map(|_| ())
 }
 
 /// The members of a group become exactly `ids`.

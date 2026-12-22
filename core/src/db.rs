@@ -40,6 +40,10 @@ pub struct Database {
     pub next_ids: std::collections::BTreeMap<String, Id>,
     pub users: Table<User>,
     pub audit_log: Vec<AuditEntry>,
+    /// What the workflow rules did: their log, their notices and the dates
+    /// they acted on (see [`crate::workflows::WorkflowState`]). Stored on its
+    /// own, apart from the settings.
+    pub workflow_state: crate::workflows::WorkflowState,
     /// Anonymizations of the command being run, for the store (see
     /// [`crate::automation::AuditScrub`]); never saved.
     #[serde(skip)]
@@ -240,11 +244,15 @@ pub enum Command {
     PostInvoice { id: Id },
     PostBill { id: Id },
     /// Use what is left of a vendor credit note: against the vendor's open
-    /// bills, or (`refund`) as paid back by the vendor into the bank.
+    /// bills, or (`refund`) as paid back by the vendor into bank account
+    /// `bank` (empty: the default one, or of a credit note in another
+    /// currency the first account in that currency).
     SettleVendorCredit {
         id: Id,
         #[serde(default)]
         refund: bool,
+        #[serde(default)]
+        bank: String,
     },
     PostJournal { id: Id },
     RegisterPayment {
@@ -340,7 +348,14 @@ pub enum Command {
     ReverseTransfer { id: Id },
     // manufacturing
     StartWorkOrder { id: Id },
-    CompleteWorkOrder { id: Id },
+    /// Complete a work order. One made by a routing whose operations were
+    /// never reported is confirmed all at standard times only with
+    /// `at_standard` (the screen asks first).
+    CompleteWorkOrder {
+        id: Id,
+        #[serde(default)]
+        at_standard: bool,
+    },
     // people
     DecideLeave { id: Id, approve: bool },
     DecideExpense { id: Id, approve: bool },
@@ -578,7 +593,7 @@ impl Command {
             | C::HireCandidate { id } => (K::Candidate, *id),
             C::RecordFeedback { id, .. } => (K::Interview, *id),
             C::SubmitOffer { id } | C::DecideOffer { id, .. } | C::ReviseOffer { id } | C::SendOffer { id } | C::RespondOffer { id, .. } => (K::Offer, *id),
-            C::StartWorkOrder { id } | C::CompleteWorkOrder { id } => (K::WorkOrder, *id),
+            C::StartWorkOrder { id } | C::CompleteWorkOrder { id, .. } => (K::WorkOrder, *id),
             C::ShipTransfer { id } | C::CompleteTransfer { id } | C::ReverseTransfer { id } => (K::Transfer, *id),
             C::DecideLeave { id, .. } => (K::LeaveRequest, *id),
             C::DecideExpense { id, .. } => (K::ExpenseClaim, *id),
@@ -977,6 +992,8 @@ impl Database {
                 .get::<Asset>(id)
                 .filter(|a| a.depreciated())
                 .map(|_| "it has been depreciated and its depreciation is in the books; set it to Disposed instead".into()),
+            // Its materials and time are in work in progress (see `production`).
+            EntityKind::WorkOrder => self.get::<WorkOrder>(id)?.is_routed().then(|| "it was started on a routing; cancel it instead".into()),
             _ => None,
         }
     }
@@ -1248,7 +1265,7 @@ Probation period: 6 months. Vacation: 30 days per year."
     }
 
     /// Like [`Database::from_json`], from parsed JSON.
-    pub fn from_value(v: Value) -> Result<Database, String> {
+    pub fn from_value(mut v: Value) -> Result<Database, String> {
         let version = v.get("schema_version").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
         if version > SCHEMA_VERSION {
             return Err("This file was made by a newer version of JERP. Please update the app.".into());
@@ -1256,6 +1273,8 @@ Probation period: 6 months. Vacation: 30 days per year."
         // No upgrades of older data yet: nobody runs an older version. Once
         // the format changes after JERP is in use, upgrade older data here
         // (by `version`) before and after reading it.
+        // What workflow rules did was kept in the settings before it had a place of its own.
+        crate::workflows::lift_state(&mut v);
         let mut db: Database = serde_json::from_value(v).map_err(|e| format!("The data file is damaged: {e}"))?;
         db.schema_version = SCHEMA_VERSION;
         db.settle_ids()?;
@@ -1803,7 +1822,7 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::RunMrpFor { warehouse_id } => self.run_mrp_for(ctx, warehouse_id),
             C::PostInvoice { id } => self.post_invoice(id),
             C::PostBill { id } => self.post_bill_checked(id, true),
-            C::SettleVendorCredit { id, refund } => self.settle_vendor_credit(ctx, id, refund),
+            C::SettleVendorCredit { id, refund, bank } => self.settle_vendor_credit(ctx, id, refund, &bank),
             C::PostJournal { id } => self.post_journal(id),
             C::RegisterPayment { direction, doc_id, amount, method, date, reference } => {
                 self.register_payment(ctx, direction, doc_id, amount, method, date, reference)
@@ -1851,7 +1870,7 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::CompleteTransfer { id } => self.complete_transfer(ctx, id),
             C::ReverseTransfer { id } => self.reverse_transfer(ctx, id),
             C::StartWorkOrder { id } => self.start_work_order(ctx, id),
-            C::CompleteWorkOrder { id } => self.complete_work_order(ctx, id),
+            C::CompleteWorkOrder { id, at_standard } => self.complete_work_order(ctx, id, at_standard),
             C::DecideLeave { id, approve } => self.decide_leave(ctx, id, approve),
             C::DecideExpense { id, approve } => self.decide_expense(ctx, id, approve),
             C::PayExpenses { ids, date } => self.pay_expenses(ctx, &ids, &date),
@@ -1959,7 +1978,7 @@ Probation period: 6 months. Vacation: 30 days per year."
                 crate::accounting::keep_command_fields(&mut s.finance, &self.settings.finance);
                 crate::custom_fields::settle(&mut s.custom_fields, self)?;
                 // After the fields of your own: rules may use new ones.
-                crate::workflows::settle(&mut s, &self.settings, self, &ctx.now)?;
+                crate::workflows::settle(&mut s, self, &ctx.now)?;
                 s.setup_pending = false;
                 self.settings = s;
                 Ok(Outcome::new("Settings saved", None, None))

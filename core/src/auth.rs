@@ -560,7 +560,7 @@ impl Database {
         // Fields of your own that only some roles see.
         self.hide_custom(&mut d, role);
         // Workflow rules and their log: administrators; everybody their own notices.
-        crate::workflows::view(&mut d.settings.workflows, u);
+        crate::workflows::view(&mut d, u);
         d
     }
 

@@ -1,7 +1,9 @@
 //! The company database on the server: PostgreSQL.
 //!
 //! The same layout as the desktop's SQLite file: one row per record
-//! (`kind`, `id`, JSON text), the settings, and an append-only audit log.
+//! (`kind`, `id`, JSON text), the settings, what the workflow rules did (a
+//! meta row of its own, so a rule that runs does not rewrite the settings),
+//! and an append-only audit log.
 //! After every command only the records that changed are written, in one
 //! transaction. For your own SQL reports, `data::jsonb` turns a row into JSON.
 //!
@@ -320,6 +322,9 @@ impl Store {
         self.reconnect_if_needed().await?;
         let r = within(QUERY_WAIT, self.client.query_one("SELECT value FROM meta WHERE key = 'core'", &[])).await;
         let meta: String = self.check(r)?.get(0);
+        // Not there in a database from before it had a row of its own.
+        let r = within(QUERY_WAIT, self.client.query_opt("SELECT value FROM meta WHERE key = 'workflows'", &[])).await;
+        let workflows: Option<String> = self.check(r)?.map(|r| r.get(0));
         let mut revs = Revisions::new();
         let r = within(BULK_WAIT, self.client.query("SELECT kind, id, data, rev FROM records", &[])).await;
         let rows: Vec<(String, Id, String)> = self
@@ -344,9 +349,10 @@ impl Store {
             .iter()
             .map(|r| (r.get::<_, i64>(0) as Id, r.get::<_, String>(1)))
             .collect();
-        let snapshot = Snapshot::from_stored(&meta, &rows, audit.last().map(|(id, a)| (*id, a.as_str())));
-        let db = Database::from_rows(
+        let snapshot = Snapshot::from_stored(&meta, &rows, audit.last().map(|(id, a)| (*id, a.as_str()))).with_workflows(workflows.as_deref());
+        let db = Database::from_rows_with(
             &meta,
+            workflows.as_deref(),
             rows.into_iter().map(|(k, _, d)| (k, d)).collect(),
             audit.into_iter().map(|(_, a)| a).collect(),
         )?;
@@ -460,6 +466,9 @@ async fn apply(client: &mut Client, ch: &Changes, rev: i64, request: Option<Requ
     let meta = "INSERT INTO meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value";
     if let Some(m) = &ch.meta {
         tx.execute(meta, &[&"core", m]).await?;
+    }
+    if let Some(w) = &ch.workflows {
+        tx.execute(meta, &[&"workflows", w]).await?;
     }
     tx.execute(meta, &[&"rev", &rev.to_string()]).await?;
     if let Some(r) = request {

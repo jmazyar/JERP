@@ -866,7 +866,12 @@ impl Hooks for StockMove {
 
 impl Hooks for Bom {
     fn title(&self) -> String {
-        self.name.clone()
+        // The first revision as before revisions came.
+        if self.revision > 1 {
+            format!("{} · rev. {}", self.name, self.revision)
+        } else {
+            self.name.clone()
+        }
     }
     fn check(&mut self, db: &Database) -> Result<(), String> {
         need(&self.product_id, "Finished product")?;
@@ -896,7 +901,8 @@ impl Hooks for Bom {
                 self.name = format!("BOM {}", p.name);
             }
         }
-        Ok(())
+        // Revisions: see `production`.
+        crate::production::check_bom_revision(self, db)
     }
 }
 

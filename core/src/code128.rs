@@ -36,7 +36,7 @@ pub fn symbols(text: &str) -> Option<Vec<u8>> {
     if bytes.is_empty() || bytes.len() > MAX_LEN {
         return None;
     }
-    let mut values = if bytes.len() % 2 == 0 && bytes.iter().all(u8::is_ascii_digit) {
+    let mut values = if bytes.len().is_multiple_of(2) && bytes.iter().all(u8::is_ascii_digit) {
         let mut v = vec![START_C];
         v.extend(bytes.chunks(2).map(|pair| (pair[0] - b'0') * 10 + (pair[1] - b'0')));
         v
@@ -80,7 +80,7 @@ pub fn bars(text: &str) -> Option<(Vec<(u32, u32)>, u32)> {
     let mut out = Vec::with_capacity(w.len() / 2 + 1);
     for (i, width) in w.into_iter().enumerate() {
         let width = u32::from(width);
-        if i % 2 == 0 {
+        if i.is_multiple_of(2) {
             out.push((x, width));
         }
         x += width;

@@ -195,7 +195,7 @@ impl ImportKind {
             }
             ImportKind::Accounts => "Accounts to add to the chart of accounts, or to rename, matched by code. New accounts need a type.",
             ImportKind::OpeningBalances => {
-                "The balance of each account on the date below: Debit and Credit, or a Balance (negative for credit). One journal entry is posted; the difference goes to account 3900 Opening balance. Receivables, payables and stock come in as open invoices, open bills and products with their opening stock."
+                "The balance of each account on the date below: Debit and Credit, or a Balance (negative for credit). One journal entry is posted; the difference goes to account 3900 Opening balance. A bank account in another currency also needs its balance in that currency. Receivables, payables and stock come in as open invoices, open bills and products with their opening stock."
             }
             ImportKind::OpenInvoices => {
                 "Invoices your customers have not paid yet, with the amount still open. They are posted against account 3900 Opening balance, so reminders and payments work as for any invoice."
@@ -338,6 +338,10 @@ impl ImportKind {
                 col("credit", "Credit", C::Num, &["cr", "haben", "creditamount", "creditbalance"]),
                 col("balance", "Balance", C::Num, &["amount", "saldo", "betrag", "closingbalance", "endsaldo"]).alt(),
                 col("date", "Date", C::Date, &["asof", "asat", "datum", "stichtag", "balancedate"]),
+                // Of a bank account in another currency: its balance in that currency.
+                col("amount_currency", "Balance in the account's currency", C::Num, &[
+                    "foreigncurrency", "balanceforeigncurrency", "foreignbalance", "amountforeigncurrency", "fremdwahrung", "saldofremdwahrung", "betragfremdwahrung",
+                ]),
             ],
             ImportKind::OpenInvoices => vec![
                 col("customer", "Customer", C::Link, &["customername", "account", "accountname", "kunde", "kundenname", "debitor", "name", "name1"]).req(),
@@ -1083,6 +1087,10 @@ struct Balance {
     debit: f64,
     credit: f64,
     date: Option<String>,
+    /// Of the ledger account of a bank account in another currency: that
+    /// currency and the balance in it (signed like debit − credit).
+    currency: String,
+    amount_currency: f64,
 }
 
 /// `Anna Berg` or `Berg, Anna` → (`Anna`, `Berg`).
@@ -1556,8 +1564,25 @@ impl Database {
         if net == 0.0 {
             return Ok((None, Done { action: RowAction::Unchanged, title, note: "nothing to post".into(), id: acc.id }));
         }
-        let (debit, credit, note) = if net > 0.0 { (net, 0.0, format!("debit {net:.2}")) } else { (0.0, -net, format!("credit {:.2}", -net)) };
-        let balance = Balance { account: acc.id, debit, credit, date };
+        let (debit, credit, mut note) = if net > 0.0 { (net, 0.0, format!("debit {net:.2}")) } else { (0.0, -net, format!("credit {:.2}", -net)) };
+        // The ledger account of a bank account in another currency keeps its
+        // balance in that currency too (for its own balance and revaluation).
+        let (mut currency, mut amount_currency) = (String::new(), 0.0);
+        if let Some(b) = self.foreign_bank_of(&acc) {
+            let cur = b.currency.trim().to_uppercase();
+            let Some(own) = s.num(row, "amount_currency")?.map(round2) else {
+                return Err(format!(
+                    "{title} is the account of {}, which is in {cur}: enter its balance in {cur} too, in the column Balance in the account's currency",
+                    b.label()
+                ));
+            };
+            if crate::money::cents(own) == 0 || (own > 0.0) != (net > 0.0) {
+                return Err(format!("{title}: the balance in {cur} ({own:.2}) and in the company's currency ({net:.2}) must both be debits or both credits"));
+            }
+            note = format!("{note} ({own:.2} {cur})");
+            (currency, amount_currency) = (cur, own);
+        }
+        let balance = Balance { account: acc.id, debit, credit, date, currency, amount_currency };
         Ok((Some(balance), Done { action: RowAction::Create, title, note, id: acc.id }))
     }
 
@@ -1582,13 +1607,16 @@ impl Database {
         let credit = balances.iter().map(|b| b.credit).sum_exact();
         let difference = round2(debit - credit);
         let opening = self.standard_acct(OPENING_ACCOUNT)?;
-        let mut lines: Vec<(Id, f64, f64)> = balances.iter().map(|b| (b.account, b.debit, b.credit)).collect();
+        let line = |account: Id, debit: f64, credit: f64| JournalLine { account_id: Some(account), debit, credit, ..Default::default() };
+        // A bank account in another currency: with its balance in that currency.
+        let mut lines: Vec<JournalLine> =
+            balances.iter().map(|b| JournalLine { currency: b.currency.clone(), amount_currency: b.amount_currency, ..line(b.account, b.debit, b.credit) }).collect();
         if difference > 0.0 {
-            lines.push((opening, 0.0, difference));
+            lines.push(line(opening, 0.0, difference));
         } else if difference < 0.0 {
-            lines.push((opening, -difference, 0.0));
+            lines.push(line(opening, -difference, 0.0));
         }
-        let Some(je) = self.post_je(&date, "Opening balances from your previous system", OPENING_SOURCE, "Opening balances", lines)? else {
+        let Some(je) = self.post_je_lines(&date, "Opening balances from your previous system", OPENING_SOURCE, "Opening balances", lines)? else {
             return Ok(());
         };
         let number = self.get::<JournalEntry>(je).map(|j| j.number.clone()).unwrap_or_default();

@@ -104,6 +104,8 @@ On a [company server](../SERVER.md), your vendors can sign in to their own **sup
 3. With e-mail set up on the server, they get a link to choose their password. Without e-mail, JERP shows the link: send it to them yourself, and to nobody else. It works once, for 7 days. **New link** sends a fresh one; older links stop working.
 4. **Switch off** ends their access at once; **Switch on** gives it back.
 
+Each member of staff invites at most 30 people an hour, and one vendor gets at most 10 new accounts an hour. More are refused with the minutes to wait. A vendor has at most 50 accounts.
+
 Supplier portal accounts have the role *Supplier*. You cannot make one in **Users & roles**, and they are never linked to an employee or a customer.
 
 **What the vendor sees.** Only their own company's documents, and only what is meant for them:
@@ -123,7 +125,7 @@ Supplier portal accounts have the role *Supplier*. You cannot make one in **User
 - **Ask for a change of details** (contact person, phone, e-mail, address): the vendor record does not change by itself, you get a to-do. Bank details are never changed this way.
 - Change their password, preferences and two-factor sign-in.
 
-They cannot attach documents, and each account sends at most 60 answers and notices a day. Every action is in the audit log and leaves a note on the record. The to-dos go to the last person in purchasing who worked on the record, else to someone with purchasing.
+They cannot attach documents, and each account sends at most 60 answers and notices a day. JERP counts these on the account itself, so deleting the notes they left does not change the count. Every action is in the audit log and leaves a note on the record. The to-dos go to the last person in purchasing who worked on the record, else to someone with purchasing.
 
 ---
 
@@ -208,17 +210,17 @@ The [data integrity check](administration.md#data-integrity) watches that the st
 - a lot or serial number;
 - a bin of the warehouse.
 
-Each scan shows its result large in green or red, with a beep and a vibration where the device has them (the bell button turns them off). Warehouse mode works online only: every scan is checked against the company data.
+Each scan shows its result large in green or red, with a beep and a vibration where the device has them (the bell button turns them off). There is no extra message in the corner: the large one is the answer. Warehouse mode works online only: every scan is checked against the company data.
 
 | Task | What happens |
 |---|---|
 | **Receive** | Scan the purchase order (or choose it): JERP opens its draft goods receipt or starts one, and lists what is ordered, received before and scanned now. Scan each product (scanning it again adds one), enter the quantity, the lot or serial numbers and the expiry date, and the bin (JERP suggests one). Receiving more than ordered is allowed up to the over-receipt tolerance. **Done** books the receipt; partial receipts leave the rest open. |
 | **Put away** | Scan a product or lot: JERP shows where it is and suggests a bin: the bin that holds most of the product, else one with products of the same category, else an empty known bin. Scan the bin and click **Move**. |
 | **Pick** | Choose or scan confirmed sales orders and click **Pick list**: one list for all of them (a wave), in the order of the bins (A-2 before A-10) and taking the lots that expire first. Go to each bin, scan it, then scan the goods. What is not in stock shows as missing. **Finish** prepares a draft delivery per order with exactly what was picked. |
-| **Pack** | Scan the delivery (or its sales order), set the number of packages, put each line into a package and enter weight and size. **Print labels and slip** prints a shipping label per package (ship-to address, package *n of m*, weight, the delivery number as a Code 128 barcode) and the packing slip. |
+| **Pack** | Scan the delivery (or its sales order), set the number of packages, put each line into a package and enter weight and size. A line can go into several packages: click **Split** and enter how much goes into each package. JERP shows how much of the line is packed, and refuses to pack more than the line holds. **Print labels and slip** prints a shipping label per package (ship-to address, package *n of m*, weight, the delivery number as a Code 128 barcode) and the packing slip. |
 | **Ship** | Scan the delivery, enter the carrier and scan the tracking number, then **Ship**: the goods leave the stock. |
-| **Transfer** | Choose the destination warehouse and scan the goods, then **Move the goods** (at once, or shipped and received when transfers go in two steps). Or scan a transfer to ship, complete or receive it. |
-| **Count** | Scan a bin (or count the whole warehouse) and each product in it; enter how many there are. **Finish** books the count; with *What was not scanned is not there*, products expected in the bin but not scanned are counted as none. |
+| **Transfer** | Choose the destination warehouse and scan the goods, then **Move the goods** (at once, or shipped and received when transfers go in two steps). Or scan a transfer to ship, complete or receive it. Goods with a lot or serial number, or kept in bins, move like in **Put away**: scan the product or lot, check the lot and the bin they come from, and click **Add**. For serial numbers, scan each one. **To bin** is the bin they go into in the other warehouse. A lot keeps its expiry date. **Reverse** puts the goods back into the bins they came from. |
+| **Count** | Scan a bin (or count the whole warehouse) and each product in it; enter how many there are. A code that is no bin yet asks *New bin X?*. Confirm it (or scan it again) to count it as a new bin; the goods counted there go into it. **Finish** books the count; with *What was not scanned is not there*, products expected in the bin but not scanned are counted as none. |
 | **Returns** | Scan a customer return and inspect the goods: **Good** puts them back into stock (into the bin scanned), **Quarantine** holds them in the bin *QUARANTINE* (not available for sale), **Scrap** books them as not restocked. Goods in quarantine are later released into stock or scrapped. The credit note stays with sales. |
 
 Bins are free text: a bin exists once goods were put into it. *QUARANTINE* is reserved for returns waiting for inspection.
@@ -235,6 +237,13 @@ Bins are free text: a bin exists once goods were put into it. *QUARANTINE* is re
 4. Click **Complete**. JERP consumes the components, adds the finished goods to stock at the summed component cost, and books the value move. Services on the bill of materials (labour, for example) are for information: nothing is consumed and their cost is not added.
 
 If a component is short, JERP tells you which one and how many are missing. Nothing is changed.
+
+**Revisions of a bill of materials**
+
+- A bill of materials used by a work order in progress cannot be changed. The order keeps the revision it started with.
+- To change it, open it and click **New revision**. JERP copies it as the next revision (2, 3 …), valid from today. Change the date if needed.
+- A work order takes the newest revision valid on the day it starts. A revision without a *valid from* date replaces nothing: use that for alternatives of the same product.
+- Revisions of one bill of materials have the same product and name. A routing of one revision fits the others too.
 
 ### Material planning (MRP)
 
@@ -271,6 +280,7 @@ A **routing** says how a product is made, step by step, and on which **work cent
 2. The operations are listed in the work order's panel and on **Production planning**. An operation is *Ready* when the one before it has given good units. Click **Start** when an operator begins and **Report** to enter the setup and run minutes, the **good** units, **scrap** and **rework**, and whether the operation is **done**.
 3. Good units of the last operation go into stock straight away (partial completion). Scrapped units consume their materials. When an operation with a quality check is done, a quality inspection is planned for it.
 4. Click **Complete**. Units not reported yet are confirmed at standard times, and the work order is closed.
+5. If no operation was reported at all, JERP asks first: *No operations reported: confirm all at standard times?* Confirm, or cancel and report the operations.
 
 **Production planning** shows, for each work center and day (or week), the hours planned against the hours available, coloured from free to overloaded. The open work orders are planned one after the other by their planned date (**forward, finite capacity**): every operation takes the earliest free hours of its work center, and the next one may start on the day it ends. Click **Plan again** after changes to write the new dates into the operations.
 
@@ -279,6 +289,7 @@ A **routing** says how a product is made, step by step, and on which **work cent
 | | |
 |---|---|
 | **Standard cost of a unit** | Materials of the bill of materials, raised for the yield losses, plus run time at the work centers' rates (machine + labour), plus the setup spread over the lot |
+| **Yield** | Lost units are made up by starting more. Materials are divided by the yield of all operations. The run time of an operation is divided by its own yield and the yield of the operations after it. Setup is not divided by the yield: it happens once a lot, and the lot already counts good units only |
 | **Actual cost** | Materials consumed (scrapped units included) plus the reported times at the rates |
 | **Variance** | Actual − standard of the good units: positive when it cost more |
 

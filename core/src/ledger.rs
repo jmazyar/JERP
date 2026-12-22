@@ -878,7 +878,15 @@ impl Database {
                     out.push(mv(&b.date, &b.number, "Bill cancelled".into(), "", 0.0, total));
                 }
                 // Vendor credits set against the bill were already counted as credit notes.
-                if b.credited > 0.004 {
+                if b.credited > 0.004 && b.at_rate() {
+                    // In another currency: in the company's, what the credit took
+                    // off (its booked value) against what it settled of the
+                    // bill (the bill's booked value); the difference is the
+                    // exchange gain or loss of setting it against the bill.
+                    let (credit_value, bill_value) = self.credit_values_on_bill(b);
+                    let what = format!("Vendor credit set against the bill ({:.2} {})", b.credited, b.currency.trim().to_uppercase());
+                    out.push(mv(&b.date, &b.number, what, "", credit_value, bill_value));
+                } else if b.credited > 0.004 {
                     out.push(mv(&b.date, &b.number, "Vendor credit set against the bill".into(), "", b.credited, b.credited));
                 }
             }
@@ -888,8 +896,12 @@ impl Database {
                 match (p.reverses_payment, doc) {
                     (Some(_), _) => out.push(mv(&p.date, &p.number, text(format!("Reversal of payment {}", p.reference), p), "", value(p), 0.0)),
                     // A credit note's money paid back by the vendor.
-                    (None, Some(b)) if b.credit_note => out.push(mv(&p.date, &p.number, format!("Refund of credit note {}", b.number), "", p.amount, 0.0)),
+                    (None, Some(b)) if b.credit_note => out.push(mv(&p.date, &p.number, text(format!("Refund of credit note {}", b.number), p), "", value(p), 0.0)),
                     (None, Some(b)) => out.push(mv(&p.date, &p.number, text(format!("{} for {}", kind_text(p), b.number), p), "", 0.0, value(p))),
+                    // Money the vendor paid back for a credit note (its number is the reference).
+                    (None, None) if p.direction == PaymentDirection::Incoming => {
+                        out.push(mv(&p.date, &p.number, text(format!("Refund of credit note {}", p.reference), p), "", value(p), 0.0))
+                    }
                     (None, None) => out.push(mv(&p.date, &p.number, "Payment".into(), "", 0.0, p.amount)),
                 }
             }

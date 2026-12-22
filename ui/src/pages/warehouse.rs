@@ -468,7 +468,7 @@ async fn watch(on: RwSignal<bool>, w: &JsValue, stream: &JsValue, go: &impl Fn(S
     let _ = call(&video, "play", &[]);
     let ctor: Function = Reflect::get(w, &JsValue::from_str("BarcodeDetector"))?.dyn_into()?;
     let detector = Reflect::construct(&ctor, &Array::new())?;
-    let mut last = (String::new(), 0.0);
+    let mut last = (String::new(), 0.0f64);
     loop {
         api::sleep(250).await;
         if !on.try_get_untracked().unwrap_or(false) {
@@ -689,6 +689,7 @@ fn ReceiveFlow(f: Floor) -> impl IntoView {
                     {move || item.get().map(|it| view! {
                         <div class="wh-card">
                             <div class="wh-big">{it.name.clone()}</div>
+                            {(!it.unit.is_empty()).then(|| view! { <p class="muted">"Unit: "{it.unit.clone()}</p> })}
                             <div class="wh-fields">
                                 {number_field("Quantity", qty)}
                                 {(it.tracking != Tracking::None).then(|| text_field(if it.tracking == Tracking::Serial { "Serial numbers" } else { "Lot" }, lot))}
@@ -739,13 +740,7 @@ fn PutAwayFlow(f: Floor) -> impl IntoView {
     let qty = RwSignal::new(String::new());
     let places = Memo::new(move |_| {
         let (Some((pid, ..)), Some(wh)) = (item.get(), f.wh.get()) else { return Vec::new() };
-        st.db.with(|d| {
-            d.lots(Some(pid), Some(wh))
-                .into_iter()
-                .filter(|r| r.bin != QUARANTINE_BIN && r.quantity > 0.0)
-                .map(|r| (r.lot, r.bin, r.quantity))
-                .collect::<Vec<_>>()
-        })
+        st.db.with(|d| places_of(d, pid, wh))
     });
     let suggestion = Memo::new(move |_| {
         let (Some((pid, ..)), Some(wh)) = (item.get(), f.wh.get()) else { return None };
@@ -1169,13 +1164,34 @@ fn size_field(label: &'static str, sizes: RwSignal<Vec<[String; 4]>>, i: usize, 
     }
 }
 
+/// The quantities of row `k` of the packing grid (rows × packages), made
+/// long enough for `n` packages.
+fn grid_row(g: &mut Vec<Vec<f64>>, k: usize, n: usize) -> &mut [f64] {
+    if g.len() <= k {
+        g.resize_with(k + 1, Vec::new);
+    }
+    let row = &mut g[k];
+    if row.len() < n {
+        row.resize(n, 0.0);
+    }
+    row.as_mut_slice()
+}
+
+/// What of row `k` is in package `p`.
+fn grid_cell(g: &[Vec<f64>], k: usize, p: usize) -> f64 {
+    g.get(k).and_then(|v| v.get(p)).copied().unwrap_or(0.0)
+}
+
 #[component]
 fn PackFlow(f: Floor) -> impl IntoView {
     let st = f.st;
     let delivery = RwSignal::new(None::<Id>);
     let count = RwSignal::new(1usize);
-    // The package (0-based) of each row.
-    let assign = RwSignal::new(Vec::<usize>::new());
+    // What of each row goes into each package (rows × packages, in the
+    // line's unit). A row is in one package, or split over several.
+    let packed = RwSignal::new(Vec::<Vec<f64>>::new());
+    // The rows split over several packages: a quantity field per package.
+    let split = RwSignal::new(Vec::<bool>::new());
     // Weight, length, width and height of each package, as typed (the
     // fields write it without drawing the packages again).
     let sizes = RwSignal::new(Vec::<[String; 4]>::new());
@@ -1188,7 +1204,14 @@ fn PackFlow(f: Floor) -> impl IntoView {
     let set_count = move |n: usize| {
         let n = n.clamp(1, 99);
         sizes.update_untracked(|s| s.resize_with(n, Default::default));
-        assign.update(|a| a.iter_mut().for_each(|x| *x = (*x).min(n - 1)));
+        // What was in a package taken away goes into the last one left.
+        packed.update(|g| {
+            for row in g.iter_mut() {
+                let gone: f64 = row.iter().skip(n).sum();
+                row.resize(n, 0.0);
+                row[n - 1] = round4(row[n - 1] + gone);
+            }
+        });
         count.set(n);
     };
     let load = move |id: Id| {
@@ -1196,7 +1219,24 @@ fn PackFlow(f: Floor) -> impl IntoView {
         let n = packages.len().max(1);
         let text = |x: f64| if x > 0.0 { qty_text(x) } else { String::new() };
         sizes.set((0..n).map(|i| packages.get(i).map(|p| [p.weight, p.length, p.width, p.height].map(text)).unwrap_or_default()).collect());
-        assign.set(rows.iter().map(|r| packages.iter().position(|p| p.contents.iter().any(|c| c.line as usize == r.index)).unwrap_or(0)).collect());
+        let mut grid: Vec<Vec<f64>> = Vec::with_capacity(rows.len());
+        let mut parts = Vec::with_capacity(rows.len());
+        for r in &rows {
+            let mut v: Vec<f64> = packages
+                .iter()
+                .map(|p| round4(p.contents.iter().filter(|c| c.line as usize == r.index).map(|c| c.quantity).sum::<f64>()))
+                .collect();
+            v.resize(n, 0.0);
+            // Not packed yet: all of it into the first package.
+            if v.iter().all(|q| *q <= 0.0) {
+                v[0] = r.quantity;
+            }
+            let used = v.iter().filter(|q| **q > 0.0).count();
+            parts.push(used > 1 || (v.iter().sum::<f64>() - r.quantity).abs() > 1e-9);
+            grid.push(v);
+        }
+        packed.set(grid);
+        split.set(parts);
         count.set(n);
         delivery.set(Some(id));
         f.say(true, format!("{number}: put the goods in packages"));
@@ -1205,10 +1245,29 @@ fn PackFlow(f: Floor) -> impl IntoView {
         Ok(id) => load(id),
         Err(e) => f.say(false, e),
     };
+    // A row into one package, or split over several (the quantities stay
+    // where they are; back to one package: into the one holding most).
+    let toggle_split = move |k: usize, whole: f64| {
+        let on = !split.with_untracked(|s| s.get(k).copied().unwrap_or(false));
+        if !on {
+            let n = count.get_untracked();
+            packed.update(|g| {
+                let row = grid_row(g, k, n);
+                let most = (0..row.len()).max_by(|a, b| row[*a].total_cmp(&row[*b])).unwrap_or(0);
+                row.fill(0.0);
+                row[most] = whole;
+            });
+        }
+        split.update(|s| {
+            if s.len() <= k {
+                s.resize(k + 1, false);
+            }
+            s[k] = on;
+        });
+    };
     let save = move || {
         let Some(id) = delivery.get_untracked() else { return };
         let n = count.get_untracked();
-        let a = assign.get_untracked();
         let num = |s: &String| parse_qty(s).unwrap_or(0.0);
         let mut packages: Vec<Package> = sizes.with_untracked(|s| {
             (0..n)
@@ -1218,9 +1277,19 @@ fn PackFlow(f: Floor) -> impl IntoView {
                 })
                 .collect()
         });
+        let grid = packed.get_untracked();
         for (k, r) in rows.get_untracked().iter().enumerate() {
-            let p = a.get(k).copied().unwrap_or(0).min(n - 1);
-            packages[p].contents.push(PackedItem { line: r.index as u32, quantity: r.quantity });
+            let mut total = 0.0;
+            for (p, package) in packages.iter_mut().enumerate() {
+                let q = round4(grid_cell(&grid, k, p));
+                if q > 0.0 {
+                    total += q;
+                    package.contents.push(PackedItem { line: r.index as u32, quantity: q });
+                }
+            }
+            if total > r.quantity + 1e-9 {
+                return f.say(false, format!("{}: {} packed, but {} {} are on the delivery", r.name, fmt::num(total), fmt::num(r.quantity), r.unit));
+            }
         }
         f.act(WarehouseAction::Pack { delivery_id: id, packages }, |_| ());
     };
@@ -1236,21 +1305,70 @@ fn PackFlow(f: Floor) -> impl IntoView {
                     <button class="wh-btn" aria-label="More packages" on:click=move |_| set_count(count.get_untracked() + 1)>"+"</button>
                 </div>
                 <table class="wh-table">
-                    <thead><tr><th>"Product"</th><th class="num">"Quantity"</th><th>"Package"</th></tr></thead>
+                    <thead><tr><th>"Product"</th><th class="num">"Quantity"</th><th>"Package"</th><th></th></tr></thead>
                     <tbody>
-                        {move || rows.get().into_iter().enumerate().map(|(k, r)| view! {
-                            <tr>
-                                <td>{r.name}{(!r.lot.is_empty()).then(|| format!(" · {}", r.lot))}</td>
-                                <td class="num">{fmt::num(r.quantity)}" "{r.unit}</td>
-                                <td class="wh-pkgs">
-                                    {move || (0..count.get()).map(|p| view! {
-                                        <button class=move || if assign.with(|a| a.get(k).copied().unwrap_or(0) == p) { "wh-pkg on" } else { "wh-pkg" }
-                                            on:click=move |_| assign.update(|a| { if a.len() <= k { a.resize(k + 1, 0); } a[k] = p; })>
-                                            {p + 1}
+                        {move || rows.get().into_iter().enumerate().map(|(k, r)| {
+                            let whole = r.quantity;
+                            let unit = r.unit.clone();
+                            let is_split = move || split.with(|s| s.get(k).copied().unwrap_or(false));
+                            view! {
+                                <tr>
+                                    <td>{r.name}{(!r.lot.is_empty()).then(|| format!(" · {}", r.lot))}</td>
+                                    <td class="num">{fmt::num(r.quantity)}" "{r.unit}</td>
+                                    <td>
+                                        <div class="wh-pkgs">
+                                            {move || {
+                                                let n = count.get();
+                                                if is_split() {
+                                                    // Quantities per package: the fields are not drawn again while typing.
+                                                    (0..n).map(|p| {
+                                                        let initial = packed.with_untracked(|g| grid_cell(g, k, p));
+                                                        let value = if initial > 0.0 { qty_text(initial) } else { String::new() };
+                                                        view! {
+                                                            <label class="wh-pkg-qty">
+                                                                <small>{format!("Package {}", p + 1)}</small>
+                                                                <input class="wh-input" type="number" step="any" min="0"
+                                                                    prop:value=value
+                                                                    on:input=move |ev| {
+                                                                        let q = parse_qty(&event_target_value(&ev)).unwrap_or(0.0);
+                                                                        packed.update(|g| {
+                                                                            grid_row(g, k, p + 1)[p] = q;
+                                                                        });
+                                                                    }/>
+                                                            </label>
+                                                        }
+                                                    }).collect_view().into_any()
+                                                } else {
+                                                    (0..n).map(|p| {
+                                                        let holds = move || packed.with(|g| grid_cell(g, k, p) > 0.0);
+                                                        view! {
+                                                        <button class=move || if holds() { "wh-pkg on" } else { "wh-pkg" }
+                                                            on:click=move |_| packed.update(|g| {
+                                                                let row = grid_row(g, k, n);
+                                                                row.fill(0.0);
+                                                                row[p] = whole;
+                                                            })>
+                                                            {p + 1}
+                                                        </button>
+                                                        }
+                                                    }).collect_view().into_any()
+                                                }
+                                            }}
+                                        </div>
+                                        {move || is_split().then(|| {
+                                            let total = packed.with(|g| g.get(k).map(|v| v.iter().sum::<f64>()).unwrap_or(0.0));
+                                            let text = format!("{} of {} {} packed", fmt::num(round4(total)), fmt::num(whole), unit);
+                                            let class = if (total - whole).abs() > 1e-9 { "wh-warn" } else { "muted" };
+                                            view! { <small class=class>{text}</small> }
+                                        })}
+                                    </td>
+                                    <td>
+                                        <button class="wh-btn" on:click=move |_| toggle_split(k, whole)>
+                                            {move || if is_split() { "One package" } else { "Split" }}
                                         </button>
-                                    }).collect_view()}
-                                </td>
-                            </tr>
+                                    </td>
+                                </tr>
+                            }
                         }).collect_view()}
                     </tbody>
                 </table>
@@ -1374,15 +1492,41 @@ fn ShipFlow(f: Floor) -> impl IntoView {
 
 // ───────────────────────────── transfer ─────────────────────────────
 
+/// Where a product is in a warehouse (out of quarantine): lot, bin, quantity.
+fn places_of(d: &Database, product: Id, warehouse: Id) -> Vec<(String, String, f64)> {
+    d.lots(Some(product), Some(warehouse)).into_iter().filter(|r| r.bin != QUARANTINE_BIN && r.quantity > 0.0).map(|r| (r.lot, r.bin, r.quantity)).collect()
+}
+
+/// A line of a transfer being scanned.
+#[derive(Clone, PartialEq)]
+struct MoveItem {
+    product_id: Id,
+    name: String,
+    lot: String,
+    from_bin: String,
+    quantity: f64,
+}
+
 #[component]
 fn TransferFlow(f: Floor) -> impl IntoView {
     let st = f.st;
     let doc = RwSignal::new(None::<Id>);
     let to = RwSignal::new(None::<Id>);
-    let items = RwSignal::new(Vec::<(Id, String, f64)>::new());
+    let to_bin = RwSignal::new(String::new());
+    let items = RwSignal::new(Vec::<MoveItem>::new());
+    // The product being scanned (product, name, tracking), with its lot or
+    // serial numbers, the bin it is taken from and the quantity.
+    let current = RwSignal::new(None::<(Id, String, Tracking)>);
+    let lot = RwSignal::new(String::new());
+    let from_bin = RwSignal::new(String::new());
+    let qty = RwSignal::new(String::new());
     let targets = Memo::new(move |_| {
         let here = f.wh.get();
         st.db.with(|d| d.warehouses.iter().filter(|w| Some(w.id) != here).map(|w| (w.id, w.name.clone())).collect::<Vec<_>>())
+    });
+    let places = Memo::new(move |_| {
+        let (Some((pid, ..)), Some(wh)) = (current.get(), f.wh.get()) else { return Vec::new() };
+        st.db.with(|d| places_of(d, pid, wh))
     });
     let head = Memo::new(move |_| {
         let id = doc.get()?;
@@ -1394,30 +1538,122 @@ fn TransferFlow(f: Floor) -> impl IntoView {
             })
         })
     });
-    let on_scan = move |code: String| match f.scan(&code, ScanWant::Any, None) {
-        ScanHit::Document { kind: EntityKind::Transfer, id } => {
-            doc.set(Some(id));
-            f.say(true, f.read(|d| d.title_of(EntityKind::Transfer, id)));
+    // Add goods to the list (the same product, lot and bin add up); the
+    // quantity now on the list.
+    let add = move |it: MoveItem| -> f64 {
+        let mut total = it.quantity;
+        items.update(|v| match v.iter_mut().find(|x| x.product_id == it.product_id && x.lot == it.lot && x.from_bin == it.from_bin) {
+            Some(x) => {
+                x.quantity = round4(x.quantity + it.quantity);
+                total = x.quantity;
+            }
+            None => v.push(it),
+        });
+        total
+    };
+    // A product, lot or serial number scanned: what to take, from where.
+    let pick_up = move |pid: Id, scanned_lot: Option<String>, per_scan: f64| {
+        let Some(wh) = f.warehouse() else { return f.say(false, "Choose the warehouse first") };
+        let (name, tracking, rows) = f.read(|d| (product_name(d, pid), tracking_of(d, pid), places_of(d, pid, wh)));
+        // Goods without lots and bins: on the list straight away.
+        if tracking == Tracking::None && rows.iter().all(|r| r.1.is_empty()) {
+            let total = add(MoveItem { product_id: pid, name: name.clone(), lot: String::new(), from_bin: String::new(), quantity: per_scan });
+            current.set(None);
+            return f.say(true, format!("{name}: {}", qty_text(total)));
         }
-        ScanHit::Product { id, per_scan } => {
-            let name = f.read(|d| product_name(d, id));
-            let mut total = per_scan;
-            items.update(|v| match v.iter_mut().find(|x| x.0 == id) {
-                Some(x) => {
-                    x.2 = round4(x.2 + per_scan);
-                    total = x.2;
+        let wanted = scanned_lot.unwrap_or_default();
+        let best = rows
+            .iter()
+            .filter(|r| wanted.is_empty() || r.0.eq_ignore_ascii_case(&wanted))
+            .max_by(|a, b| a.2.total_cmp(&b.2));
+        from_bin.set(best.map(|r| r.1.clone()).unwrap_or_default());
+        let ask = match tracking {
+            Tracking::Serial => {
+                lot.set(wanted.clone());
+                qty.set(if wanted.is_empty() { String::new() } else { "1".into() });
+                "scan each serial number"
+            }
+            Tracking::Lot => {
+                lot.set(best.map(|r| r.0.clone()).unwrap_or(wanted));
+                qty.set(qty_text(per_scan));
+                "check the lot and bin"
+            }
+            Tracking::None => {
+                lot.set(String::new());
+                qty.set(qty_text(per_scan));
+                "check the bin"
+            }
+        };
+        if best.is_none() {
+            f.say(false, format!("No {name} here out of quarantine"));
+        } else {
+            f.say(true, format!("{name}: {ask}, then Add"));
+        }
+        current.set(Some((pid, name, tracking)));
+    };
+    let on_scan = move |code: String| {
+        let cur = current.get_untracked();
+        match f.scan(&code, ScanWant::Any, cur.as_ref().map(|c| c.0)) {
+            ScanHit::Document { kind: EntityKind::Transfer, id } => {
+                current.set(None);
+                doc.set(Some(id));
+                f.say(true, f.read(|d| d.title_of(EntityKind::Transfer, id)));
+            }
+            // The same product again: one more.
+            ScanHit::Product { id, per_scan } if cur.as_ref().is_some_and(|c| c.0 == id && c.2 == Tracking::None) => {
+                qty.set(qty_text(parse_qty(&qty.get_untracked()).unwrap_or(0.0) + per_scan));
+                f.say(true, format!("{} to move", qty.get_untracked()));
+            }
+            ScanHit::Product { id, per_scan } => pick_up(id, None, per_scan),
+            // The next serial number of the product being scanned.
+            ScanHit::Lot { product_id, lot: l, serial: true } if cur.as_ref().is_some_and(|c| c.0 == product_id) => {
+                if serials(&lot.get_untracked()).iter().any(|s| s.eq_ignore_ascii_case(&l)) {
+                    return f.say(false, format!("Serial number {l} was scanned already"));
                 }
-                None => v.push((id, name.clone(), per_scan)),
-            });
-            f.say(true, format!("{name}: {}", qty_text(total)));
+                lot.update(|x| {
+                    if !x.trim().is_empty() {
+                        x.push_str(", ");
+                    }
+                    x.push_str(&l);
+                });
+                let n = serials(&lot.get_untracked()).len();
+                qty.set(n.to_string());
+                f.say(true, format!("Serial number {l} ({n} scanned)"));
+            }
+            ScanHit::Lot { product_id, lot: l, .. } => pick_up(product_id, Some(l), 1.0),
+            ScanHit::Bin { bin: b, .. } if cur.is_some() => {
+                f.say(true, format!("From {}", place(&b)));
+                from_bin.set(b);
+            }
+            _ => f.say(false, format!("{code} is not a product, lot or transfer")),
         }
-        _ => f.say(false, format!("{code} is not a product or transfer")),
+    };
+    let add_current = move || {
+        let Some((pid, name, tracking)) = current.get_untracked() else { return };
+        let Some(q) = parse_qty(&qty.get_untracked()).filter(|q| *q > 0.0) else {
+            return f.say(false, "Enter the quantity to move");
+        };
+        let l = lot.get_untracked().trim().to_string();
+        if tracking != Tracking::None && l.is_empty() {
+            return f.say(false, format!("{name}: scan the lot or serial number"));
+        }
+        let total = add(MoveItem { product_id: pid, name: name.clone(), lot: l, from_bin: from_bin.get_untracked().trim().to_string(), quantity: q });
+        current.set(None);
+        f.say(true, format!("{name}: {} to move", qty_text(total)));
     };
     let send = move || {
         let (Some(from), Some(dest)) = (f.warehouse(), to.get_untracked()) else {
             return f.say(false, "Choose where the goods go");
         };
-        let lines: Vec<TransferLine> = items.get_untracked().into_iter().map(|(id, _, q)| TransferLine { product_id: Some(id), quantity: q }).collect();
+        if current.with_untracked(Option::is_some) {
+            return f.say(false, "Add the product being scanned first, or cancel it");
+        }
+        let bin = to_bin.get_untracked().trim().to_string();
+        let lines: Vec<TransferLine> = items
+            .get_untracked()
+            .into_iter()
+            .map(|i| TransferLine { product_id: Some(i.product_id), quantity: i.quantity, lot: i.lot, from_bin: i.from_bin, to_bin: bin.clone() })
+            .collect();
         f.act(WarehouseAction::Transfer { from_warehouse_id: from, to_warehouse_id: dest, lines }, move |_| items.set(Vec::new()));
     };
     let finish = move |ship: bool| {
@@ -1443,23 +1679,73 @@ fn TransferFlow(f: Floor) -> impl IntoView {
                     </div>
                 }.into_any(),
                 None => view! {
-                    <label class="wh-field">
-                        <span>"To warehouse"</span>
-                        <select class="wh-select" on:change=move |ev| to.set(event_target_value(&ev).parse::<Id>().ok())>
-                            <option value="" prop:selected=move || to.get().is_none()>"Choose…"</option>
-                            {move || targets.get().into_iter().map(|(id, name)| view! {
-                                <option value=id.to_string() prop:selected=move || to.get() == Some(id)>{name}</option>
-                            }).collect_view()}
-                        </select>
-                    </label>
+                    {move || current.get().map(|(_, name, tracking)| view! {
+                        <div class="wh-card">
+                            <div class="wh-big">{name}</div>
+                            <p class="muted">"Take from:"</p>
+                            <div class="wh-list">
+                                {move || places.get().into_iter().map(|(l, b, q)| {
+                                    let (l2, b2) = (l.clone(), b.clone());
+                                    let at = place(&b);
+                                    let lot_text = if l.is_empty() { String::new() } else { format!("Lot {l}") };
+                                    let serial = tracking == Tracking::Serial;
+                                    view! {
+                                        <button class=move || if from_bin.get() == b2 && (serial || lot.get() == l2) { "wh-row on" } else { "wh-row" }
+                                            on:click=move |_| {
+                                                from_bin.set(b.clone());
+                                                if !serial {
+                                                    lot.set(l.clone());
+                                                }
+                                            }>
+                                            <strong>{at}</strong>
+                                            <span>{lot_text}</span>
+                                            <small>{fmt::num(q)}</small>
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </div>
+                            <div class="wh-fields">
+                                {(tracking != Tracking::None).then(|| text_field(if tracking == Tracking::Serial { "Serial numbers" } else { "Lot" }, lot))}
+                                {text_field("From bin", from_bin)}
+                                {number_field("Quantity", qty)}
+                            </div>
+                            <div class="wh-actions">
+                                <button class="wh-go" on:click=move |_| add_current()><Icon name="check"/>"Add"</button>
+                                <button class="wh-btn" on:click=move |_| current.set(None)>"Cancel"</button>
+                            </div>
+                        </div>
+                    })}
+                    <div class="wh-fields">
+                        <label class="wh-field">
+                            <span>"To warehouse"</span>
+                            <select class="wh-select" on:change=move |ev| to.set(event_target_value(&ev).parse::<Id>().ok())>
+                                <option value="" prop:selected=move || to.get().is_none()>"Choose…"</option>
+                                {move || targets.get().into_iter().map(|(id, name)| view! {
+                                    <option value=id.to_string() prop:selected=move || to.get() == Some(id)>{name}</option>
+                                }).collect_view()}
+                            </select>
+                        </label>
+                        {text_field("To bin", to_bin)}
+                    </div>
                     <table class="wh-table">
                         <tbody>
-                            {move || items.get().into_iter().map(|(id, name, q)| view! {
-                                <tr>
-                                    <td>{name}</td>
-                                    <td class="num"><strong>{fmt::num(q)}</strong></td>
-                                    <td class="num"><button class="wh-btn" aria-label="Remove" on:click=move |_| items.update(|v| v.retain(|x| x.0 != id))><Icon name="x"/></button></td>
-                                </tr>
+                            {move || items.get().into_iter().enumerate().map(|(k, i)| {
+                                let lot_text = if i.lot.is_empty() { String::new() } else { format!("Lot {}", i.lot) };
+                                view! {
+                                    <tr>
+                                        <td>{i.name}</td>
+                                        <td>{lot_text}</td>
+                                        <td>{place(&i.from_bin)}</td>
+                                        <td class="num"><strong>{fmt::num(i.quantity)}</strong></td>
+                                        <td class="num">
+                                            <button class="wh-btn" aria-label="Remove" on:click=move |_| items.update(|v| {
+                                                if k < v.len() {
+                                                    v.remove(k);
+                                                }
+                                            })><Icon name="x"/></button>
+                                        </td>
+                                    </tr>
+                                }
                             }).collect_view()}
                         </tbody>
                     </table>
@@ -1483,6 +1769,8 @@ fn CountFlow(f: Floor) -> impl IntoView {
     let qty = RwSignal::new(String::new());
     let bin = RwSignal::new(String::new());
     let zero = RwSignal::new(true);
+    // A code that is no bin yet: counted as a new bin once confirmed.
+    let new_bin = RwSignal::new(None::<String>);
     let head = Memo::new(move |_| {
         let id = count.get()?;
         st.db.with(|d| d.get::<StockCount>(id).filter(|c| c.status == CountStatus::Counting).map(|c| (c.number.clone(), c.bin.clone())))
@@ -1515,10 +1803,32 @@ fn CountFlow(f: Floor) -> impl IntoView {
             }
         });
     };
+    // A new bin confirmed: start counting it, or count in it.
+    let use_new_bin = move |b: String| {
+        new_bin.set(None);
+        if count.get_untracked().is_none() {
+            begin(b);
+        } else {
+            f.say(true, format!("Counting new bin {b}"));
+            bin.set(b);
+        }
+    };
+    let ask_new_bin = move |code: String| {
+        f.say(true, format!("New bin {code}? Confirm, or scan it again"));
+        new_bin.set(Some(code));
+    };
     let on_scan = move |code: String| {
+        // Scanning the code of a new bin again confirms it.
+        if let Some(b) = new_bin.get_untracked() {
+            new_bin.set(None);
+            if b.eq_ignore_ascii_case(&code) {
+                return use_new_bin(b);
+            }
+        }
         let Some(id) = count.get_untracked() else {
             return match f.scan(&code, ScanWant::Any, None) {
                 ScanHit::Bin { bin, .. } => begin(bin),
+                ScanHit::Unknown => ask_new_bin(code),
                 ScanHit::Document { kind: EntityKind::StockCount, id } => match f.read(|d| d.get::<StockCount>(id).map(|c| (c.status, c.bin.clone()))) {
                     Some((CountStatus::Counting, b)) => {
                         count.set(Some(id));
@@ -1569,6 +1879,7 @@ fn CountFlow(f: Floor) -> impl IntoView {
                 });
                 f.say(true, format!("Lot {code}"));
             }
+            ScanHit::Unknown if f.read(|d| d.get::<StockCount>(id).is_some_and(|c| c.bin.is_empty())) => ask_new_bin(code),
             _ => f.say(false, format!("{code} is not a product, lot or bin")),
         }
     };
@@ -1584,6 +1895,19 @@ fn CountFlow(f: Floor) -> impl IntoView {
     view! {
         <section class="wh-flow">
             {scan_box(f, "Scan the bin, then each product", on_scan)}
+            {move || new_bin.get().map(|b| {
+                let again = b.clone();
+                view! {
+                    <div class="wh-card">
+                        <div class="wh-big">{format!("New bin {b}?")}</div>
+                        <p class="muted">"No goods were ever booked into this bin. Count it as a new bin?"</p>
+                        <div class="wh-actions">
+                            <button class="wh-go" on:click=move |_| use_new_bin(again.clone())><Icon name="check"/>"Yes, a new bin"</button>
+                            <button class="wh-btn" on:click=move |_| new_bin.set(None)>"No"</button>
+                        </div>
+                    </div>
+                }
+            })}
             {move || match head.get() {
                 None => view! {
                     <div class="wh-actions">

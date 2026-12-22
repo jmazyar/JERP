@@ -2,6 +2,9 @@
 //! written and the page the app opens on. They are kept with the account
 //! ([`User::prefs`]), so they follow the person from browser to browser and
 //! device to device; before signing in the browser remembers the last ones.
+//! Once the person saved them ([`UserPrefs::saved`]) the account's are the
+//! ones that apply, also when they are all as they come; an account that
+//! never saved any follows what the browser remembers.
 //!
 //! Only [`crate::db::Command::SetPrefs`] changes them, and only the signed-in person's
 //! own; saving a user with the users form keeps them as they are stored.
@@ -97,6 +100,10 @@ pub struct UserPrefs {
     pub compact: bool,
     pub date_format: DateFormat,
     pub start: StartPage,
+    /// Saved by the person at least once: from then on these are their
+    /// preferences on every device, even when they are all as they come
+    /// (before that, each browser keeps the last ones it was given).
+    pub saved: bool,
 }
 
 impl UserPrefs {
@@ -113,9 +120,9 @@ impl Database {
         let u = self.get_mut::<User>(me).ok_or("Please sign in again")?;
         u.prefs = if u.role.is_portal() {
             // The portals: the theme and the date format only.
-            UserPrefs { theme: prefs.theme, date_format: prefs.date_format, ..u.prefs.clone() }
+            UserPrefs { theme: prefs.theme, date_format: prefs.date_format, saved: true, ..u.prefs.clone() }
         } else {
-            prefs
+            UserPrefs { saved: true, ..prefs }
         };
         Ok(Outcome::new("Preferences saved", Some(EntityKind::User), Some(me)))
     }
@@ -137,6 +144,8 @@ mod tests {
         let json = serde_json::to_value(UserPrefs { theme: Theme::Dark, ..Default::default() }).unwrap();
         assert_eq!(json["theme"], "Dark");
         let read: UserPrefs = serde_json::from_value(serde_json::json!({"compact": true})).unwrap();
-        assert!(read.compact && read.theme == Theme::Device);
+        assert!(read.compact && read.theme == Theme::Device && !read.saved);
+        // Saved as they come: still kept with the account.
+        assert!(!UserPrefs { saved: true, ..Default::default() }.is_default());
     }
 }

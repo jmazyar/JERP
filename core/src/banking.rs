@@ -628,14 +628,19 @@ impl Database {
             let amount = self.get::<BankTransaction>(id).map_or(0.0, |t| t.amount.abs());
             let sure: Vec<MatchSuggestion> = self.open_item_suggestions(id).into_iter().filter(|s| s.score >= 80).collect();
             let [s] = sure.as_slice() else { continue };
-            // Documents in other currencies are settled by hand (with the exchange difference).
-            if !s.currency.is_empty() {
+            // A document in another currency: by a line of an account in that
+            // currency, for exactly what is open (valued at the rate of the
+            // line's date). From an account in the company's currency it is
+            // settled by hand (what the bank booked, the exchange difference).
+            let line_currency = self.get::<BankTransaction>(id).map(|t| self.bank_currency(&t.bank_account)).unwrap_or_default();
+            if !s.currency.is_empty() && (!s.currency.eq_ignore_ascii_case(&line_currency) || !same_amount(amount, s.open)) {
                 continue;
             }
             // A line of a closed period (or of closed receivables or
-            // payables) is left to settle by hand, without failing the import.
+            // payables, or without the exchange rate of its date) is left to
+            // settle by hand, without failing the import.
             let date = self.get::<BankTransaction>(id).map(|t| t.date.clone()).unwrap_or_default();
-            if self.check_open(&date).is_err() || self.check_subledger_open(s.invoice_id.is_some(), &date).is_err() {
+            if self.check_open(&date).is_err() || self.check_subledger_open(s.invoice_id.is_some(), &date).is_err() || self.rate_on(&line_currency, &date).is_err() {
                 continue;
             }
             let exact = same_amount(amount, s.open);
@@ -1659,8 +1664,8 @@ impl Database {
         // In euros, from an account in euros (of a company in another currency too).
         self.sepa_bank(bank, "transfers")?;
         let account = self.bank_account(bank);
-        let from = iban(&account.iban).or_else(|| iban(&self.settings.bank_iban)).ok_or_else(|| format!("Enter the IBAN of {} in Company settings → Finance", account.label()))?;
-        let bic = if account.iban.trim().is_empty() { self.settings.bank_bic.clone() } else { account.bic.clone() };
+        // Its own IBAN; an account in another currency never takes the company's.
+        let (from, bic) = self.sepa_iban(&account)?;
         let pay_date = sepa_date(pay_date, "execution")?;
         let pay_date = pay_date.as_str();
         let rows = self.payment_proposal(pay_date, "9999-12-31");
@@ -1803,8 +1808,8 @@ impl Database {
             return Err("Enter your SEPA creditor identifier in Company settings → Finance".into());
         }
         let account = self.bank_account(bank);
-        let to = iban(&account.iban).or_else(|| iban(&self.settings.bank_iban)).ok_or_else(|| format!("Enter the IBAN of {} in Company settings → Finance", account.label()))?;
-        let bic = if account.iban.trim().is_empty() { self.settings.bank_bic.clone() } else { account.bic.clone() };
+        // Its own IBAN; an account in another currency never takes the company's.
+        let (to, bic) = self.sepa_iban(&account)?;
         let collect_date = sepa_date(collect_date, "collection")?;
         let collect_date = collect_date.as_str();
         let rows = self.direct_debit_proposal("9999-12-31");

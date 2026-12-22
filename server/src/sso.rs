@@ -19,7 +19,9 @@
 //!
 //! The browser comes back to `/#sso=<ticket>`: a one-time ticket (2 minutes,
 //! bound to the same cookie) with which the web app finishes the sign-in
-//! through `POST /api/sso_finish`, which starts a normal session. JERP's own
+//! through `POST /api/sso_finish`, which starts a normal session. Sign-ins
+//! under way and tickets live in memory only: after a restart the person
+//! reads "Sign-in expired, please start again" and starts once more. JERP's own
 //! second factor is asked for there when the person has it on, unless the
 //! provider confirmed a second factor (`amr`) or the settings trust the
 //! provider with it. Sessions from single sign-on skip the password age, and,
@@ -54,6 +56,9 @@ const PENDING_FOR: Duration = Duration::from_secs(10 * 60);
 const TICKET_FOR: Duration = Duration::from_secs(2 * 60);
 /// Most sign-ins waiting at a time (each holds a few hundred bytes).
 const MOST_WAITING: usize = 10_000;
+/// Most sign-ins waiting that one address started, so that nobody fills
+/// the list and keeps everybody else from signing in.
+const WAITING_PER_ADDRESS: usize = 100;
 /// The provider's settings and keys are read again after this time.
 const DISCOVERY_FOR: Duration = Duration::from_secs(60 * 60);
 /// An unknown key reads the keys again, at most this often.
@@ -69,6 +74,10 @@ const CODE_TRIES: u32 = 5;
 const MAX_ANSWER: usize = 1024 * 1024;
 /// Who the audit log names for accounts made on first sign-in.
 pub const SSO_USER: &str = "sso";
+/// What a person reads when their sign-in is no longer known: too old, used
+/// already, or started before the server restarted (sign-ins under way are
+/// kept in memory only).
+const EXPIRED: &str = "Sign-in expired, please start again.";
 
 /// Who may still sign in with a password.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -479,12 +488,18 @@ pub fn account_for(db: &Database, linked: Option<(Id, String)>, who: &Identity, 
         None => {
             let with_address: Vec<&User> = db.users.iter().filter(|u| is_staff(u.role) && u.email.trim().eq_ignore_ascii_case(&who.email)).collect();
             let active: Vec<&User> = with_address.iter().copied().filter(|u| u.active).collect();
-            match (active.as_slice(), with_address.first()) {
+            let by_address = match (active.as_slice(), with_address.first()) {
                 ([one], _) => Some((*one).clone()),
                 ([], Some(off)) => Some((*off).clone()),
                 ([], None) => None,
                 _ => return Err(format!("Several accounts have the e-mail address {}. Ask an administrator to give each its own.", who.email)),
+            };
+            // An administrator's account is not taken over by an address the
+            // provider does not vouch for (some let people type in their own).
+            if by_address.as_ref().is_some_and(|u| u.role == Role::Admin) && who.email_verified != Some(true) {
+                return Err("An administrator's account is linked to single sign-on only when the sign-in provider confirms the e-mail address (email_verified). Sign in with your password.".into());
             }
+            by_address
         }
     };
     match found {
@@ -539,6 +554,8 @@ struct Pending {
     /// Hash of the browser's cookie value.
     binding: String,
     until: Instant,
+    /// Who started it (at most [`WAITING_PER_ADDRESS`] at a time).
+    from: IpAddr,
 }
 
 /// A sign-in the web app still has to finish.
@@ -603,12 +620,13 @@ impl Sso {
             errors.push(e);
             crate::scim::Settings::default()
         });
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| errors.push(format!("No HTTPS client: {e}")))
-            .ok();
+        let http = match reqwest::Client::builder().timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::none()).build() {
+            Ok(client) => Some(client),
+            Err(e) => {
+                errors.push(format!("No HTTPS client: {e}"));
+                None
+            }
+        };
         let config_error = (!errors.is_empty()).then(|| errors.join("; "));
         Sso {
             oidc: oidc.filter(|_| config_error.is_none()),
@@ -679,8 +697,12 @@ impl Sso {
         Ok(())
     }
 
-    /// May `user` sign in with a password?
+    /// May `user` sign in with a password? Portal accounts (customers,
+    /// suppliers) always do: single sign-on is for staff only.
     pub fn password_allowed(&self, user: &User) -> bool {
+        if user.role.is_portal() {
+            return true;
+        }
         match self.oidc.as_ref().map(|o| o.password) {
             None | Some(PasswordSignIn::Everyone) => true,
             Some(PasswordSignIn::Admins) => user.role == Role::Admin,
@@ -1021,7 +1043,12 @@ pub async fn start(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Socket
                 return to_sign_in_page("Too many people are signing in at once. Try again in a minute.");
             }
         }
-        pending.insert(sha256_hex(&state), Pending { nonce: nonce.clone(), verifier, binding: sha256_hex(&binding), until: Instant::now() + PENDING_FOR });
+        if pending.values().filter(|p| p.from == from && p.until > Instant::now()).count() >= WAITING_PER_ADDRESS {
+            drop(pending);
+            return to_sign_in_page("Too many sign-ins were started from your network. Try again in a few minutes.");
+        }
+        let p = Pending { nonce: nonce.clone(), verifier, binding: sha256_hex(&binding), until: Instant::now() + PENDING_FOR, from };
+        pending.insert(sha256_hex(&state), p);
     }
     let to = format!(
         "{}{}response_type=code&client_id={}&redirect_uri={}&scope={}&state={state}&nonce={nonce}&code_challenge={challenge}&code_challenge_method=S256",
@@ -1037,7 +1064,24 @@ pub async fn start(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Socket
 /// `GET /sso/callback`: the provider sends the browser back here.
 pub async fn callback(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
     let from = throttle::client_address(peer, &headers);
-    match sign_in(&app, &q, &headers, from).await {
+    let sso = &app.sso;
+    if sso.oidc.is_none() {
+        return to_sign_in_page("Single sign-on is not set up on this server");
+    }
+    if let Some(wait) = sso.blocked(from) {
+        return to_sign_in_page(&wait_message(wait));
+    }
+    // A page on another site can send any browser here: what does not
+    // belong to a sign-in this browser started is neither counted as a
+    // failure (which would lock the address out) nor written to the log.
+    let p = match take_pending(sso, &q, &headers) {
+        Ok(p) => p,
+        Err(shown) => {
+            tracing::info!("single sign-on: a return from the provider was refused: {shown}");
+            return to_sign_in_page(shown);
+        }
+    };
+    match sign_in(&app, p, &q).await {
         Ok(ticket) => redirect(&format!("/#sso={ticket}"), None),
         Err((shown, detail)) => {
             app.sso.count_failure(from);
@@ -1050,27 +1094,31 @@ pub async fn callback(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Soc
     }
 }
 
-async fn sign_in(app: &App, q: &HashMap<String, String>, headers: &HeaderMap, from: IpAddr) -> Result<String, Refusal> {
+/// The sign-in a return from the provider belongs to: known (used up
+/// whatever happens next), not too old, and started in this browser.
+fn take_pending(sso: &Sso, q: &HashMap<String, String>, headers: &HeaderMap) -> Result<Pending, &'static str> {
+    let state = q.get("state").map(String::as_str).unwrap_or("");
+    let pending = (!state.is_empty() && state.len() <= 256).then(|| lock(&sso.pending).remove(&sha256_hex(state))).flatten();
+    // Too old, used already, or started before a restart.
+    let Some(p) = pending.filter(|p| p.until > Instant::now()) else {
+        return Err(EXPIRED);
+    };
+    let binding = read_cookie(headers, BINDING_COOKIE).map(|b| sha256_hex(&b)).unwrap_or_default();
+    if !same(binding.as_bytes(), p.binding.as_bytes()) {
+        return Err("Finish the sign-in in the browser where you started it, and try again.");
+    }
+    Ok(p)
+}
+
+async fn sign_in(app: &App, p: Pending, q: &HashMap<String, String>) -> Result<String, Refusal> {
     let sso = &app.sso;
     let Some(cfg) = sso.oidc.as_ref() else {
         return Err(refused("Single sign-on is not set up on this server"));
     };
-    if let Some(wait) = sso.blocked(from) {
-        return Err(refused(wait_message(wait)));
-    }
-    // Used up whatever happens next.
-    let state = q.get("state").map(String::as_str).unwrap_or("");
-    let pending = (!state.is_empty() && state.len() <= 256).then(|| lock(&sso.pending).remove(&sha256_hex(state))).flatten();
+    // Shown only to the browser that started this sign-in.
     if let Some(error) = q.get("error") {
         let why: String = q.get("error_description").unwrap_or(error).chars().filter(|c| !c.is_control()).take(200).collect();
         return Err((format!("The sign-in provider refused: {why}"), format!("The provider answered: {why}")));
-    }
-    let Some(p) = pending.filter(|p| p.until > Instant::now()) else {
-        return Err(refused("This sign-in has expired or was used already. Start again."));
-    };
-    let binding = read_cookie(headers, BINDING_COOKIE).map(|b| sha256_hex(&b)).unwrap_or_default();
-    if !same(binding.as_bytes(), p.binding.as_bytes()) {
-        return Err(refused("Finish the sign-in in the browser where you started it, and try again."));
     }
     let code = q.get("code").filter(|c| !c.is_empty() && c.len() <= 4096).ok_or_else(|| broken("The provider sent no code"))?;
     let provider = sso.provider(cfg).await.map_err(broken)?;
@@ -1115,7 +1163,6 @@ pub async fn handle(app: &App, cmd: &str, args: &Value, headers: &HeaderMap, fro
 /// `sso_finish`: the web app came back with a ticket; start the session.
 async fn finish(app: &App, args: &Value, headers: &HeaderMap, from: IpAddr) -> Response {
     let refuse = |status: StatusCode, msg: &str| reply(Err((status, msg.to_string())), 0, None);
-    const EXPIRED: &str = "This sign-in has expired. Start again with the single sign-on button.";
     let sso = &app.sso;
     if let Some(wait) = sso.blocked(from) {
         return refuse(StatusCode::TOO_MANY_REQUESTS, &wait_message(wait));
@@ -1460,6 +1507,11 @@ mod tests {
             u.active = false;
         }
         assert!(account_for(&off, None, &who, &[]).is_err(), "switched-off accounts are refused");
+        let admin = db.users.iter().find(|u| u.role == Role::Admin && !u.email.is_empty()).expect("the demo administrator").clone();
+        let boss = Identity { subject: "s3".into(), email: admin.email.to_lowercase(), ..Identity::default() };
+        assert!(account_for(&db, None, &boss, &[]).is_err(), "an administrator's account only by a confirmed address");
+        let confirmed = Identity { email_verified: Some(true), ..boss };
+        assert_eq!(account_for(&db, None, &confirmed, &[]).unwrap().map(|u| u.id), Some(admin.id));
     }
 
     #[test]

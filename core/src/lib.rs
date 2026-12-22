@@ -195,6 +195,6 @@ pub use tax::{
 pub use integrity::{AreaReport, Finding, IntegrityReport, Severity};
 pub use workday::{Urgency, WorkArea, WorkItem, WorkRecord};
 pub use workflows::{
-    rule_fields, rule_kinds, status_field, ActionKind, ConditionOp, Recipient, RuleAction, RuleCondition, RuleField, RuleLogEntry, RuleMail, RuleTest, RuleTrigger,
-    WorkflowRule, WorkflowSettings,
+    rule_fields, rule_kinds, status_field, statuses_of, ActionKind, ConditionOp, Recipient, RuleAction, RuleCondition, RuleField, RuleLogEntry, RuleMail, RuleTest,
+    RuleTrigger, WorkflowRule, WorkflowSettings, WorkflowState,
 };

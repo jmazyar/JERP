@@ -420,7 +420,8 @@ pub struct Settings {
     pub custom_fields: Vec<crate::custom_fields::CustomField>,
     /// The other currencies the company works with, and exchange rates.
     pub currencies: crate::currency::CurrencySettings,
-    /// Workflow rules of your own ("when … if … then …"), and what they did.
+    /// Workflow rules of your own ("when … if … then …"); what they did is
+    /// kept apart ([`crate::db::Database::workflow_state`]).
     pub workflows: crate::workflows::WorkflowSettings,
 }
 
@@ -590,6 +591,11 @@ pub struct User {
     /// [`crate::supplier_portal`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vendor_id: Option<Id>,
+    /// A portal account (customer or supplier): what it sent today, counted
+    /// by the portals' own commands for their daily limit (see
+    /// [`crate::portal::PortalDay`]). Staff edits keep it.
+    #[serde(skip_serializing_if = "crate::portal::PortalDay::is_empty")]
+    pub portal_day: crate::portal::PortalDay,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1738,6 +1744,16 @@ pub struct StockMove {
 pub struct TransferLine {
     pub product_id: Option<Id>,
     pub quantity: f64,
+    /// The lot, or the serial numbers (one per piece), that are moved
+    /// (empty: goods without a lot).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lot: String,
+    /// The bin they are taken from in the source warehouse, and the bin
+    /// they go into in the destination (empty: no bin).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub from_bin: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub to_bin: String,
 }
 
 /// Goods moved from one warehouse to another. Completing it writes paired
@@ -1932,6 +1948,12 @@ pub struct Bom {
     pub quantity: f64,
     pub components: Vec<BomLine>,
     pub notes: String,
+    /// The engineering revision (given when empty: the next one of the same
+    /// product and name; see [`crate::production`]).
+    pub revision: u32,
+    /// From this day on it replaces the revisions before it for work orders
+    /// that start (empty: it replaces none).
+    pub valid_from: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

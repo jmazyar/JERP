@@ -458,8 +458,9 @@ impl Database {
 
     /// Use what is left of a vendor credit note: set it against the vendor's
     /// open bills, oldest due first, or (`refund`) record that the vendor
-    /// paid it back into the bank account.
-    pub(crate) fn settle_vendor_credit(&mut self, ctx: &Ctx, id: Id, refund: bool) -> Result<Outcome, String> {
+    /// paid it back into bank account `bank` (empty: the default one; of a
+    /// credit note in another currency, its first account in that currency).
+    pub(crate) fn settle_vendor_credit(&mut self, ctx: &Ctx, id: Id, refund: bool, bank: &str) -> Result<Outcome, String> {
         let credit = self.get::<Bill>(id).cloned().ok_or("Vendor credit note not found")?;
         if !credit.credit_note {
             return Err(format!("{} is a bill, not a vendor credit note", credit.title()));
@@ -473,17 +474,25 @@ impl Database {
         }
         // In another currency: with the exchange difference (crate::fx_bank).
         if credit.at_rate() && self.is_foreign(&credit.currency) {
-            return self.settle_foreign_vendor_credit(ctx, credit, refund);
+            return self.settle_foreign_vendor_credit(ctx, credit, refund, bank);
         }
         let vendor = credit.vendor_id.map(|v| self.title_of(EntityKind::Vendor, v)).unwrap_or_default();
         let credits = self.standard_acct(crate::seed::VENDOR_CREDITS)?;
         if refund {
+            let key = self.bank_key(bank)?;
+            // Money in the company's currency goes into an account in it.
+            let into = self.bank_currency(&key);
+            if !into.is_empty() {
+                return Err(format!("Bank account {} is in {into}, and {} is in {}: choose an account in {}", self.bank_account(&key).label(), credit.number, self.company_currency(), self.company_currency()));
+            }
             let payment = Payment {
                 date: ctx.today.clone(),
                 direction: PaymentDirection::Incoming,
                 amount: left,
                 method: "Bank transfer".into(),
                 reference: credit.number.clone(),
+                bank_account: key,
+                vendor_id: credit.vendor_id,
                 ..Default::default()
             };
             self.book_payment(payment, credits, &format!("Refund of vendor credit {} · {vendor}", credit.number), "Purchasing", Some(&credit.number))?;

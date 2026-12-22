@@ -55,7 +55,7 @@ Click your name in the top-right corner, then **Preferences**:
 | **Start page** | The **Dashboard** or **My day**, after you sign in. A link to a page opens that page instead. |
 | **Compact rows** | Denser tables, so that more rows fit on the screen. |
 
-Your preferences are kept with your account: they follow you to every browser and device you sign in on, and only you see them. The browser also remembers the last ones for its sign-in page. Customer portal accounts choose the theme and the date format.
+Your preferences are kept with your account: they follow you to every browser and device you sign in on, and only you see them. Once you save them, your account's choice wins, even if you keep everything as it comes. Until then, each browser uses the last preferences it remembers. The browser also remembers them for its sign-in page. Customer and supplier portal accounts choose the theme and the date format.
 
 ### Lists
 
@@ -96,7 +96,7 @@ Moving from your previous system? You don't have to type your records in again. 
 > Coming from another ERP or CRM? [Coming from another system](coming-from-another-erp.md) lists the words it may use for the same things.
 
 - **Opening stock** comes with the products: quantity, cost price and warehouse (the first warehouse if left empty) on the date you choose. It is booked to inventory against account **3900 Opening balance**. Stock that is already there isn't booked twice; correct differences with a stock adjustment.
-- **Opening balances** are one row per account with a debit and a credit, or one signed balance. JERP posts them as one journal entry; any difference goes to account 3900 Opening balance, which should come to zero once everything is in. Receivables, payables, inventory and customer credits don't take opening balances: they come in as open invoices, open bills and opening stock, so that every customer and vendor has their own items. To redo opening balances, cancel the journal entry and import again.
+- **Opening balances** are one row per account with a debit and a credit, or one signed balance. JERP posts them as one journal entry; any difference goes to account 3900 Opening balance, which should come to zero once everything is in. Receivables, payables, inventory and customer credits don't take opening balances: they come in as open invoices, open bills and opening stock, so that every customer and vendor has their own items. To redo opening balances, cancel the journal entry and import again. A bank account in another currency also needs its balance in that currency, in the column *Balance in the account's currency* (same sign as its debit or credit).
 - **Open invoices and bills** are the amounts still open from your previous system: one row per document with its number, customer or vendor, date, due date and open amount. They become posted invoices and bills, so reminders, dunning and payment matching work as for any other.
 - **Who may import what:** the same people who may create those records by hand. Credit limits need finance rights; salaries and bank details of employees are read only for users who may see payroll, and left out for everyone else. Nothing is booked into a closed period.
 

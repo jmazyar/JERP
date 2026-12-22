@@ -503,13 +503,12 @@ pub fn ProductionPage() -> impl IntoView {
 
 /// The routing a planned work order will take, and its standard cost.
 pub fn routing_note(d: &Database, wo: &WorkOrder, today: &str) -> Option<(Id, String, String)> {
-    let bom = wo.bom_id.and_then(|b| d.get::<jerp_core::Bom>(b))?;
+    let day = if wo.planned_date.as_str() > today { wo.planned_date.as_str() } else { today };
+    // The revision of the bill of materials it will start with.
+    let bom = d.bom_for(wo.bom_id.and_then(|b| d.get::<jerp_core::Bom>(b))?, day);
     let r = match wo.routing_id {
         Some(r) => d.get::<jerp_core::Routing>(r)?,
-        None => {
-            let day = if wo.planned_date.as_str() > today { wo.planned_date.as_str() } else { today };
-            d.routing_for(bom, day)?
-        }
+        None => d.routing_for(bom, day)?,
     };
     let cost = d.standard_of(bom, &r.operations, wo.quantity);
     let centers: Vec<String> = r

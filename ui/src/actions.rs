@@ -368,22 +368,43 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
                     a.push(cancel("vendor credit note"));
                 }
                 "Posted" | "Partial" if left > 0.0 => {
-                    let cur = d.settings.currency.clone();
+                    // In the credit note's currency.
+                    let cur = d.get::<jerp_core::Bill>(id).map(|b| d.currency_of(&b.currency).to_uppercase()).unwrap_or_else(|| d.settings.currency.clone());
                     a.push(Act {
                         primary: true,
                         ..confirm(
                             "Use against open bills",
                             "check",
-                            Command::SettleVendorCredit { id, refund: false },
+                            Command::SettleVendorCredit { id, refund: false, bank: String::new() },
                             &format!("Sets the {} left of this credit against the vendor's open bills, the oldest due first.", fmt::money(left, &cur)),
                         )
                     });
+                    // Of a credit note in another currency: into an account in
+                    // that currency (the first by default), or another of them.
+                    let foreign = d.is_foreign(&cur);
+                    let accounts: Vec<(String, String)> = d
+                        .settings
+                        .finance
+                        .bank_accounts
+                        .iter()
+                        .filter(|b| foreign && b.active && d.bank_currency(&b.code) == cur)
+                        .map(|b| (b.code.trim().to_string(), b.label()))
+                        .collect();
+                    let into = accounts.first().map_or_else(|| d.bank_account("").label(), |(_, label)| label.clone());
                     a.push(confirm(
                         "Refund received",
                         "wallet",
-                        Command::SettleVendorCredit { id, refund: true },
-                        &format!("Records that the vendor paid the {} left of this credit back into the bank account today.", fmt::money(left, &cur)),
+                        Command::SettleVendorCredit { id, refund: true, bank: String::new() },
+                        &format!("Records that the vendor paid the {} left of this credit back into {into} today.", fmt::money(left, &cur)),
                     ));
+                    for (code, label) in accounts.into_iter().skip(1) {
+                        a.push(confirm(
+                            "Refund received into another account",
+                            "wallet",
+                            Command::SettleVendorCredit { id, refund: true, bank: code },
+                            &format!("Records that the vendor paid the {} left of this credit back into {label} today.", fmt::money(left, &cur)),
+                        ));
+                    }
                     if status == "Posted" && vnum(v, "paid") == 0.0 {
                         a.push(cancel("vendor credit note"));
                     }
@@ -526,18 +547,32 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
                 }
             }
         }
-        E::WorkOrder => match status.as_str() {
-            "Planned" => {
-                a.push(run("Start", "play", false, Command::StartWorkOrder { id }));
-                a.push(run("Complete", "check", true, Command::CompleteWorkOrder { id }));
-                a.push(cancel("work order"));
+        E::WorkOrder => {
+            // Nothing reported on its operations: completing confirms them all
+            // at standard times, so the user says so first.
+            let complete = if d.completes_at_standard(id, &crate::api::today()) {
+                confirm(
+                    "Complete",
+                    "check",
+                    Command::CompleteWorkOrder { id, at_standard: true },
+                    "No operations reported: confirm all at standard times? Every operation is then taken as done with its standard setup and run time, and all units as good.",
+                )
+            } else {
+                run("Complete", "check", true, Command::CompleteWorkOrder { id, at_standard: false })
+            };
+            match status.as_str() {
+                "Planned" => {
+                    a.push(run("Start", "play", false, Command::StartWorkOrder { id }));
+                    a.push(complete);
+                    a.push(cancel("work order"));
+                }
+                "InProgress" => {
+                    a.push(complete);
+                    a.push(cancel("work order"));
+                }
+                _ => {}
             }
-            "InProgress" => {
-                a.push(run("Complete", "check", true, Command::CompleteWorkOrder { id }));
-                a.push(cancel("work order"));
-            }
-            _ => {}
-        },
+        }
         // Only to who may decide (a manager: their team, unless the settings say anyone).
         E::LeaveRequest if status == "Pending" && d.may_reject(user, kind, id) => {
             if d.may_approve(user, kind, id) {
@@ -940,6 +975,14 @@ pub fn for_record(kind: EntityKind, v: &Value, d: &Database, user: &User) -> Vec
         }
         E::Bom => {
             a.push(act("New work order", "factory", true, ActKind::New { kind: E::WorkOrder, prefill: json!({"bom_id": id}) }));
+            // The same components as a new revision, replacing this one from today.
+            let mut copy = v.clone();
+            if let Some(o) = copy.as_object_mut() {
+                o.insert("id".into(), 0.into());
+                o.insert("revision".into(), 0.into());
+                o.insert("valid_from".into(), crate::api::today().into());
+            }
+            a.push(act("New revision", "plus", false, ActKind::New { kind: E::Bom, prefill: copy }));
         }
         E::Project => {
             a.push(act("New task", "check-square", true, ActKind::New { kind: E::Task, prefill: json!({"project_id": id}) }));

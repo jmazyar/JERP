@@ -2,7 +2,8 @@
 //! theme, denser tables, the date format and the start page. They are kept
 //! with the account, so they follow the person to every browser; this
 //! browser also remembers the last ones, for the sign-in page and for an
-//! account that has chosen none yet (as before they were kept with it).
+//! account that has never saved any (as before they were kept with it).
+//! Once saved, the account's preferences win over what a browser remembers.
 //! They change in the account menu (Preferences), with the dark mode button
 //! and with "Start on My day".
 
@@ -53,6 +54,7 @@ pub fn remembered() -> UserPrefs {
         compact: api::store_get(COMPACT_KEY).as_deref() == Some("1"),
         date_format: DateFormat::ALL.into_iter().find(|f| date.as_deref() == Some(date_key(*f))).unwrap_or_default(),
         start: if crate::pages::my_day::starts_on_my_day() { StartPage::MyDay } else { StartPage::Dashboard },
+        saved: false,
     }
 }
 
@@ -75,11 +77,12 @@ fn remember(p: &UserPrefs) {
     crate::pages::my_day::remember_start(p.start == StartPage::MyDay);
 }
 
-/// The preferences that apply: the account's, or (signed out, or none
-/// chosen yet) what this browser remembers.
+/// The preferences that apply: the account's once the person saved them
+/// (even when all are as they come), else (signed out, or never saved)
+/// what this browser remembers.
 pub fn effective(user: Option<&User>) -> UserPrefs {
     match user {
-        Some(u) if !u.prefs.is_default() => u.prefs.clone(),
+        Some(u) if u.prefs.saved => u.prefs.clone(),
         _ => remembered(),
     }
 }
@@ -118,6 +121,8 @@ pub fn compact(st: AppState) -> Memo<bool> {
 /// and this browser remembers them; `on_ok` runs once they are kept with
 /// the account. Signed out, the browser only remembers them.
 pub fn save(st: AppState, prefs: UserPrefs, on_ok: impl FnOnce() + 'static) {
+    // From now on the account's preferences are the ones that apply.
+    let prefs = UserPrefs { saved: true, ..prefs };
     remember(&prefs);
     let Some(username) = st.user.with_untracked(|u| u.as_ref().map(|u| u.username.clone())) else {
         st.dark.set(is_dark(prefs.theme));
@@ -148,10 +153,14 @@ pub fn save(st: AppState, prefs: UserPrefs, on_ok: impl FnOnce() + 'static) {
 
 /// The dark mode button: the other theme, kept with the account.
 pub fn toggle_dark(st: AppState) {
-    let dark = !st.dark.get_untracked();
-    st.dark.set(dark);
+    set_theme(st, if st.dark.get_untracked() { Theme::Light } else { Theme::Dark });
+}
+
+/// Light or dark (the settings' Appearance card): at once, kept with the account.
+pub fn set_theme(st: AppState, theme: Theme) {
+    st.dark.set(is_dark(theme));
     let mut prefs = st.user.with_untracked(|u| effective(u.as_ref()));
-    prefs.theme = if dark { Theme::Dark } else { Theme::Light };
+    prefs.theme = theme;
     save(st, prefs, || {});
 }
 

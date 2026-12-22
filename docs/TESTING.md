@@ -79,6 +79,9 @@ must pass validation, and the integrity check must find nothing critical.
 | `the_portal_refuses_everything_else` | A portal account cannot change settings, post invoices, save records, invite or show quotations; staff switch its access off, and then it does nothing. |
 | `portal_requests_reach_the_company` | A return request from the portal is a draft return for the invoice line (not more than invoiced, not another customer's invoice); requests and changes of details become cases, and the customer record stays as it is. |
 | `a_portal_account_sends_a_limited_number_of_requests_a_day` | Requests, returns and changes of details of one portal account count together against the company's daily number; one more is refused (another customer's account is not), a higher number lets it through, and the number can't be 0. |
+| `the_daily_count_of_a_portal_account_survives_staff_edits_and_follows_undo` | The daily count is kept on the account. Staff changing a request's origin and contact, a return's note or the account itself do not lower it. A refused request is not counted, an undone one is taken back, and the next day starts at 0. |
+| `the_supplier_portal_counts_answers_on_the_account` | A supplier account sends its 60 answers a day. Staff deleting the notes they left do not give it more. The next day it starts again. |
+| `portal_accounts_per_customer_and_vendor_are_capped` | A customer and a vendor have at most 50 portal accounts; one more invitation is refused. |
 | `return_credit_and_refund` | A return can't exceed what was sold. Prices come from the invoice. A return is credited once. Only a manager can refund, and only once. |
 | `contract_billing_is_bounded` | Contract billing finishes, never bills a period twice, and refuses impossible dates. |
 | `closed_periods_refuse_backdated_postings` | Once the books are closed, nothing can be booked into the closed period. |
@@ -173,6 +176,10 @@ must pass validation, and the integrity check must find nothing critical.
 | `scanned_codes_are_read_as_what_is_expected`, `receiving_by_scanning_adds_up_what_arrives` | Warehouse mode reads a code as a document, product (a box barcode counts its pieces), lot or bin, as the step asks; barcodes are unique. Scanning a purchase order opens its receipt; each scan adds to the right order line, with lot and bin, up to the over-receipt tolerance. |
 | `put_away_suggests_a_bin_and_moves_the_goods`, `a_wave_is_picked_along_the_bins_first_expiring_first` | Put-away suggests the bin with the product, else one with its category, and moves between bins without changing the stock value. A pick list for several orders follows the bins in natural order (A-2 before A-10) and the lots that expire first, and reports what is missing; picking makes the draft deliveries, packing refuses more than delivered, shipping keeps the tracking number. |
 | `a_bin_is_counted_by_scanning`, `returns_are_inspected_into_quarantine_and_released`, `warehouse_mode_is_for_the_warehouse_and_purchasing` | A cycle count of one bin by scanning, with what was not scanned counted as none. Returned goods go into quarantine and are released into stock or scrapped. Only warehouse and purchasing roles use warehouse mode. |
+| `a_delivery_line_is_split_over_several_packages` | One delivery line goes into two packages. The packages are stored as packed. Packing more than the line holds is refused, and the packages stay as they were. |
+| `warehouse_transfers_carry_lots_and_bins` | A transfer in warehouse mode takes each lot from its bin and puts it into the bin of the other warehouse. A tracked product needs its lot. A lot not in that bin, quarantine, or the wrong count of serial numbers is refused. The lot keeps its expiry date. Reverse puts the goods back into their bins. In two steps the lot travels in transit and arrives in its bin. |
+| `a_new_bin_is_counted_into_stock` | A bin no goods were ever in can be counted. The goods counted there go into it, and it is a known bin afterwards. A count of the whole warehouse can find goods in a new bin too. |
+| `quarantined_returns_wait_until_released_once` | Returned goods go into quarantine, not the bin typed. They are not picked, put away or released into quarantine again. The credit note does not wait for them. They are released once, and the stock value matches the books. |
 | `units_of_measure_convert_to_the_stock_unit` | Two boxes of 12 sold leave 24 pieces at the price per box; a box's barcode counts 12; an unknown unit is refused. |
 | `reserved_stock_is_not_promised_twice` | A second order for reserved goods warns, or is refused with the setting; available = on hand − reserved. |
 | `landed_costs_raise_the_cost_of_goods_still_in_stock` | Freight is shared over the receipt; the share in stock raises the average cost, the sold share goes to cost of goods sold. |
@@ -209,17 +216,25 @@ must pass validation, and the integrity check must find nothing critical.
 | `sepa_files_and_customer_credit_stay_in_euros` | A bill in dollars is proposed with a problem, is not in a SEPA file and not in a payment run; customer credit in euros does not settle a dollar invoice. |
 | `open_items_are_revalued_and_the_revaluation_is_reversed_the_next_day` | Open items in dollars and pounds are revalued at the rate of the day as unrealized gains and losses, reversed the next day; not twice on one day, not with nothing open, not in a closed year; payments still book the difference to the documents' rates. |
 | `documents_in_the_companys_currency_stay_as_they_were` | Invoices and payments in euros store nothing new and old data loads as before; the VAT return and the sales analysis take dollar invoices at their rate. |
-| `a_dollar_account_pays_dollar_documents_and_is_revalued` | A bank account in dollars receives a dollar invoice and pays a dollar bill at the rate of the day (the loss booked), keeping its balance in dollars and in euros; it refuses an invoice in euros, manual entries, being the default and a new currency; a dollar statement goes into it only; revalued today, the difference is a realized gain that stays; a reversed payment gives back its dollars and its loss. |
+| `a_dollar_account_pays_dollar_documents_and_is_revalued` | A bank account in dollars receives a dollar invoice and pays a dollar bill at the rate of the day (the loss booked), keeping its balance in dollars and in euros; it refuses an invoice in euros, manual entries, being the default and a new currency; a dollar statement goes into it only; revalued today, the difference is an unrealized gain that stays (not reversed); a reversed payment gives back its dollars and its loss. |
 | `dollar_statement_lines_pay_dollar_invoices_and_keep_dollar_credit` | Dollar statement lines refuse an invoice in euros, pay half and the rest of a dollar invoice with their gains, and keep the dollars left over as customer credit in dollars, which does not settle a euro invoice and settles another dollar invoice with the gain between the two rates. |
 | `a_euro_line_settles_the_part_of_a_dollar_invoice_it_is_worth` | A euro line worth half a dollar invoice at the rate of its date settles half and leaves the rest open; a line worth more than the rest settles all of it with the gain. |
 | `vendor_credit_notes_in_pounds_settle_at_their_rate_and_book_the_difference` | A credit note in dollars for a bill in pounds is refused; one in pounds is booked at the bill's rate, settles it and keeps the rest; set against a bill booked at a higher rate and then paid back at today's rate, each difference is a realized gain. |
 | `a_company_in_dollars_pays_euro_bills_by_sepa_from_its_euro_account` | A company in dollars proposes its euro bill for SEPA and its dollar bill with a problem; the file is refused from the dollar account and made from the euro account; the payment run books the euros out of the euro account at the bill's value. |
+| `a_dollar_account_takes_its_opening_balance_in_dollars_and_its_revaluation_stays` | An opening balance of the dollar account without its dollars, or with them on the other side, is refused; with them its balance is known in dollars and euros; revalued today, the gain is unrealized and stays; an earlier date is not revalued again. |
+| `an_account_in_another_currency_has_a_ledger_account_of_its_own_and_is_no_transit_account` | A transit account in dollars is refused; so is a dollar account on the ledger account of the euro one. |
+| `dollar_lines_settle_dollar_invoices_by_themselves_when_they_pay_them_exactly` | With settling on import, a dollar line naming a dollar invoice and paying it exactly settles it at the rate of its date, with the gain; a part payment is left; its suggestion is in dollars. |
+| `the_bank_summary_never_adds_lines_of_two_currencies` | Open lines in euros and dollars are totalled per currency. |
+| `sepa_files_of_an_account_in_another_currency_need_its_own_iban` | A euro account of a company in dollars without its own IBAN makes no SEPA file (the company's IBAN is not used); with one, the file names it. |
+| `a_dollar_credit_note_is_refunded_into_the_account_chosen` | A vendor's refund of a dollar credit note goes into the dollar account chosen, or the first by default; a pound account is refused. |
+| `a_vendor_statement_values_credit_in_pounds_as_the_books_do` | Credit in pounds set against a bill shows its pounds, the value it took off the credit and the value it settled; the statement ends at the credit left in the books. |
 | `the_cash_forecast_puts_invoices_bills_and_salaries_in_their_weeks` | Thirteen weeks from Monday open with the cash in the bank; an invoice due in week 2 and a bill due in week 3 land there; December's and January's salaries, not run yet, are November's net pay on the last day of the month, also for a manager without payroll; each week closes with opening + receipts − payments and opens with the closing before, in every scenario; customers pay earliest in the optimistic and latest in the pessimistic one; orders count only when asked; a monthly loan repayment lands in weeks 2, 7 and 11; weeks below the minimum are flagged; planned items without a description or with a wrong date are refused. |
 | `my_day_and_the_exceptions_follow_each_persons_work_and_rights` | A salesperson's My day has his quotation running out in three days and his customer with an overdue invoice, and the same on the data his screen holds; another salesperson does not get them. The manager gets the time off of her team to decide, and among her exceptions the invoice overdue for 75 days and the product below its reorder level; finance the invoice, not the stock; the warehouse the low stock and nothing of finance or sales; sales, the warehouse and employees have no exceptions. |
 | `fields_of_your_own_are_checked_and_kept` | Only the administrator adds fields of your own, not named like a field the record has and with choices for a choice field; keys come from the labels; a salesperson saves a customer with a tier written in any case; a new customer without the required field, an emptied value, a value that is not a choice and an unknown field are refused; the change is in the history; a field with values is neither removed nor given another type; an archived field keeps its value. |
 | `a_field_for_hr_only_is_seen_and_changed_only_by_hr` | HR sets an employee's HR-only value; HR and the administrator get it, the employee, the manager, sales and finance get it neither in their data nor in the history; the employee saving his own record keeps it, and what he sends for it is not taken. |
 | `staff_do_not_learn_of_fields_kept_from_their_role` | The definition of an HR-only field (its label and key) is not in the data, the changes or the history of other roles, while a field for everybody is; they cannot save the settings; the administrator saving the settings from his data keeps every field; the employee saving his own record keeps the hidden value. |
 | `everybody_keeps_their_own_preferences` | A person's theme, compact rows, date format and start page are kept with their account; colleagues do not get them, the administrator saving the account in the users form keeps them, and a portal account changes only its theme and date format. |
+| `a_saved_choice_wins_over_the_browser` | Before the first save nothing is kept. Saved with everything as it comes, the preferences are still kept and marked as saved, so they win over what a browser remembers. The administrator's save and a backup keep the mark. |
 | `an_import_fills_fields_of_your_own_by_their_label` | A column named like the field fills it, a choice in any case; a value that is not a choice and a missing required value name their rows and nothing is imported; an empty cell keeps the stored value. |
 
 **Workflow rules: `core/tests/workflow_rules.rs`.** The company's own "when … if … then …" rules, run with the same commands and demo users.
@@ -234,6 +249,9 @@ must pass validation, and the integrity check must find nothing critical.
 | `what_rules_did_is_taken_back_with_the_command` | A confirmation taken back takes the rule's to-do, notice and log entry with it; a refused command runs no rule. |
 | `a_rule_can_be_tried_on_a_record_without_changing_anything` | The test on a record says whether the conditions hold and what would be done, and changes nothing. |
 | `others_see_neither_the_rules_nor_the_log` | A salesperson's data holds neither the rules nor the rule log; the administrator's does. |
+| `a_status_trigger_waits_for_a_real_status` | A rule waiting for a status the record does not have is refused; one written in another case is saved with the real status. Leads offer Converted too, opportunities their stages, customers nothing. |
+| `what_rules_do_leaves_the_settings_alone` | A rule that runs fills the rule log and notices, and the company settings stay as they were. |
+| `older_data_with_the_rule_log_in_the_settings_still_loads` | Data saved with the rule log inside the settings opens, and the log is moved to its own place. |
 
 ### 2. Robustness: `core/tests/robustness.rs`
 
@@ -272,9 +290,10 @@ booked value off them.
 A third does the same with a bank account in dollars: payments from it or the
 euro account, dollar statement lines settling invoices with the rest kept as
 dollar credit, that credit set against invoices, vendor credit notes in dollars
-posted, set against bills or refunded, reversals and revaluations. The dollar
-account always holds the dollars its payments moved, and no credit note takes
-more than its booked value.
+posted, set against bills or refunded (into the dollar or the euro account),
+reversals and revaluations. The dollar account always holds the dollars its
+payments moved, no credit note takes more than its booked value, and the bank
+summary totals the open dollar lines apart from the euro ones.
 
 They also check that only real calendar dates are accepted as dates, and that
 syncing only the changes gives the same screen as a full download.
@@ -328,19 +347,25 @@ This test runs against a real PostgreSQL server. It checks:
   sees only their customer's documents and cannot reach staff commands or
   endpoints; invitation links per customer and staff member are limited
   (429 with the minutes to wait);
+- portal accounts: inviting more people for one customer or vendor than
+  allowed in an hour is refused (429, naming the customer or vendor);
+- the daily count of a portal account: after its requests of the day, one
+  more is refused, and still after staff change where a request came from;
 - the supplier portal: purchasing staff (not sales) invite a person at a
   vendor, who chooses a password with the link, sees only the vendor's
   documents (of a request for quotation only its own entry), confirms an
   order and asks for a change of details, and cannot reach staff commands or
   endpoints; switched off, it does nothing more;
-- a person's own preferences come back when they sign in elsewhere, and
-  colleagues do not get them;
+- a person's own preferences come back when they sign in elsewhere, also
+  when saved as they come, and colleagues do not get them;
 - provisioning (SCIM 2.0): only a SCIM token works, accounts are created,
   found, given the role of a group, switched off (never deleted), and
-  administrators are left alone;
+  administrators are left alone; a change in the app at the same time is
+  never lost (each side is kept, or told to send again with 409 or 412);
 - single sign-on (OpenID Connect, with `RESTART_CMD`): against a stand-in
   provider run by the script, the sign-in with PKCE, a ticket that works
-  once in the browser that started it, refused ID tokens (forged signature,
+  once in the browser that started it (a used ticket or answer reads
+  "Sign-in expired, please start again"), refused ID tokens (forged signature,
   other nonce, audience, issuer, expired), foreign or unconfirmed
   addresses, new accounts with the role of their group, people found by
   their identity at the provider, switched-off accounts, and password
@@ -410,6 +435,12 @@ Chromium with two signed-in users, and an iPhone in Safari's engine (WebKit). It
 - the cash forecast: 13 weeks in each scenario, and an invoice opened from a week;
 - warehouse mode: its tasks, and an unknown code refused in large;
 - idle sign-out that hides the data;
+- no "Sign in with …" button when single sign-on is not set up;
+- Preferences (account menu): a date format and compact rows, shown in lists and kept after a reload, then set back;
+- workflow rules in the company settings: one made with the dropdowns (a sales order over 1000 notifies a role),
+  switched on, tested on a record, run by changing a matching quotation and seen in the rule log, then removed;
+- the supplier portal: staff invite a person from a vendor and get a link, the person chooses a password and
+  signs in, every tab shows and no staff menu does, then staff switch the access off;
 - sign-out.
 
 It fails if the app crashes in any browser. `scripts/test.sh browser` and CI

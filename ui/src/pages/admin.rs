@@ -226,10 +226,10 @@ pub fn SettingsPage() -> impl IntoView {
             <div class="card">
                 <div class="card-head"><h3>"Appearance"</h3></div>
                 <div class="theme-row">
-                    <button class=move || if st.dark.get() { "theme-opt" } else { "theme-opt active" } on:click=move |_| st.dark.set(false)>
+                    <button class=move || if st.dark.get() { "theme-opt" } else { "theme-opt active" } on:click=move |_| crate::prefs::set_theme(st, jerp_core::Theme::Light)>
                         <Icon name="sun"/><span>"Light"</span>
                     </button>
-                    <button class=move || if st.dark.get() { "theme-opt active" } else { "theme-opt" } on:click=move |_| st.dark.set(true)>
+                    <button class=move || if st.dark.get() { "theme-opt active" } else { "theme-opt" } on:click=move |_| crate::prefs::set_theme(st, jerp_core::Theme::Dark)>
                         <Icon name="moon"/><span>"Dark"</span>
                     </button>
                 </div>

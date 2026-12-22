@@ -499,12 +499,15 @@ def own_preferences():
     check(status == 200, f"a person saves their own preferences ({status} {out})")
     elsewhere = Client().login("paul", "demo")
     me = next((u for u in elsewhere["users"] if u["username"] == "paul"), {})
-    check(me.get("prefs") == prefs, f"and gets them back when signing in elsewhere ({me.get('prefs')})")
+    check(me.get("prefs") == dict(prefs, saved=True), f"and gets them back when signing in elsewhere ({me.get('prefs')})")
     colleague = Client().login("emma", "demo")
     other = next((u for u in colleague["users"] if u["username"] == "paul"), {})
     check(not other.get("prefs"), "colleagues do not get them")
     status, _ = paul.run({"type": "SetPrefs", "prefs": {}})
     check(status == 200, "back to the standard ones")
+    me = next((u for u in Client().login("paul", "demo")["users"] if u["username"] == "paul"), {})
+    check(me.get("prefs", {}).get("saved") is True and me["prefs"].get("theme", "Device") == "Device",
+          f"the standard ones, saved, still win over what a browser remembers ({me.get('prefs')})")
 
 
 def portal_link_limits():
@@ -529,6 +532,84 @@ def portal_link_limits():
             break
     check(statuses[-1] == 429 and all(s == 200 for s in statuses[:-1]) and "minutes" in body,
           f"after a number of links the next one is refused with a clear message ({statuses} {body[:200]})")
+
+
+def portal_account_limits():
+    """Portal accounts are made (invited) a limited number of times an hour,
+    per customer and vendor and per staff member, with a clear message."""
+    print("Portal accounts: invitations an hour")
+    lukas = Client()
+    db = lukas.login("lukas", "demo")
+    customer = db["customers"][-2]
+    statuses, body = [], ""
+    for n in range(12):
+        email = f"many-{n}-{uuid.uuid4().hex[:6]}@example.com"
+        invite = {"op": "Invite", "customer_id": customer["id"], "contact_id": None, "name": "Ina Many", "email": email}
+        status, body = lukas.run({"type": "Portal", "action": invite})
+        statuses.append(status)
+        if status != 200:
+            break
+    check(statuses[-1] == 429 and all(s == 200 for s in statuses[:-1]) and "This customer" in str(body) and "minutes" in str(body),
+          f"after a number of accounts for one customer the next one is refused with a clear message ({statuses} {str(body)[:200]})")
+    lea = Client()
+    db = lea.login("lea", "demo")
+    vendor = db["vendors"][-1]["id"]
+    statuses, body = [], ""
+    for n in range(12):
+        invite = {"op": "Invite", "vendor_id": vendor, "name": "Vic Many", "email": f"many-{n}-{uuid.uuid4().hex[:6]}@vendor.example"}
+        status, body = lea.run({"type": "SupplierPortal", "action": invite})
+        statuses.append(status)
+        if status != 200:
+            break
+    check(statuses[-1] == 429 and all(s == 200 for s in statuses[:-1]) and "This vendor" in str(body),
+          f"and for one vendor in the supplier portal ({statuses} {str(body)[:200]})")
+
+
+def portal_client(staff, customer, name):
+    """A customer portal account that chose its password: (its Client, its
+    id). The Client is None when the link goes by e-mail."""
+    email = f"{name}-{uuid.uuid4().hex[:8]}@example.com"
+    invite = {"op": "Invite", "customer_id": customer["id"], "contact_id": None, "name": "Dana Daily", "email": email}
+    status, out = staff.run({"type": "Portal", "action": invite})
+    if status != 200:
+        check(False, f"a portal account to test with ({status} {out})")
+        return None, None
+    account = out["outcome"]["id"]
+    status, _, body = staff.call("portal_link", user_id=str(account))
+    link = (json.loads(body) if status == 200 else {}).get("link") or ""
+    if "#reset=" not in link:
+        return None, account
+    password = "Portal-Daily-2026-long!"
+    Client().call("password_reset_confirm", token=link.split("#reset=", 1)[1], password=password)
+    portal = Client()
+    portal.login(email, password)
+    return portal, account
+
+
+def portal_daily_count():
+    """The daily limit of a portal account is counted on the account by the
+    portal itself: staff editing the requests do not give it more."""
+    print("Customer portal: the daily count of requests")
+    lukas = Client()
+    db = lukas.login("lukas", "demo")
+    portal, _ = portal_client(lukas, db["customers"][1], "daily")
+    if portal is None:
+        print("  skip the daily count: the link goes by e-mail")
+        return
+    most = db["settings"].get("sales", {}).get("portal_requests_per_day", 10)
+    case = lambda subject: {"type": "Portal", "action": {"op": "OpenCase", "subject": subject, "description": ""}}
+    statuses = [portal.run(case(f"Daily {n}"))[0] for n in range(most)]
+    check(all(s == 200 for s in statuses), f"a portal account sends its requests of the day ({statuses})")
+    status, body = portal.run(case("One too many"))
+    check(status != 200 and "tomorrow" in str(body), f"one more is refused ({status} {str(body)[:200]})")
+    first = next((c for c in lukas.load()["cases"] if c["subject"] == "Daily 0"), None)
+    if first is None:
+        check(False, "staff see the requests")
+        return
+    status, out = lukas.run({"type": "Save", "kind": "Case", "record": dict(first, origin="Phone", contact_id=None)})
+    check(status == 200, f"staff change where a request came from ({status} {str(out)[:200]})")
+    status, body = portal.run(case("After the edit"))
+    check(status != 200 and "tomorrow" in str(body), f"and the account still has sent as many today ({status} {str(body)[:200]})")
 
 
 def supplier_portal():
@@ -665,6 +746,36 @@ def scim_provisioning(admin):
     check(scim(token, "PATCH", f"Users/{rosa}", to_admin)[0] == 403, "provisioning makes no administrators")
     status, _ = scim(token, "PATCH", f"Users/{admin_id}", {"Operations": [{"op": "replace", "value": {"active": "False"}}]})
     check(status == 403, "nor switches administrators off")
+
+    # The provider and the app change the account at the same time: neither
+    # change is lost. Each one is kept, or refused so that it is sent again
+    # (409 in the app, 412 for the provider).
+    lost, seen = [], set()
+    for n in range(6):
+        record = next((u for u in admin.load()["users"] if str(u["id"]) == str(rosa)), None)
+        if record is None:
+            break
+        results = {}
+        email, display = f"rosa.{n}@aurora-lighting.example", f"Rosa Lange {n}"
+
+        def in_the_app(record=record, email=email):
+            results["app"] = admin.run({"type": "Save", "kind": "User", "record": dict(record, email=email)})[0]
+
+        def by_the_provider(display=display):
+            patch = {"Operations": [{"op": "replace", "path": "displayName", "value": display}]}
+            results["scim"] = scim(token, "PATCH", f"Users/{rosa}", patch)[0]
+
+        threads = [threading.Thread(target=in_the_app), threading.Thread(target=by_the_provider)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        final = next(u for u in admin.load()["users"] if str(u["id"]) == str(rosa))
+        seen.add((results.get("app"), results.get("scim")))
+        if (results.get("app") == 200 and final["email"] != email) or (results.get("scim") == 200 and final["full_name"] != display):
+            lost.append(n)
+    check(not lost and all(a in (200, 409) and p in (200, 412) for a, p in seen),
+          f"changes made at the same time in the app and by provisioning are never lost ({sorted(seen, key=str)}, lost {lost})")
 
     off = {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
            "Operations": [{"op": "replace", "path": "active", "value": "False"}]}
@@ -899,9 +1010,11 @@ def single_sign_on(restart):
         check(status == 200 and json.loads(text)["user"]["username"] == "hannah", f"the app finishes the sign-in ({status} {text[:200]})")
         status, text = browser.api("session")
         check(status == 200 and text != "null" and json.loads(text)["username"] == "hannah", "Hannah has an ordinary session")
-        check(browser.api("sso_finish", ticket=ticket)[0] == 401, "a ticket works once")
+        status, text = browser.api("sso_finish", ticket=ticket)
+        check(status == 401 and "Sign-in expired, please start again" in text, f"a ticket works once ({status} {text[:200]})")
         _, again, _ = browser.request("GET", "/sso/callback?" + back)
-        check(refused(again), "the provider's answer cannot be replayed")
+        check(refused(again) and "Sign-in expired, please start again" in urllib.parse.unquote(again),
+              f"the provider's answer cannot be replayed, and the page says to start again ({urllib.parse.unquote(again)[:200]})")
         check(not idp.problems, f"the code was exchanged with the client secret, redirect URI and PKCE ({idp.problems})")
 
         thief = Browser()
@@ -1278,6 +1391,8 @@ def main():
     customer_portal()
     supplier_portal()
     portal_link_limits()
+    portal_account_limits()
+    portal_daily_count()
     own_preferences()
     scim_provisioning(admin)
 

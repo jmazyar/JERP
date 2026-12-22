@@ -101,6 +101,15 @@ pub(crate) fn check_bank_currencies(s: &mut Settings, db: &Database) -> Result<(
             return Err(format!("Bank account {}: {cur} is not one of the company's currencies. Add it under Currencies first", b.code.trim()));
         }
     }
+    // Money on its way between two accounts is booked to a transit account
+    // from each side, at its value in the company's currency. (Each account
+    // has a ledger account of its own: see check_finance_settings.)
+    if let Some(b) = s.finance.bank_accounts.iter().find(|b| b.kind == BankAccountKind::Transit && !foreign(b).is_empty()) {
+        return Err(format!(
+            "Transit account {} stays in the company's currency ({company}): money on its way between accounts in two currencies passes through it at its value in {company}",
+            b.code.trim()
+        ));
+    }
     if let Some(d) = s.finance.bank_accounts.iter().find(|b| b.default).or_else(|| s.finance.bank_accounts.first()) {
         let cur = foreign(d);
         if !cur.is_empty() {
@@ -207,11 +216,36 @@ impl Database {
         }
     }
 
+    /// The bank account in another currency whose ledger account `acc` is.
+    pub(crate) fn foreign_bank_of(&self, acc: &Account) -> Option<&BankAccount> {
+        self.settings.finance.bank_accounts.iter().find(|b| self.is_foreign(&b.currency) && self.ledger_code(b) == acc.code)
+    }
+
+    /// The IBAN and BIC a SEPA file names for bank account `account`: its
+    /// own; an account in the company's currency without one uses the
+    /// company's (Company settings). An account in another currency has an
+    /// IBAN of its own: the company's is of another account.
+    pub(crate) fn sepa_iban(&self, account: &BankAccount) -> Result<(String, String), String> {
+        if self.is_foreign(&account.currency) && crate::payroll::iban(&account.iban).is_none() {
+            return Err(format!(
+                "Bank account {} is in {}, not in the company's currency: enter its own IBAN (and BIC) in Company settings → Finance. The company's IBAN is of its account in {}",
+                account.label(),
+                account.currency.trim().to_uppercase(),
+                self.company_currency()
+            ));
+        }
+        let from = crate::payroll::iban(&account.iban)
+            .or_else(|| crate::payroll::iban(&self.settings.bank_iban))
+            .ok_or_else(|| format!("Enter the IBAN of {} in Company settings → Finance", account.label()))?;
+        let bic = if account.iban.trim().is_empty() { self.settings.bank_bic.clone() } else { account.bic.clone() };
+        Ok((from, bic))
+    }
+
     /// Why nothing but payments and statement lines may post to an account:
     /// it is the ledger account of a bank account in another currency, whose
     /// lines carry the amounts in that currency.
     pub(crate) fn foreign_bank_refusal(&self, acc: &Account) -> Option<String> {
-        let b = self.settings.finance.bank_accounts.iter().find(|b| self.is_foreign(&b.currency) && self.ledger_code(b) == acc.code)?;
+        let b = self.foreign_bank_of(acc)?;
         let cur = b.currency.trim().to_uppercase();
         Some(format!(
             "{} {} is the account of {}, which is in {cur}: only its payments and bank statement lines post to it, with their amounts in {cur}.",
@@ -276,21 +310,60 @@ impl Database {
         Ok(out)
     }
 
+    /// Of a bill in another currency, in the company's currency: the value
+    /// the vendor credit set against it took off the credits, and the value
+    /// it settled of the bill. Credit set against it later
+    /// ([`Self::settle_foreign_vendor_credit`]) is read from its entries; the
+    /// credit of a note that credits the bill when posted is booked at the
+    /// bill's rate, so both values are the bill's share.
+    pub(crate) fn credit_values_on_bill(&self, b: &Bill) -> (f64, f64) {
+        let (Ok(credits), Ok(payables)) = (self.acct(crate::seed::VENDOR_CREDITS), self.acct("2000")) else { return (0.0, 0.0) };
+        let tail = format!(" set against bill {}", b.number);
+        let (mut credit_value, mut bill_value, mut amount) = (Total::default(), Total::default(), Total::default());
+        for j in self.journal_entries.iter().filter(|j| j.counts() && j.source == "Purchasing" && j.memo.starts_with("Vendor credit ") && j.memo.ends_with(&tail)) {
+            for l in &j.lines {
+                if l.account_id == Some(credits) {
+                    credit_value.push(money::add(l.credit, -l.debit));
+                } else if l.account_id == Some(payables) {
+                    bill_value.push(money::add(l.debit, -l.credit));
+                    amount.push(l.amount_currency);
+                }
+            }
+        }
+        let rest = money::add(b.credited, -amount.value());
+        let share = if money::cents(rest) > 0 { money::prorate(b.total_company(), rest, b.total()) } else { 0.0 };
+        (money::add(credit_value.value(), share), money::add(bill_value.value(), share))
+    }
+
     /// Use what is left of a vendor credit note in another currency: set it
     /// against the vendor's open bills in its currency, or (`refund`) record
-    /// that the vendor paid it back (into a bank account in its currency, if
-    /// the company has one, else the default one, at the rate of today). The
-    /// difference between the value the credit is booked at and the value it
-    /// settles is a realized exchange gain or loss.
-    pub(crate) fn settle_foreign_vendor_credit(&mut self, ctx: &Ctx, credit: Bill, refund: bool) -> Result<Outcome, String> {
+    /// that the vendor paid it back into bank account `bank` (empty: the
+    /// first account in its currency, if the company has one, else the
+    /// default one), valued at the rate of today. The difference between the
+    /// value the credit is booked at and the value it settles is a realized
+    /// exchange gain or loss.
+    pub(crate) fn settle_foreign_vendor_credit(&mut self, ctx: &Ctx, credit: Bill, refund: bool, bank: &str) -> Result<Outcome, String> {
         let id = credit.id;
         let left = credit.credit_left();
         let currency = credit.currency.trim().to_uppercase();
         let vendor = credit.vendor_id.map(|v| self.title_of(EntityKind::Vendor, v)).unwrap_or_default();
         let credits = self.standard_acct(crate::seed::VENDOR_CREDITS)?;
         if refund {
-            let code = self.settings.finance.bank_accounts.iter().find(|b| b.active && b.currency.trim().eq_ignore_ascii_case(&currency)).map(|b| b.code.trim().to_string()).unwrap_or_default();
+            let code = match bank.trim() {
+                "" => self.settings.finance.bank_accounts.iter().find(|b| b.active && b.currency.trim().eq_ignore_ascii_case(&currency)).map(|b| b.code.trim().to_string()).unwrap_or_default(),
+                chosen => chosen.to_string(),
+            };
             let key = self.bank_key(&code)?;
+            // Into an account in the credit's currency, or in the company's (the bank changes the money).
+            let into = self.bank_currency(&key);
+            if !into.is_empty() && into != currency {
+                return Err(format!(
+                    "Bank account {} is in {into}, and {} is in {currency}: choose an account in {currency} or in {}",
+                    self.bank_account(&key).label(),
+                    credit.number,
+                    self.company_currency()
+                ));
+            }
             let value = booked_share(credit.total_company(), credit.paid_company, credit.total(), left, left);
             let rate = self.rate_on(&currency, &ctx.today).map_err(|_| format!("There is no exchange rate of {currency} for {}: add it in Company settings → Currencies", ctx.today))?;
             let received = money::convert(left, rate);
@@ -308,6 +381,7 @@ impl Database {
                 method: "Bank transfer".into(),
                 reference: credit.number.clone(),
                 bank_account: key.clone(),
+                vendor_id: credit.vendor_id,
                 currency: currency.clone(),
                 amount_company: received,
                 settled_company: value,

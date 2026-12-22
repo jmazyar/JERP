@@ -346,6 +346,8 @@ pub(crate) struct Journal {
     schema_version: u32,
     settings: Settings,
     next_ids: BTreeMap<String, Id>,
+    /// What the workflow rules did (their log and notices).
+    workflow_state: crate::workflows::WorkflowState,
 }
 
 impl Journal {
@@ -355,7 +357,13 @@ impl Journal {
         for kind in kinds() {
             with_type!(kind, T => T::coll_mut(db).begin());
         }
-        Journal { tables: Vec::new(), schema_version: db.schema_version, settings: db.settings.clone(), next_ids: db.next_ids.clone() }
+        Journal {
+            tables: Vec::new(),
+            schema_version: db.schema_version,
+            settings: db.settings.clone(),
+            next_ids: db.next_ids.clone(),
+            workflow_state: db.workflow_state.clone(),
+        }
     }
 
     /// End the journals (the command is done) and keep those of the tables
@@ -383,6 +391,7 @@ impl Journal {
         db.schema_version = self.schema_version;
         db.settings = self.settings;
         db.next_ids = self.next_ids;
+        db.workflow_state = self.workflow_state;
     }
 
     /// Take in the journal of changes made after this one ended (`later`,

@@ -35,7 +35,9 @@
 //!   change by itself). Every action is in the audit log, leaves a note on
 //!   the record for staff and, where staff have something to do, gives the
 //!   purchasing contact a to-do (their notifications show it). An account
-//!   sends at most [`ACTIONS_PER_DAY`] of them a day.
+//!   sends at most [`ACTIONS_PER_DAY`] of them a day (counted on the account,
+//!   see [`crate::portal::PortalDay`]); a vendor has at most
+//!   [`crate::portal::MAX_ACCOUNTS`] accounts.
 
 use std::collections::HashSet;
 
@@ -59,7 +61,7 @@ const MAX_NOTICES: usize = 50;
 const MAX_DAYS: u32 = 3650;
 /// Most answers, notices and requests one account sends a day, so that
 /// nobody floods the company with to-dos and draft bills.
-pub const ACTIONS_PER_DAY: usize = 60;
+pub const ACTIONS_PER_DAY: u32 = 60;
 
 const REFUSED: &str = "This is not available in the supplier portal";
 const NOT_LINKED: &str = "This portal account is not linked to a vendor any more. Ask your contact at the company";
@@ -741,7 +743,7 @@ impl Database {
             }
             S::ChangeDetails { contact_person, phone, email, address, note } => {
                 let (user, vendor) = self.supplier_account(ctx)?;
-                self.check_today(ctx)?;
+                self.check_today(ctx, user.id)?;
                 let email = typed(&email, SHORT, "e-mail address")?;
                 if !email.is_empty() && !is_email(&email) {
                     return Err(format!("'{email}' is not a valid e-mail address"));
@@ -777,16 +779,11 @@ impl Database {
         Ok((user, vendor))
     }
 
-    /// An account sends at most [`ACTIONS_PER_DAY`] answers a day: each
-    /// leaves one note (see [`Self::supplier_note`]).
-    fn check_today(&self, ctx: &Ctx) -> Result<(), String> {
-        let sent = self.comments.iter().filter(|c| c.author == ctx.user && c.at.starts_with(ctx.today.as_str())).count();
-        if sent >= ACTIONS_PER_DAY {
-            return Err(format!(
-                "You have sent {ACTIONS_PER_DAY} answers and notices today, as many as the portal takes in a day. Please try again tomorrow, or call or e-mail us"
-            ));
-        }
-        Ok(())
+    /// An account sends at most [`ACTIONS_PER_DAY`] answers a day, counted
+    /// on the account itself (see [`crate::portal::PortalDay`]): notes staff
+    /// delete do not give it more.
+    fn check_today(&mut self, ctx: &Ctx, user: Id) -> Result<(), String> {
+        self.count_portal_day(ctx, user, ACTIONS_PER_DAY, "answers and notices")
     }
 
     /// The colleague to tell: who last worked on the record (with access to
@@ -799,9 +796,9 @@ impl Database {
                 .iter()
                 .rev()
                 .filter(|a| a.entity == entity && a.entity_id == Some(id))
-                .find_map(|a| self.user_by_name(&a.user).filter(|u| staff(*u)).map(|u| u.id))
+                .find_map(|a| self.user_by_name(&a.user).filter(|u| staff(u)).map(|u| u.id))
         });
-        from_log.or_else(|| self.users.iter().filter(|u| staff(*u)).min_by_key(|u| (u.role != Role::Purchasing, u.role != Role::Admin, u.id)).map(|u| u.id))
+        from_log.or_else(|| self.users.iter().filter(|u| staff(u)).min_by_key(|u| (u.role != Role::Purchasing, u.role != Role::Admin, u.id)).map(|u| u.id))
     }
 
     /// A note on the record for staff, by the portal account.
@@ -827,6 +824,10 @@ impl Database {
     /// e-mails (or staff pass on).
     fn invite_supplier(&mut self, vendor_id: Id, name: &str, email: &str) -> Result<Outcome, String> {
         let vendor = self.get::<Vendor>(vendor_id).cloned().ok_or("Vendor not found")?;
+        let most = crate::portal::MAX_ACCOUNTS;
+        if self.supplier_accounts(vendor_id).len() >= most {
+            return Err(format!("{} has {most} supplier portal accounts already. Switch one of them on again instead", vendor.name));
+        }
         let email = typed(email, SHORT, "e-mail address")?.to_lowercase();
         let email = if email.is_empty() { vendor.email.trim().to_lowercase() } else { email };
         if email.is_empty() {
@@ -864,7 +865,7 @@ impl Database {
 
     fn submit_quote(&mut self, ctx: &Ctx, rfq_id: Id, form: QuoteForm) -> Result<Outcome, String> {
         let (user, vendor) = self.supplier_account(ctx)?;
-        self.check_today(ctx)?;
+        self.check_today(ctx, user.id)?;
         let rfq = self.get::<Rfq>(rfq_id).filter(|r| invited(r, vendor)).cloned().ok_or(RFQ_NOT_FOUND)?;
         let title = rfq.title();
         match rfq.status {
@@ -954,7 +955,7 @@ impl Database {
 
     fn acknowledge_order(&mut self, ctx: &Ctx, id: Id, delivery_on: &str, note: &str) -> Result<Outcome, String> {
         let (user, vendor) = self.supplier_account(ctx)?;
-        self.check_today(ctx)?;
+        self.check_today(ctx, user.id)?;
         let po = self.my_order(vendor, id)?.clone();
         if po.status != PoStatus::Ordered {
             return Err(format!("{} is {} already: there is nothing to confirm", po.number, po.status.as_str().to_lowercase()));
@@ -1032,7 +1033,7 @@ impl Database {
 
     fn shipment_notice(&mut self, ctx: &Ctx, id: Id, n: ShipmentNotice) -> Result<Outcome, String> {
         let (user, vendor) = self.supplier_account(ctx)?;
-        self.check_today(ctx)?;
+        self.check_today(ctx, user.id)?;
         let po = self.my_order(vendor, id)?.clone();
         if po.status != PoStatus::Ordered {
             return Err(format!("{} is {} already: no more goods are expected on it", po.number, po.status.as_str().to_lowercase()));
@@ -1104,7 +1105,7 @@ impl Database {
     /// prices; else one line with the total). Posting it is up to finance.
     fn bill_notice(&mut self, ctx: &Ctx, po_id: Option<Id>, number: &str, date: &str, amount: f64, note: &str) -> Result<Outcome, String> {
         let (user, vendor) = self.supplier_account(ctx)?;
-        self.check_today(ctx)?;
+        self.check_today(ctx, user.id)?;
         let po = match po_id {
             Some(id) => Some(self.my_order(vendor, id)?.clone()),
             None => None,

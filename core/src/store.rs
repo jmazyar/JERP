@@ -1,7 +1,8 @@
 //! Saving the data as individual records.
 //!
 //! Instead of rewriting one big file after every change, a store keeps one
-//! row per record (plus the settings and the audit log). After each command
+//! row per record (plus the settings, what the workflow rules did, and the
+//! audit log). After each command
 //! [`Snapshot::diff`] works out exactly which records were added, changed or
 //! deleted, so only those rows are written — in one transaction.
 //!
@@ -47,6 +48,10 @@ pub struct Changes {
     pub audit_scrubs: Vec<AuditScrub>,
     /// Settings and counters, when they changed.
     pub meta: Option<String>,
+    /// What the workflow rules did (their log and notices), when it changed:
+    /// stored apart from the settings (the meta row `workflows`), so a rule
+    /// that runs does not write the settings again.
+    pub workflows: Option<String>,
 }
 
 impl Changes {
@@ -72,11 +77,17 @@ impl Changes {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.upserts.is_empty() && self.deletes.is_empty() && self.audit.is_empty() && !self.audit_reset && self.meta.is_none() && self.audit_scrubs.is_empty()
+        self.upserts.is_empty()
+            && self.deletes.is_empty()
+            && self.audit.is_empty()
+            && !self.audit_reset
+            && self.meta.is_none()
+            && self.workflows.is_none()
+            && self.audit_scrubs.is_empty()
     }
 }
 
-/// Everything except the records and the audit log.
+/// Everything except the records, what the workflow rules did and the audit log.
 #[derive(Serialize, Deserialize, Default)]
 struct Meta {
     schema_version: u32,
@@ -92,7 +103,7 @@ enum Next {
     /// A new snapshot.
     All(Snapshot),
     /// Rows written (`Some`) or deleted (`None`), and the rest.
-    Rows { rows: Vec<((EntityKind, Id), Option<u64>)>, meta: u64, audit_last: Option<(Id, u64)> },
+    Rows { rows: Vec<((EntityKind, Id), Option<u64>)>, meta: u64, workflows: u64, audit_last: Option<(Id, u64)> },
 }
 
 /// Fingerprints of what is already stored.
@@ -100,6 +111,8 @@ enum Next {
 pub struct Snapshot {
     rows: HashMap<(EntityKind, Id), u64>,
     meta: u64,
+    /// What the workflow rules did, as stored (0: not known).
+    workflows: u64,
     /// Last stored audit entry: id and fingerprint.
     audit_last: Option<(Id, u64)>,
     /// Describes a real store (so no `audit_last` means its log is empty),
@@ -142,13 +155,29 @@ impl Database {
         serde_json::to_string(&m).map_err(|e| e.to_string())
     }
 
+    /// What the workflow rules did, as stored (the meta row `workflows`).
+    fn workflows_json(&self) -> Result<String, String> {
+        serde_json::to_string(&self.workflow_state).map_err(|e| e.to_string())
+    }
+
     /// Rebuild the data from stored rows (oldest audit entries first).
     /// Rows of unknown kinds (written by a newer version) are refused.
     pub fn from_rows(meta: &str, rows: Vec<(String, String)>, audit: Vec<String>) -> Result<Database, String> {
+        Database::from_rows_with(meta, None, rows, audit)
+    }
+
+    /// Like [`Database::from_rows`], with what the workflow rules did as
+    /// stored (`None`: a store from before it had a row of its own, which
+    /// kept it in the settings: it is moved over).
+    pub fn from_rows_with(meta: &str, workflows: Option<&str>, rows: Vec<(String, String)>, audit: Vec<String>) -> Result<Database, String> {
         let mut obj: Map<String, Value> = match serde_json::from_str::<Value>(meta) {
             Ok(Value::Object(m)) => m,
             _ => return Err("The stored settings are damaged".into()),
         };
+        if let Some(w) = workflows {
+            let state: Value = serde_json::from_str(w).map_err(|e| format!("The stored log of the workflow rules is damaged: {e}"))?;
+            obj.insert("workflow_state".into(), state);
+        }
         let mut lists: HashMap<&'static str, Vec<Value>> = HashMap::new();
         for (kind, data) in rows {
             let k = EntityKind::parse(&kind).ok_or_else(|| format!("Unknown record type '{kind}'. Please update JERP."))?;
@@ -177,9 +206,17 @@ impl Snapshot {
                 .filter_map(|(k, id, data)| EntityKind::parse(k).map(|k| ((k, *id), fingerprint(data))))
                 .collect(),
             meta: fingerprint(meta),
+            workflows: 0,
             audit_last: last_audit.map(|(id, s)| (id, fingerprint(s))),
             stored: true,
         }
+    }
+
+    /// With what the workflow rules did as stored (`None`: no row yet, so
+    /// the next write stores it).
+    pub fn with_workflows(mut self, stored: Option<&str>) -> Snapshot {
+        self.workflows = stored.map_or(0, fingerprint);
+        self
     }
 
     /// Like [`Snapshot::diff`], given `before`, the data as it was last
@@ -221,15 +258,20 @@ impl Snapshot {
         if meta_f != self.meta {
             ch.meta = Some(meta);
         }
+        let workflows = db.workflows_json()?;
+        let workflows_f = fingerprint(&workflows);
+        if workflows_f != self.workflows {
+            ch.workflows = Some(workflows);
+        }
         let audit_last = self.audit_changes(db, &mut ch)?;
-        Ok((ch, Update(Next::Rows { rows, meta: meta_f, audit_last })))
+        Ok((ch, Update(Next::Rows { rows, meta: meta_f, workflows: workflows_f, audit_last })))
     }
 
     /// Bring the snapshot up to date once the changes of `update` are written.
     pub fn commit(&mut self, update: Update) {
         match update.0 {
             Next::All(s) => *self = s,
-            Next::Rows { rows, meta, audit_last } => {
+            Next::Rows { rows, meta, workflows, audit_last } => {
                 for (key, f) in rows {
                     match f {
                         Some(f) => self.rows.insert(key, f),
@@ -237,6 +279,7 @@ impl Snapshot {
                     };
                 }
                 self.meta = meta;
+                self.workflows = workflows;
                 self.audit_last = audit_last;
             }
         }
@@ -306,6 +349,11 @@ impl Snapshot {
         if next.meta != self.meta {
             ch.meta = Some(meta);
         }
+        let workflows = db.workflows_json()?;
+        next.workflows = fingerprint(&workflows);
+        if next.workflows != self.workflows {
+            ch.workflows = Some(workflows);
+        }
         next.audit_last = self.audit_changes(db, &mut ch)?;
         Ok((ch, Update(Next::All(next))))
     }
@@ -346,7 +394,7 @@ mod tests {
                 let mut d = c.deletes.clone();
                 u.sort();
                 d.sort();
-                (u, d, c.audit.clone(), c.audit_reset, c.meta.clone())
+                (u, d, c.audit.clone(), c.audit_reset, c.meta.clone(), c.workflows.clone())
             };
             assert!(!a.is_empty(), "{label}");
             assert_eq!(sorted(&a), sorted(&b), "{label}");
@@ -356,6 +404,7 @@ mod tests {
             assert_eq!(sa.rows, sb.rows, "{label}");
             assert_eq!(sa.audit_last, sb.audit_last, "{label}");
             assert_eq!(sa.meta, sb.meta, "{label}");
+            assert_eq!(sa.workflows, sb.workflows, "{label}");
             snap = sb;
         }
     }
@@ -364,6 +413,7 @@ mod tests {
     #[derive(Default)]
     struct Mem {
         meta: String,
+        workflows: Option<String>,
         rows: HashMap<(String, Id), String>,
         audit: std::collections::BTreeMap<Id, String>,
     }
@@ -385,10 +435,13 @@ mod tests {
             if let Some(m) = ch.meta {
                 self.meta = m;
             }
+            if let Some(w) = ch.workflows {
+                self.workflows = Some(w);
+            }
         }
         fn load(&self) -> Database {
             let rows = self.rows.iter().map(|((k, _), d)| (k.clone(), d.clone())).collect();
-            Database::from_rows(&self.meta, rows, self.audit.values().cloned().collect()).unwrap()
+            Database::from_rows_with(&self.meta, self.workflows.as_deref(), rows, self.audit.values().cloned().collect()).unwrap()
         }
     }
 
@@ -427,6 +480,30 @@ mod tests {
         assert_eq!(back.settings.company_name, db.settings.company_name);
         let (ch, _) = snap.diff(&back).unwrap();
         assert!(ch.is_empty(), "a reloaded store matches what was saved");
+    }
+
+    #[test]
+    fn what_rules_did_is_stored_apart_from_the_settings() {
+        let mut db = Database::demo("2026-12-13");
+        let (_, next) = Snapshot::default().diff(&db).unwrap();
+        let mut snap = Snapshot::default();
+        snap.commit(next);
+        db.workflow_state.dates_checked = "2026-12-13".into();
+        let (ch, _) = snap.diff(&db).unwrap();
+        assert!(ch.meta.is_none() && ch.workflows.is_some(), "only the rules' own row is written");
+        // A settings row from before kept the log in the settings: it moves over.
+        let meta = serde_json::json!({
+            "schema_version": crate::db::SCHEMA_VERSION,
+            "settings": {"company_name": "Old", "workflows": {"rules": [], "log": [{"seq": 1, "message": "Rule created", "ok": true}], "seq": 1, "dates_checked": "2026-12-01"}},
+        });
+        let back = Database::from_rows(&meta.to_string(), Vec::new(), Vec::new()).unwrap();
+        assert_eq!(back.workflow_state.log.len(), 1);
+        assert_eq!((back.workflow_state.seq, back.workflow_state.dates_checked.as_str()), (1, "2026-12-01"));
+        assert_eq!(back.settings.company_name, "Old");
+        // Once stored apart, the row of its own counts.
+        let own = serde_json::to_string(&back.workflow_state).unwrap();
+        let again = Database::from_rows_with(&meta.to_string(), Some(&own), Vec::new(), Vec::new()).unwrap();
+        assert_eq!(again.workflow_state, back.workflow_state);
     }
 
     #[test]

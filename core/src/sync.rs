@@ -61,6 +61,8 @@ impl Database {
             schema_version: self.schema_version,
             settings: self.settings.clone(),
             next_ids: self.next_ids.clone(),
+            // The rules' log and notices: filtered for the user below.
+            workflow_state: self.workflow_state.clone(),
             // Only administrators see the audit log.
             audit_log: if user.role == Role::Admin {
                 self.audit_log.iter().filter(|a| a.id > audit_after).cloned().collect()
@@ -138,6 +140,7 @@ impl Database {
         }
         self.settings = part.settings;
         self.next_ids = part.next_ids;
+        self.workflow_state = part.workflow_state;
         self.schema_version = part.schema_version;
     }
 }

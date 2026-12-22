@@ -155,6 +155,13 @@ def main():
         print("Signing in")
         step("the login page offers no demo shortcuts on a company server",
              lambda: (admin.goto(URL), expect(admin.locator(".demo-users")).to_have_count(0, timeout=30_000)))
+        # The test server has no single sign-on set up: no "Sign in with …" button.
+        step("without single sign-on set up, the login page offers no 'Sign in with' button", lambda: (
+            expect(admin.locator(".login-card")).to_be_visible(timeout=30_000),
+            # The sign-in options arrive from the server a moment after the page.
+            admin.wait_for_timeout(1500),
+            expect(admin.locator("a[href='sso/start']")).to_have_count(0),
+            expect(admin.get_by_text(re.compile("^Sign in with "))).to_have_count(0)))
         step("a wrong password shows an error", lambda: (
             admin.locator(".login-card input").first.fill("admin"),
             admin.locator(".login-card input[type=password]").fill("wrong"),
@@ -249,6 +256,230 @@ def main():
             expect(floor.locator(".wh-note.err")).to_be_visible(timeout=10_000),
             floor.get_by_role("button", name="Back").click(),
             expect(floor.locator(".wh-tile").first).to_be_visible()))
+
+        print("Preferences")
+        prefs_dialog = admin.get_by_role("dialog", name="Preferences")
+        list_date = admin.locator("tr.clickable td")
+
+        def choose(select, start):
+            # The options say what they are, with an example date that may change.
+            texts = [t.strip() for t in select.locator("option").all_inner_texts()]
+            named = [t for t in texts if t.startswith(start)]
+            assert named, f"no option starting with {start!r}: {texts}"
+            select.select_option(label=named[0])
+
+        def preferences(dates, compact):
+            admin.keyboard.press("Escape")
+            admin.locator(".user-chip").click()
+            admin.get_by_role("button", name="Preferences").click()
+            expect(prefs_dialog).to_be_visible()
+            choose(prefs_dialog.get_by_label("Dates"), dates)
+            box = prefs_dialog.get_by_label("Compact rows")
+            if box.is_checked() != compact:
+                # The checkbox itself is hidden behind the switch that is drawn.
+                box.locator("xpath=..").click()
+            expect(box).to_be_checked(checked=compact)
+            prefs_dialog.get_by_role("button", name="Save", exact=True).click()
+            toast(admin, "Preferences saved")
+            expect(prefs_dialog).to_have_count(0)
+
+        def dates_shown(pattern):
+            # Drawn again on opening the page, in the format chosen.
+            admin.goto(URL + "#dashboard")
+            admin.goto(URL + "#invoices")
+            expect(list_date.filter(has_text=re.compile(pattern)).first).to_be_visible(timeout=15_000)
+
+        dmy = r"^\s*\d{2}\.\d{2}\.\d{4}\s*$"
+        step("admin chooses dates as DD.MM.YYYY and compact rows, and lists show them", lambda: (
+            preferences("DD.MM.YYYY", True), dates_shown(dmy),
+            expect(admin.locator(".shell")).to_have_class(re.compile(r"\bcompact\b"))))
+        step("the preferences are still there after a reload", lambda: (
+            admin.reload(), expect(admin.locator(".shell")).to_have_class(re.compile(r"\bcompact\b"), timeout=30_000),
+            dates_shown(dmy)))
+        step("admin goes back to the standard dates and normal rows", lambda: (
+            preferences("13 Dec", False), dates_shown(r"^\s*\d{1,2} [A-Z][a-z]{2} \d{4}\s*$"),
+            expect(admin.locator(".shell")).not_to_have_class(re.compile(r"\bcompact\b"))))
+
+        print("Workflow rules")
+        rule_name = f"Big orders {int(time.time())}"
+        rules_card = admin.locator(".card", has=admin.get_by_role("heading", name="Workflow rules", exact=True))
+        new_rule = rules_card.locator(".workflow-rule").last
+        saved_rule = rules_card.locator(".workflow-rule", has=admin.locator(".workflow-rule-head strong", has_text=rule_name))
+        test_lines = new_rule.locator(".workflow-test li")
+        matching = []  # quotations over 1000 that the rule acts on
+
+        def make_rule():
+            admin.keyboard.press("Escape")
+            admin.goto(URL + "#settings")
+            rules_card.get_by_role("button", name="Add rule").click()
+            new_rule.get_by_label("Name", exact=True).fill(rule_name)
+            new_rule.get_by_label("When a record of").select_option(label="Sales orders")
+            new_rule.get_by_label("…", exact=True).select_option(label="is changed")
+            new_rule.get_by_role("button", name="Add condition").click()
+            new_rule.get_by_label("Field", exact=True).select_option("total")
+            new_rule.get_by_label("Comparison").select_option(label=">")
+            new_rule.get_by_label("Value", exact=True).fill("1000")
+            new_rule.get_by_label("Action", exact=True).select_option(label="Notify")
+            new_rule.get_by_label("Who").select_option(label="Everyone with a role")
+            new_rule.get_by_label("Role", exact=True).select_option(label="Admin")
+            new_rule.get_by_label(re.compile("^Title")).fill(f"{rule_name}: {{record}}")
+            active = new_rule.get_by_label("Active", exact=True)
+            # The checkbox itself is hidden behind the switch that is drawn.
+            active.locator("xpath=..").click()
+            expect(active).to_be_checked()
+            save_settings(admin)
+            admin.reload()
+            expect(saved_rule).to_have_count(1, timeout=30_000)
+            expect(saved_rule.get_by_label("Active", exact=True)).to_be_checked()
+        step("admin adds a workflow rule with the dropdowns and switches it on", make_rule)
+
+        def test_rule():
+            # Quotations can still be changed; the rule is tried on them until one is over 1000.
+            admin.goto(URL + "#sales-orders")
+            quotes = admin.locator("tr.clickable", has_text="Quotation")
+            expect(quotes.first).to_be_visible(timeout=15_000)
+            numbers = []
+            for text in quotes.all_inner_texts()[:12]:
+                found = re.search(r"\bSO-[\w-]+", text)
+                if found and found.group(0) not in numbers:
+                    numbers.append(found.group(0))
+            assert numbers, "no quotation with a number in the list"
+            admin.goto(URL + "#settings")
+            expect(saved_rule).to_have_count(1, timeout=30_000)
+            record = saved_rule.get_by_label("Record to test the rule on")
+            button = saved_rule.get_by_role("button", name="Test on this record")
+            lines = saved_rule.locator(".workflow-test")
+            for number in numbers:
+                record.select_option("0")
+                button.click()
+                expect(lines).to_contain_text("Choose a record")
+                record.select_option(label=number)
+                button.click()
+                expect(lines).to_contain_text("Total", timeout=5_000)
+                text = lines.inner_text()
+                if "Would do" in text:
+                    matching.append(number)
+            assert matching, f"none of {numbers} is over 1000: {text!r}"
+        step("testing the rule on a record says what it would do", test_rule)
+
+        def rule_runs():
+            done = False
+            for number in matching:
+                admin.keyboard.press("Escape")
+                admin.goto(URL + "#sales-orders")
+                admin.get_by_placeholder(re.compile("^Search")).first.fill(number)
+                row = admin.locator("tr.clickable", has_text=number).first
+                expect(row).to_be_visible(timeout=15_000)
+                row.click()
+                expect(admin.locator(".drawer")).to_be_visible()
+                if not notes(admin).is_editable():
+                    continue  # accepted by the customer: it stays as it is
+                notes(admin).fill(f"Changed for the rule {rule_name}")
+                save(admin)
+                toast(admin, "saved")
+                admin.keyboard.press("Escape")
+                done = True
+                break
+            assert done, f"none of the quotations {matching} could be changed"
+            admin.goto(URL + "#settings")
+            logged = rules_card.locator("table tbody tr", has_text=rule_name)
+            try:
+                expect(logged.first).to_be_visible(timeout=15_000)
+            except AssertionError:
+                admin.reload()
+                expect(logged.first).to_be_visible(timeout=30_000)
+            expect(logged.first.locator(".badge")).to_have_text("Done")
+        step("changing a matching quotation runs the rule, and the rule log says so", rule_runs)
+
+        def remove_rule():
+            admin.keyboard.press("Escape")
+            admin.goto(URL + "#settings")
+            expect(saved_rule).to_have_count(1, timeout=30_000)
+            saved_rule.get_by_role("button", name="Remove this rule").click()
+            expect(saved_rule).to_have_count(0)
+            save_settings(admin)
+            admin.reload()
+            expect(rules_card).to_be_visible(timeout=30_000)
+            expect(saved_rule).to_have_count(0)
+        step("the workflow rule is removed again", remove_rule)
+
+        print("Supplier portal")
+        supplier_stamp = int(time.time())
+        supplier_email = f"supplier.{supplier_stamp}@example.com"
+        supplier_password = f"Supplier{supplier_stamp}x"
+        invite_link = []
+        access = admin.locator(".drawer section.extra", has=admin.get_by_role("heading", name=re.compile("^Supplier portal")))
+
+        def open_first_vendor():
+            admin.keyboard.press("Escape")
+            admin.goto(URL + "#vendors")
+            admin.locator("tr.clickable").first.click()
+            expect(admin.locator(".drawer")).to_be_visible()
+            expect(access).to_be_visible(timeout=15_000)
+
+        def invite():
+            open_first_vendor()
+            access.get_by_role("button", name="Invite to the supplier portal").click()
+            access.get_by_label("Name", exact=True).fill(f"Sam Supplier {supplier_stamp}")
+            access.get_by_label(re.compile("^E-mail")).fill(supplier_email)
+            access.get_by_role("button", name="Invite", exact=True).click()
+            # Without e-mail on the server, the link is shown to pass on.
+            ask = admin.get_by_role("dialog", name="Pass on this link")
+            expect(ask).to_be_visible(timeout=15_000)
+            found = re.search(r"reset=([0-9a-fA-F]+)", ask.inner_text())
+            assert found, f"no link in: {ask.inner_text()!r}"
+            invite_link.append(URL + "#reset=" + found.group(1))
+            ask.get_by_role("button", name="Done").click()
+            expect(ask).to_have_count(0)
+        step("staff invite a person at a vendor to the supplier portal and get a link", invite)
+
+        supplier_context = browser.new_context()
+        supplier = watch(supplier_context.new_page(), "supplier")
+        portal = supplier.locator(".portal")
+
+        def supplier_signs_in():
+            assert invite_link, "no invitation link"
+            supplier.goto(invite_link[0])
+            card = supplier.locator(".login-card")
+            expect(card.get_by_role("heading", name="Choose a new password")).to_be_visible(timeout=30_000)
+            card.get_by_label("New password").fill(supplier_password)
+            card.get_by_label("Repeat it").fill(supplier_password)
+            card.get_by_role("button", name="Set password").click()
+            expect(card.get_by_role("heading", name="Choose a new password")).to_have_count(0, timeout=15_000)
+            expect(card.locator("input[type=password]")).to_have_count(1, timeout=15_000)
+            card.locator("input").first.fill(supplier_email)
+            card.locator("input[type=password]").fill(supplier_password)
+            card.get_by_role("button", name="Sign in").click()
+            expect(portal).to_be_visible(timeout=15_000)
+        step("the person chooses a password with the link and signs in to the supplier portal", supplier_signs_in)
+
+        def supplier_tabs():
+            expect(portal).to_be_visible()
+            for tab, heading in (("Overview", "Overview"), ("Requests for quotation", "Requests for quotation"),
+                                 ("Orders", "Orders"), ("Deliveries", "Goods received"),
+                                 ("Invoices & payments", "Invoices"), ("Account", "Account")):
+                portal.get_by_role("tab", name=tab, exact=True).click()
+                expect(portal.get_by_role("tab", name=tab, exact=True)).to_have_attribute("aria-selected", "true")
+                expect(portal.locator(".portal-body").get_by_role("heading", name=heading, exact=True)).to_be_visible(timeout=10_000)
+            # Nothing of the staff app.
+            expect(supplier.locator(".sidebar")).to_have_count(0)
+            expect(supplier.locator(".user-chip")).to_have_count(0)
+        step("each tab of the supplier portal shows, and no staff menu", supplier_tabs)
+        step("the supplier signs out", lambda: (
+            portal.get_by_role("button", name="Sign out").click(),
+            expect(supplier.locator(".login-card")).to_be_visible(timeout=15_000)))
+        supplier_context.close()
+
+        def switch_off_supplier():
+            open_first_vendor()
+            row = access.locator(".mini-row", has_text=supplier_email)
+            expect(row).to_be_visible(timeout=15_000)
+            row.get_by_role("button", name="Switch off").click()
+            expect(row.locator(".badge")).to_have_text("Switched off", timeout=15_000)
+            admin.keyboard.press("Escape")
+            # Admin is still signed in, in the staff app.
+            expect(admin.locator(".sidebar")).to_be_visible()
+        step("staff switch the supplier's access off again, and admin is still signed in", switch_off_supplier)
 
         print("Approving hours")
         line = hannah.locator(".approval", has_text=re.compile("hours? ·")).first

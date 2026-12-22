@@ -818,16 +818,19 @@ impl AppState {
     /// Like [`run_from`](Self::run_from), with the contents of the documents
     /// the command names (an application with its CV, an attached contract).
     pub fn run_files(self, base: Option<u64>, cmd: Command, files: Vec<Vec<u8>>, on_ok: impl FnOnce(Outcome) + 'static) {
-        self.run_with(base, cmd, files, on_ok, |_| ())
+        self.run_with(base, cmd, files, on_ok, None::<fn(String)>)
     }
 
-    /// Like [`run`](Self::run), and `on_err` hears why the command was
-    /// refused (it is shown as a message too): warehouse mode shows it large.
+    /// Like [`run`](Self::run), without a message: `on_ok` hears what was
+    /// done and `on_err` why the command was refused, and the caller shows
+    /// it (warehouse mode shows it large). Refusals that ask the user to act
+    /// first (sign in again, two-factor sign-in) are still shown as messages.
     pub fn run_or(self, cmd: Command, on_ok: impl FnOnce(Outcome) + 'static, on_err: impl FnOnce(String) + 'static) {
-        self.run_with(None, cmd, Vec::new(), on_ok, on_err)
+        self.run_with(None, cmd, Vec::new(), on_ok, Some(on_err))
     }
 
-    fn run_with(self, base: Option<u64>, cmd: Command, files: Vec<Vec<u8>>, on_ok: impl FnOnce(Outcome) + 'static, on_err: impl FnOnce(String) + 'static) {
+    /// Run a command; with `on_err` the caller shows the outcome, else a message does.
+    fn run_with(self, base: Option<u64>, cmd: Command, files: Vec<Vec<u8>>, on_ok: impl FnOnce(Outcome) + 'static, on_err: Option<impl FnOnce(String) + 'static>) {
         let user = self.username();
         self.pending.update_untracked(|n| *n += 1);
         self.busy.set(true);
@@ -846,7 +849,9 @@ impl AppState {
                         self.sync_user();
                         self.db.notify();
                     }
-                    self.toast(true, self.with_name(&outcome));
+                    if on_err.is_none() {
+                        self.toast(true, self.with_name(&outcome));
+                    }
                     on_ok(outcome);
                 }
                 Err(e) => {
@@ -862,8 +867,10 @@ impl AppState {
                         if !api::is_server() || e.starts_with("Someone else changed") || e.contains("out of date") {
                             self.refresh();
                         }
-                        on_err(e.clone());
-                        self.toast(false, e)
+                        match on_err {
+                            Some(tell) => tell(e),
+                            None => self.toast(false, e),
+                        }
                     }
                 }
             }

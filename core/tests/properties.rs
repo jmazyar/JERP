@@ -290,7 +290,7 @@ fn fx_command(db: &Database, op: &FxOp) -> Option<Command> {
 fn assert_fx_rules(db: &Database, after: &str) {
     assert_rules(db, after);
     let total = |t: f64, paid: f64, value: f64, settled: f64, open: f64, what: &str| {
-        assert!(settled >= -0.005 && settled <= value + 0.005, "{after}: {what} settled {settled} of its value {value}");
+        assert!((-0.005..=value + 0.005).contains(&settled), "{after}: {what} settled {settled} of its value {value}");
         if util::same_amount(paid, t) {
             assert!(util::same_amount(settled, value), "{after}: {what} paid in full but only {settled} of {value} taken off");
         }
@@ -427,7 +427,11 @@ fn bank_fx_command(db: &Database, op: &BankFxOp) -> Option<Command> {
             FinanceAction::ApplyCustomerCredit { payment_id: pick(credits, *payment)?, invoice_id: i.id, amount: 0.0 }
         }
         BankFxOp::PostCredit { note } => return Some(Command::PostBill { id: pick(notes, *note)? }),
-        BankFxOp::UseCredit { note, refund } => return Some(Command::SettleVendorCredit { id: pick(notes, *note)?, refund: *refund }),
+        // A refund into the dollar account (the default choice) or into the euro one.
+        BankFxOp::UseCredit { note, refund } => {
+            let bank = if *refund && note % 2 == 1 { db.bank_account("").code } else { String::new() };
+            return Some(Command::SettleVendorCredit { id: pick(notes, *note)?, refund: *refund, bank });
+        }
         BankFxOp::Reverse { payment } => {
             let list: Vec<Id> = db.payments.iter().filter(|p| !p.currency.is_empty() && p.reverses_payment.is_none() && p.reversed_by_payment.is_none()).map(|p| p.id).collect();
             FinanceAction::ReversePayment { id: pick(list, *payment)?, date: String::new() }
@@ -446,9 +450,17 @@ fn assert_bank_fx_rules(db: &Database, after: &str) {
     let booked = money::sum(db.bank_transactions.iter().filter(|t| t.bank_account == "USD" && t.status == BankStatus::Booked).map(|t| t.amount));
     let (own, _) = db.bank_balances("USD", None);
     assert!(util::same_amount(own, money::add(moved, booked)), "{after}: the dollar account holds {own}, its payments moved {moved}");
+    // The open dollar lines are totalled on their own, never with the euro ones.
+    let open = |t: &&BankTransaction| t.bank_account == "USD" && t.status == BankStatus::Unmatched;
+    let dollars = money::sum(db.bank_transactions.iter().filter(open).map(|t| t.amount));
+    let s = db.bank_summary();
+    let usd = s.unmatched_other.iter().find(|o| o.currency == "USD").map_or(0.0, |o| money::add(o.money_in, -o.money_out));
+    assert!(util::same_amount(usd, dollars), "{after}: open dollar lines {dollars}, summary {usd}");
+    let euros = money::sum(db.bank_transactions.iter().filter(|t| t.status == BankStatus::Unmatched && db.bank_currency(&t.bank_account).is_empty()).map(|t| t.amount));
+    assert!(util::same_amount(money::add(s.unmatched_in, -s.unmatched_out), euros), "{after}: open euro lines {euros}, summary {s:?}");
     for c in db.bills.iter().filter(|b| b.credit_note && b.at_rate()) {
         assert!(c.credit_left() >= -0.005, "{after}: credit note {} has {} left", c.number, c.credit_left());
-        assert!(c.paid_company >= -0.005 && c.paid_company <= c.total_company() + 0.005, "{after}: credit note {} took {} of {}", c.number, c.paid_company, c.total_company());
+        assert!((-0.005..=c.total_company() + 0.005).contains(&c.paid_company), "{after}: credit note {} took {} of {}", c.number, c.paid_company, c.total_company());
     }
 }
 
@@ -539,7 +551,7 @@ fn prod_command(db: &Database, op: &ProdOp) -> Command {
             let report = OperationReport { setup_minutes: 0.0, run_minutes: minutes, good, scrap, finish, ..Default::default() };
             Command::Production { action: ProductionAction::ReportOperation { work_order_id: id(wo), operation: op, report } }
         }
-        ProdOp::Complete { wo } => Command::CompleteWorkOrder { id: id(wo) },
+        ProdOp::Complete { wo } => Command::CompleteWorkOrder { id: id(wo), at_standard: true },
         ProdOp::Cancel { wo } => Command::Cancel { kind: EntityKind::WorkOrder, id: id(wo) },
     }
 }

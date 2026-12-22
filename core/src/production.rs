@@ -11,16 +11,27 @@
 //!   skill needed, yield, instructions and whether a quality check follows.
 //!   A routing that work orders use is not changed: a new revision, valid
 //!   from a date, replaces it (the history stays).
+//! * A bill of materials has revisions too: a new revision (the same
+//!   product and name) with a valid-from date replaces the ones before it
+//!   for work orders that start from that day on. One that a started work
+//!   order uses is not changed, so the order keeps the revision it started
+//!   with. A bill of materials without a date replaces none (alternatives of
+//!   the same product stay side by side).
 //! * Starting a work order copies the operations of the routing valid then
-//!   and fixes its standard cost. Operators start operations and report
-//!   their time and the good, scrapped and reworked quantities. Good units of
+//!   and fixes its standard cost. Standard cost: materials and run time are
+//!   divided by the yield (more units are started to make the good ones),
+//!   setup is once a lot and spread over the lot's good units (no yield
+//!   division: a lost unit needs no second setup). Operators start
+//!   operations and report their time and the good, scrapped and reworked quantities. Good units of
 //!   the last operation go into stock at once (partial completion);
 //!   scrapped units use up their materials.
 //! * Costs run through work in progress (WIP): materials leave the inventory
 //!   into WIP, time is absorbed into WIP at the work center's rates, finished
 //!   goods leave WIP at their standard cost. Completing the order confirms
 //!   what was not reported at standard and posts what is left in WIP
-//!   (actual − standard) as the production variance.
+//!   (actual − standard) as the production variance. When no operation was
+//!   reported at all, completing confirms everything at standard only when
+//!   asked to explicitly (the screen asks first).
 //! * [`forward_schedule`] plans operations from a start date through the
 //!   finite capacity of the work centers, day by day;
 //!   [`Database::capacity_board`] shows the planned load against what is
@@ -403,7 +414,7 @@ pub struct OperationReport {
 
 /// Planned units into each operation (yield of the ones after it included)
 /// to make `quantity` good units.
-fn planned_inputs(steps: impl Iterator<Item = &RoutingOperation>, quantity: f64) -> Vec<f64> {
+fn planned_inputs<'a>(steps: impl Iterator<Item = &'a RoutingOperation>, quantity: f64) -> Vec<f64> {
     let yields: Vec<f64> = steps.map(RoutingOperation::yield_factor).collect();
     let mut out = vec![0.0; yields.len()];
     let mut need = quantity;
@@ -464,18 +475,78 @@ impl WorkOrder {
     }
 }
 
-/// A routing chosen for a work order must make its product.
+/// A routing chosen for a work order must make its product (a routing of
+/// one bill of materials fits its other revisions too).
 pub(crate) fn check_wo_routing(w: &WorkOrder, db: &Database) -> Result<(), String> {
     let Some(r) = w.routing_id.and_then(|r| db.get::<Routing>(r)) else { return Ok(()) };
     let bom = w.bom_id.and_then(|b| db.get::<Bom>(b));
     let fits = match r.bom_id {
-        Some(b) => w.bom_id == Some(b),
+        Some(b) => bom.is_some_and(|mine| db.get::<Bom>(b).is_some_and(|x| x.same_bom(mine))),
         None => bom.is_some_and(|b| b.product_id == r.product_id),
     };
     if fits {
         Ok(())
     } else {
         Err(format!("{} is not a routing of this bill of materials", r.title()))
+    }
+}
+
+// ───────────────────────────── revisions of bills of materials ─────────────────────────────
+
+impl Bom {
+    /// Revisions of the same bill of materials: the same product and name.
+    pub fn same_bom(&self, other: &Bom) -> bool {
+        self.product_id == other.product_id && self.name.trim().eq_ignore_ascii_case(other.name.trim())
+    }
+
+    /// The revision as shown (data from before revisions counts as the first).
+    pub fn rev(&self) -> u32 {
+        self.revision.max(1)
+    }
+}
+
+/// Revisions of a bill of materials (see [`Database::bom_for`]): numbered
+/// within the same product and name, and one that a started work order uses
+/// stays as it is (a new revision, valid from a date, replaces it).
+pub(crate) fn check_bom_revision(b: &mut Bom, db: &Database) -> Result<(), String> {
+    b.valid_from = b.valid_from.trim().to_string();
+    if !b.valid_from.is_empty() && parse_date(&b.valid_from).is_none() {
+        return Err("Valid from must be a date (YYYY-MM-DD)".into());
+    }
+    let same: Vec<&Bom> = db.boms.iter().filter(|o| o.id != b.id && o.same_bom(b)).collect();
+    if b.revision == 0 {
+        b.revision = same.iter().map(|o| o.rev()).max().unwrap_or(0) + 1;
+    }
+    if same.iter().any(|o| o.rev() == b.revision) {
+        return Err(format!("Revision {} of this bill of materials exists already", b.revision));
+    }
+    // Engineering changes: a work order in progress keeps what it started with.
+    if let Some(old) = db.get::<Bom>(b.id) {
+        let changed = old.components != b.components
+            || (old.quantity - b.quantity).abs() > EPS
+            || old.product_id != b.product_id
+            || old.revision != b.revision
+            || old.valid_from != b.valid_from;
+        if changed {
+            if let Some(w) = db.work_orders.iter().find(|w| w.bom_id == Some(b.id) && w.status == WoStatus::InProgress) {
+                return Err(format!(
+                    "{} is in use on work order {}, which started with it: make a new revision (New revision, with the date it is valid from) instead of changing it",
+                    old.title(),
+                    w.number
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The day a work order starts as far as revisions go: its planned date, or
+/// today when that has passed.
+fn start_day(wo: &WorkOrder, today: &str) -> String {
+    if wo.planned_date.as_str() > today {
+        wo.planned_date.clone()
+    } else {
+        today.to_string()
     }
 }
 
@@ -825,7 +896,11 @@ impl Database {
         self.routings
             .iter()
             .filter(|r| !r.operations.is_empty())
-            .filter(|r| r.bom_id == Some(bom.id) || (r.bom_id.is_none() && bom.product_id.is_some() && r.product_id == bom.product_id))
+            .filter(|r| match r.bom_id {
+                // A routing of one revision fits the others too.
+                Some(b) => b == bom.id || self.get::<Bom>(b).is_some_and(|x| x.same_bom(bom)),
+                None => bom.product_id.is_some() && r.product_id == bom.product_id,
+            })
             .filter(|r| r.valid_from.trim().is_empty() || r.valid_from.as_str() <= date)
             .max_by_key(|r| (r.bom_id.is_some(), r.revision, r.valid_from.clone(), r.id))
     }
@@ -839,7 +914,25 @@ impl Database {
         round2(minutes / 60.0 * self.center_rate(center))
     }
 
-    /// The standard cost of a good unit made by `steps` from `bom`, in lots of `lot`.
+    /// The revision of `bom` a work order starting on `date` uses: the
+    /// newest revision of it with a valid-from date up to that day, never an
+    /// older one than `bom` itself.
+    pub fn bom_for<'a>(&'a self, bom: &'a Bom, date: &str) -> &'a Bom {
+        self.boms
+            .iter()
+            .filter(|b| b.same_bom(bom) && b.rev() > bom.rev() && !b.valid_from.is_empty() && b.valid_from.as_str() <= date)
+            .max_by_key(|b| (b.rev(), b.id))
+            .unwrap_or(bom)
+    }
+
+    /// The standard cost of a good unit made by `steps` from `bom`, in lots
+    /// of `lot` good units. Lost units are made good by starting more: the
+    /// materials go into the first operation and are divided by the yield
+    /// of all operations, the run time of each operation by the yield of it
+    /// and those after it (the units it processes, as [`planned_inputs`]
+    /// plans them). Setup is once a lot whatever the yield, so it is spread
+    /// over the lot's good units and not divided by a yield (the usual
+    /// standard costing: a scrapped unit needs no second setup).
     pub fn standard_of(&self, bom: &Bom, steps: &[RoutingOperation], lot: f64) -> StdCost {
         let per = 1.0 / bom.quantity.max(0.0001);
         let material: f64 = bom
@@ -854,11 +947,12 @@ impl Database {
                 }
             })
             .sum();
-        let yields: f64 = steps.iter().map(RoutingOperation::yield_factor).product::<f64>().max(0.0001);
-        let run: f64 = steps.iter().map(|s| s.run_minutes / 60.0 * self.center_rate(s.work_center_id)).sum();
+        // Units into each operation for one good unit.
+        let inputs = planned_inputs(steps.iter(), 1.0);
+        let run: f64 = steps.iter().zip(&inputs).map(|(s, input)| s.run_minutes / 60.0 * self.center_rate(s.work_center_id) * input).sum();
         let setup: f64 = steps.iter().map(|s| s.setup_minutes / 60.0 * self.center_rate(s.work_center_id)).sum();
-        let material = material / yields;
-        let conversion = run / yields + setup / lot.max(0.0001);
+        let material = material * inputs.first().copied().unwrap_or(1.0);
+        let conversion = run + setup / lot.max(0.0001);
         StdCost { material, conversion, unit: material + conversion }
     }
 
@@ -878,8 +972,42 @@ impl Database {
             return self.get::<Routing>(r).filter(|r| !r.operations.is_empty()).cloned();
         }
         let bom = wo.bom_id.and_then(|b| self.get::<Bom>(b))?;
-        let day = if wo.planned_date.as_str() > today { wo.planned_date.as_str() } else { today };
-        self.routing_for(bom, day).cloned()
+        let day = start_day(wo, today);
+        // A planned order starts on the revision valid then.
+        let bom = if wo.status == WoStatus::Planned { self.bom_for(bom, &day) } else { bom };
+        self.routing_for(bom, &day).cloned()
+    }
+
+    /// A planned work order that starts takes the newest revision of its
+    /// bill of materials valid that day; returns a note when it changed.
+    fn take_bom_revision(&mut self, ctx: &Ctx, id: Id) -> String {
+        let Some(wo) = self.get::<WorkOrder>(id) else { return String::new() };
+        if wo.status != WoStatus::Planned {
+            return String::new();
+        }
+        let Some(bom) = wo.bom_id.and_then(|b| self.get::<Bom>(b)) else { return String::new() };
+        let newer = self.bom_for(bom, &start_day(wo, &ctx.today));
+        if newer.id == bom.id {
+            return String::new();
+        }
+        let (to, note) = (newer.id, format!(" · bill of materials {} (rev. {})", newer.name, newer.rev()));
+        if let Some(w) = self.get_mut::<WorkOrder>(id) {
+            w.bom_id = Some(to);
+        }
+        note
+    }
+
+    /// Would completing this work order confirm every operation at standard
+    /// times because none was reported? (Its routing's, for a planned one.)
+    /// Completing it then needs `at_standard` (see
+    /// [`crate::db::Command::CompleteWorkOrder`]).
+    pub fn completes_at_standard(&self, id: Id, today: &str) -> bool {
+        let Some(wo) = self.get::<WorkOrder>(id) else { return false };
+        match wo.status {
+            WoStatus::Planned if !wo.is_routed() => self.wo_routing(wo, today).is_some(),
+            WoStatus::Planned | WoStatus::InProgress => wo.is_routed() && wo.operations.iter().all(|o| o.entries.is_empty()),
+            WoStatus::Done | WoStatus::Cancelled => false,
+        }
     }
 
     // ───────── starting and completing work orders ─────────
@@ -887,7 +1015,9 @@ impl Database {
     /// Start a work order: with a routing, its operations are copied, its
     /// standard cost fixed and its operations planned.
     pub(crate) fn start_work_order(&mut self, ctx: &Ctx, id: Id) -> Result<Outcome, String> {
+        let revision = self.take_bom_revision(ctx, id);
         let mut out = self.start_wo(id)?;
+        out.message.push_str(&revision);
         out.message.push_str(&self.release_operations(ctx, id)?);
         Ok(out)
     }
@@ -917,7 +1047,13 @@ impl Database {
 
     /// Complete a work order. Without a routing as always; with one, what was
     /// not reported is confirmed at standard and the variance is posted.
-    pub(crate) fn complete_work_order(&mut self, ctx: &Ctx, id: Id) -> Result<Outcome, String> {
+    /// When no operation was reported at all, only with `at_standard`.
+    pub(crate) fn complete_work_order(&mut self, ctx: &Ctx, id: Id, at_standard: bool) -> Result<Outcome, String> {
+        if self.completes_at_standard(id, &ctx.today) && !at_standard {
+            let number = self.get::<WorkOrder>(id).map(|w| w.number.clone()).unwrap_or_default();
+            return Err(format!("No operations of {number} are reported: confirm that all of them ran at standard times, or report them first"));
+        }
+        self.take_bom_revision(ctx, id);
         let wo = self.get::<WorkOrder>(id).cloned().ok_or("Work order not found")?;
         if wo.status == WoStatus::Planned && !wo.is_routed() && self.wo_routing(&wo, &ctx.today).is_some() {
             self.start_wo(id)?;

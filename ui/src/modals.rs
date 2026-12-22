@@ -1341,6 +1341,15 @@ fn print_goods_note(kind: EntityKind, id: u64) -> AnyView {
 
 /// A transfer note: what goes from which warehouse to which, to sign on
 /// sending and on arrival.
+/// A line of a printed transfer note.
+struct TransferRow {
+    sku: String,
+    name: String,
+    quantity: String,
+    lot: String,
+    bin: String,
+}
+
 fn print_transfer(id: u64) -> AnyView {
     let st = use_app();
     let data = st.db.with_untracked(|d| {
@@ -1348,12 +1357,25 @@ fn print_transfer(id: u64) -> AnyView {
             let place = |w: Option<Id>| {
                 w.and_then(|w| d.get::<jerp_core::Warehouse>(w)).map(|w| (w.name.clone(), w.address.clone())).unwrap_or_default()
             };
-            let lines: Vec<(String, String, f64, String)> = t
+            let lines: Vec<TransferRow> = t
                 .lines
                 .iter()
                 .map(|l| {
                     let p = l.product_id.and_then(|p| d.get::<jerp_core::Product>(p));
-                    (p.map(|p| p.sku.clone()).unwrap_or_default(), p.map(|p| p.name.clone()).unwrap_or_default(), l.quantity, p.map(|p| p.unit.clone()).unwrap_or_default())
+                    // The bins it is taken from and put into ("A-01 → B-02").
+                    let bin = match (l.from_bin.trim(), l.to_bin.trim()) {
+                        ("", "") => String::new(),
+                        (from, "") => format!("{from} →"),
+                        ("", to) => format!("→ {to}"),
+                        (from, to) => format!("{from} → {to}"),
+                    };
+                    TransferRow {
+                        sku: p.map(|p| p.sku.clone()).unwrap_or_default(),
+                        name: p.map(|p| p.name.clone()).unwrap_or_default(),
+                        quantity: format!("{} {}", fmt::num(l.quantity), p.map(|p| p.unit.as_str()).unwrap_or_default()),
+                        lot: l.lot.trim().to_string(),
+                        bin,
+                    }
                 })
                 .collect();
             (place(t.from_warehouse_id), place(t.to_warehouse_id), lines, t, d.settings.company_name.clone())
@@ -1362,14 +1384,19 @@ fn print_transfer(id: u64) -> AnyView {
     let Some(((from, from_address), (to, to_address), lines, t, company)) = data else {
         return view! { <div class="modal-body">"Not found"</div> }.into_any();
     };
+    // Lot and bin columns only when a line has them: other notes print as before.
+    let has_lot = lines.iter().any(|l| !l.lot.is_empty());
+    let has_bin = lines.iter().any(|l| !l.bin.is_empty());
     let rows = lines
         .into_iter()
-        .map(|(sku, name, qty, unit)| {
+        .map(|l| {
             view! {
                 <tr>
-                    <td class="mono">{sku}</td>
-                    <td>{name}</td>
-                    <td class="num">{format!("{} {unit}", fmt::num(qty))}</td>
+                    <td class="mono">{l.sku}</td>
+                    <td>{l.name}</td>
+                    {has_lot.then(|| view! { <td>{l.lot}</td> })}
+                    {has_bin.then(|| view! { <td>{l.bin}</td> })}
+                    <td class="num">{l.quantity}</td>
                 </tr>
             }
         })
@@ -1400,7 +1427,15 @@ fn print_transfer(id: u64) -> AnyView {
                 </div>
             </div>
             <table class="table doc-lines">
-                <thead><tr><th>"SKU"</th><th>"Product"</th><th class="num">"Quantity"</th></tr></thead>
+                <thead>
+                    <tr>
+                        <th>"SKU"</th>
+                        <th>"Product"</th>
+                        {has_lot.then(|| view! { <th>"Lot / serial"</th> })}
+                        {has_bin.then(|| view! { <th>"Bin"</th> })}
+                        <th class="num">"Quantity"</th>
+                    </tr>
+                </thead>
                 <tbody>{rows}</tbody>
             </table>
             {(!t.notes.is_empty()).then(|| view! { <p class="doc-notes">{t.notes.clone()}</p> })}

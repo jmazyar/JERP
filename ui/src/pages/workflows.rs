@@ -3,7 +3,7 @@
 //! now" and the rule log.
 
 use jerp_core::{
-    meta, rule_fields, rule_kinds, status_field, ActionKind, Command, ConditionOp, EntityKind, Id, Module, Recipient, Role, RuleAction, RuleCondition, RuleField,
+    meta, rule_fields, rule_kinds, status_field, statuses_of, ActionKind, Command, ConditionOp, EntityKind, Id, Module, Recipient, Role, RuleAction, RuleCondition, RuleField,
     RuleTrigger, Settings, WorkflowRule,
 };
 use leptos::prelude::*;
@@ -123,15 +123,20 @@ fn rule_row(i: usize, s: RwSignal<Settings>, drawn: RwSignal<u32>) -> AnyView {
         };
         let set = move |v: String| change(&|r| r.value = v.clone());
         let (label, input) = if rule.trigger == RuleTrigger::StatusChanged {
-            // Statuses have no list of their own here: the ones in use as a hint.
-            let mut seen: Vec<String> = st.db.with_untracked(|d| {
-                d.list_values(rule.kind).iter().filter_map(|v| v.get(key.as_str()).and_then(|x| x.as_str()).map(str::to_string)).collect()
-            });
-            seen.sort();
-            seen.dedup();
-            let hint = if seen.is_empty() { String::new() } else { format!("e.g. {}", seen.join(", ")) };
+            // The statuses records of this kind can have (the settings refuse others).
+            let current = rule.value.clone();
+            let options = statuses_of(rule.kind)
+                .into_iter()
+                .map(|x| {
+                    let selected = x.eq_ignore_ascii_case(current.trim());
+                    view! { <option value=x prop:selected=selected>{fmt::humanize(x)}</option> }
+                })
+                .collect_view();
             let input = view! {
-                <input type="text" aria-label="Status" placeholder=hint prop:value=rule.value.clone() on:input=move |ev| { set(event_target_value(&ev)); }/>
+                <select aria-label="Status" on:change=move |ev| { set(event_target_value(&ev)); }>
+                    <option value="" prop:selected={current.trim().is_empty()}>"Choose a status…"</option>
+                    {options}
+                </select>
             };
             ("Status", input.into_any())
         } else {
@@ -579,7 +584,7 @@ fn action_row(i: usize, n: usize, a: &RuleAction, fields: &[RuleField], s: RwSig
 #[component]
 fn RuleLog() -> impl IntoView {
     let st = use_app();
-    let log = Memo::new(move |_| st.db.with(|d| d.settings.workflows.log.clone()));
+    let log = Memo::new(move |_| st.db.with(|d| d.workflow_state.log.clone()));
     let rows = move || {
         log.with(|entries| {
             if entries.is_empty() {

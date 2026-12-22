@@ -102,6 +102,10 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
     env.now = now();
     let own_password = matches!(&env.cmd, Command::SetPassword { user_id, .. } if Some(*user_id) == user.as_ref().map(|u| u.id));
     check_account(app, data, user.as_ref(), token, &env.cmd, own_password)?;
+    // Portal accounts are not made by the hundred (counted when asked for).
+    if let Some(u) = user.as_ref() {
+        crate::throttle::account_invitation(u, &env.cmd).map_err(|msg| failure(StatusCode::TOO_MANY_REQUESTS, msg))?;
+    }
 
     // Acting on an existing record (or the settings) needs the revision the screen showed.
     let key = env.cmd.target().map(|(k, id)| (k.to_string(), id)).or_else(|| {
@@ -268,14 +272,31 @@ fn queue_rule_mail(app: &App, data: &Data, mails: Vec<jerp_core::RuleMail>) {
     });
 }
 
+/// The refusal of [`run_system_from`] when the record changed after it was read.
+pub const STALE: &str = "The record changed meanwhile: read it again and retry";
+
 /// Run a command for the server itself (a daily job, a password link): as
 /// `as_user`, without checking permissions, saved like every change. Holds
 /// the data exclusively while it runs.
 pub async fn run_system(app: &App, cmd: Command, as_user: &str) -> Result<Outcome, String> {
+    run_system_from(app, cmd, as_user, None).await
+}
+
+/// Like [`run_system`], for a change made from what was read at revision
+/// `base`: refused with [`STALE`] (and nothing changed) when the record it
+/// works on was changed after that, as a screen that is out of date is (see
+/// `run_command`). So a change read, worked out and then saved never
+/// overwrites a colleague's change made in between.
+pub async fn run_system_from(app: &App, cmd: Command, as_user: &str, base: Option<u64>) -> Result<Outcome, String> {
     let mut guard = app.data.write().await;
     let data = &mut *guard;
     if data.broken.is_some() {
         return Err(MAINTENANCE.into());
+    }
+    if let (Some(base), Some((kind, id))) = (base, cmd.target()) {
+        if data.changed_at.get(&(kind.to_string(), id)).is_some_and(|r| *r > base) {
+            return Err(STALE.into());
+        }
     }
     let event = webhooks::event_of(&cmd);
     let env = Envelope { user: as_user.to_string(), now: now(), cmd };

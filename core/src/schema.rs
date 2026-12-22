@@ -618,6 +618,8 @@ pub fn schema(kind: EntityKind) -> Vec<Field> {
             f("name", "Name", K::Text).list(),
             f("product_id", "Finished product", K::Ref(EntityKind::Product)).req().list(),
             f("quantity", "Output quantity", K::Number).list(),
+            f("revision", "Revision (empty: the next one)", K::Integer).list(),
+            f("valid_from", "Replaces earlier revisions from (empty: none)", K::Date),
             f(
                 "components",
                 "Components",

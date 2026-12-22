@@ -5,6 +5,7 @@ use crate::db::{Ctx, Database, Outcome};
 use crate::model::*;
 use crate::money::SumExact;
 use crate::records::Hooks;
+use crate::stock::{serials, QUARANTINE_BIN};
 
 impl Database {
     // ───────────────────────── purchasing ─────────────────────────
@@ -130,6 +131,11 @@ impl Hooks for Transfer {
         if self.lines.is_empty() {
             return Err("Add at least one product".into());
         }
+        for l in self.lines.iter_mut() {
+            for text in [&mut l.lot, &mut l.from_bin, &mut l.to_bin] {
+                *text = text.trim().to_string();
+            }
+        }
         for l in &self.lines {
             if l.quantity <= 0.0 {
                 return Err("Quantities must be greater than zero".into());
@@ -137,6 +143,19 @@ impl Hooks for Transfer {
             let product = l.product_id.and_then(|p| db.get::<Product>(p)).ok_or("Unknown product")?;
             if product.kind == ProductKind::Service {
                 return Err(format!("{} is a service and is not kept in stock", product.name));
+            }
+            if [&l.from_bin, &l.to_bin].iter().any(|b| b.eq_ignore_ascii_case(QUARANTINE_BIN)) {
+                return Err("Goods in quarantine are not transferred: they leave it when their inspection passes".into());
+            }
+            if l.from_bin.chars().count() > 60 || l.to_bin.chars().count() > 60 {
+                return Err("A bin name has 60 characters at most".into());
+            }
+            match product.tracking {
+                Tracking::None if !l.lot.is_empty() => return Err(format!("{} is not tracked by lot or serial number", product.name)),
+                Tracking::Serial if !l.lot.is_empty() && (serials(&l.lot).len() as f64 - l.quantity).abs() > 1e-9 => {
+                    return Err(format!("{}: one serial number per piece", product.name));
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -170,15 +189,25 @@ impl Hooks for Transfer {
     }
 }
 
-/// The quantity of each product on a transfer, a product on several lines
-/// added up.
-fn transfer_quantities(t: &Transfer) -> Vec<(Id, f64)> {
-    let mut q: Vec<(Id, f64)> = Vec::new();
+/// What a transfer moves: a product, its lot (one serial number a piece),
+/// the bin in the source and the bin in the destination warehouse.
+type TransferKey = (Id, String, String, String);
+
+/// The quantity of each product, lot and pair of bins on a transfer, lines
+/// of the same added up; serial numbers one by one.
+fn transfer_quantities(db: &Database, t: &Transfer) -> Vec<(TransferKey, f64)> {
+    let mut q: Vec<(TransferKey, f64)> = Vec::new();
     for l in &t.lines {
         let Some(p) = l.product_id else { continue };
-        match q.iter_mut().find(|(id, _)| *id == p) {
-            Some(entry) => entry.1 += l.quantity,
-            None => q.push((p, l.quantity)),
+        let serial = db.get::<Product>(p).is_some_and(|x| x.tracking == Tracking::Serial);
+        let list = serials(&l.lot);
+        let pieces: Vec<(String, f64)> = if serial && list.len() > 1 { list.into_iter().map(|s| (s, 1.0)).collect() } else { vec![(l.lot.trim().to_string(), l.quantity)] };
+        for (lot, quantity) in pieces {
+            let key = (p, lot, l.from_bin.trim().to_string(), l.to_bin.trim().to_string());
+            match q.iter_mut().find(|(k, _)| *k == key) {
+                Some(entry) => entry.1 += quantity,
+                None => q.push((key, quantity)),
+            }
         }
     }
     q
@@ -213,30 +242,68 @@ impl Database {
         }
     }
 
+    /// Stock of a product in a warehouse or in transit (`None`), of a lot
+    /// and in a bin. Lines without a lot and bin take from the whole place.
+    fn transfer_stock(&self, product_id: Id, at: Option<Id>, lot: &str, bin: &str) -> f64 {
+        if lot.is_empty() && bin.is_empty() {
+            return self.stock_at(product_id, at);
+        }
+        match at {
+            Some(_) => self.qty_at(product_id, at, Some(lot), Some(bin)),
+            None => {
+                let q: f64 = self.stock_moves.iter().filter(|m| m.product_id == Some(product_id) && m.warehouse_id.is_none() && m.lot == lot).map(|m| m.quantity).sum_exact();
+                (q * 10_000.0).round() / 10_000.0
+            }
+        }
+    }
+
     /// Move the goods of a transfer from `from` to `to` (`None`: in transit)
-    /// at the average cost: one move out and one in per product, under the
-    /// transfer's number. Nothing is posted: the value stays in account
-    /// 1200, and the average cost does not change. Refused, with nothing
-    /// written, if a product is short where it leaves.
+    /// at the average cost: one move out and one in per product, lot and
+    /// bin, under the transfer's number. In the source warehouse the goods
+    /// leave (or come back into) the line's source bin, in the destination
+    /// they go into its destination bin; in transit there are no bins.
+    /// Nothing is posted: the value stays in account 1200, and the average
+    /// cost does not change. Refused, with nothing written, if a product is
+    /// short where it leaves.
     fn move_transfer_goods(&mut self, ctx: &Ctx, t: &Transfer, from: Option<Id>, to: Option<Id>) -> Result<(), String> {
         for w in [from, to].into_iter().flatten() {
             if self.get::<Warehouse>(w).is_none() {
                 return Err("A warehouse of this transfer no longer exists".into());
             }
         }
-        let quantities = transfer_quantities(t);
-        for (pid, qty) in &quantities {
+        let source = t.from_warehouse_id;
+        let bin_at = |at: Option<Id>, from_bin: &str, to_bin: &str| -> String {
+            match at {
+                None => String::new(),
+                Some(_) if at == source => from_bin.to_string(),
+                Some(_) => to_bin.to_string(),
+            }
+        };
+        let quantities = transfer_quantities(self, t);
+        // What leaves each place, lines of the same place added up.
+        let mut leaving: Vec<((Id, String, String), f64)> = Vec::new();
+        for ((pid, lot, from_bin, to_bin), qty) in &quantities {
+            let key = (*pid, lot.clone(), bin_at(from, from_bin, to_bin));
+            match leaving.iter_mut().find(|(k, _)| *k == key) {
+                Some(entry) => entry.1 += *qty,
+                None => leaving.push((key, *qty)),
+            }
+        }
+        for ((pid, lot, bin), qty) in &leaving {
             let product = self.get::<Product>(*pid).ok_or("A product of this transfer no longer exists")?;
             if product.kind == ProductKind::Service {
                 return Err(format!("{} is a service and is not kept in stock", product.name));
             }
-            let have = self.stock_at(*pid, from);
+            let have = self.transfer_stock(*pid, from, lot, bin);
             if have + 1e-6 < *qty {
-                return Err(format!("Not enough {} in {}: need {qty}, have {have} {}", product.name, self.place_name(from), product.unit));
+                let lot = if lot.is_empty() { String::new() } else { format!(", lot {lot}") };
+                let bin = if bin.is_empty() { String::new() } else { format!(", bin {bin}") };
+                return Err(format!("Not enough {}{lot} in {}{bin}: need {qty}, have {have} {}", product.name, self.place_name(from), product.unit));
             }
         }
-        for (pid, qty) in quantities {
+        for ((pid, lot, from_bin, to_bin), qty) in quantities {
             let cost = self.get::<Product>(pid).map_or(0.0, |p| p.cost_price);
+            let expiry_date = self.lot_expiry(pid, &lot);
             for (warehouse_id, quantity) in [(from, -qty), (to, qty)] {
                 self.add(StockMove {
                     date: ctx.today.clone(),
@@ -246,6 +313,9 @@ impl Database {
                     unit_cost: cost,
                     kind: MoveKind::Transfer,
                     reference: t.number.clone(),
+                    lot: lot.clone(),
+                    expiry_date: expiry_date.clone(),
+                    bin: bin_at(warehouse_id, &from_bin, &to_bin),
                     ..Default::default()
                 });
             }
@@ -323,7 +393,8 @@ impl Database {
                     date: ctx.today.clone(),
                     from_warehouse_id: t.to_warehouse_id,
                     to_warehouse_id: t.from_warehouse_id,
-                    lines: t.lines.clone(),
+                    // Back from the bins the goods went into, to those they came from.
+                    lines: t.lines.iter().map(|l| TransferLine { from_bin: l.to_bin.clone(), to_bin: l.from_bin.clone(), ..l.clone() }).collect(),
                     notes: format!("Reverses {}", t.number),
                     ..Default::default()
                 };

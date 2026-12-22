@@ -235,7 +235,7 @@ impl Seeder {
         // transfer some stock to the east hub
         let date = self.d(6, 12);
         let sent = [("BULB-E27", 20.0), ("LAMP-MINI", 10.0)];
-        let lines: Vec<TransferLine> = sent.iter().map(|(sku, qty)| TransferLine { product_id: self.pid(sku), quantity: *qty }).collect();
+        let lines: Vec<TransferLine> = sent.iter().map(|(sku, qty)| TransferLine { product_id: self.pid(sku), quantity: *qty, ..Default::default() }).collect();
         let transfer = self.db.add(Transfer {
             date: date.clone(),
             from_warehouse_id: wh1,
@@ -617,7 +617,7 @@ impl Seeder {
         };
         if complete {
             self.run(&date, Command::StartWorkOrder { id });
-            self.run(&date, Command::CompleteWorkOrder { id });
+            self.run(&date, Command::CompleteWorkOrder { id, at_standard: false });
         }
     }
 

@@ -1229,6 +1229,9 @@ td.neg, .num.neg { color: var(--red); font-weight: 600; }
 .wh-pkgs { display: flex; flex-wrap: wrap; gap: 6px; }
 .wh-pkg { min-width: 44px; min-height: 44px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 17px; font-weight: 700; cursor: pointer; }
 .wh-pkg.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+.wh-pkg-qty { display: flex; flex-direction: column; gap: 2px; width: 96px; font-size: 13px; color: var(--text-2); }
+.wh-pkg-qty .wh-input { width: 100%; }
+.wh-warn { color: var(--red-ink); font-weight: 700; }
 .wh-package { padding: 10px 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
 .wh-package > strong { flex-basis: 100%; }
 /* Shipping labels and packing slip: printed only. */

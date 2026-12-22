@@ -431,20 +431,46 @@ pub struct DateMark {
     pub keep_till: String,
 }
 
-/// The workflow rules of the company, and what they did. Only the rules
-/// are edited in the settings; the rest is kept by the engine.
+/// The workflow rules of the company (in the settings, edited by
+/// administrators). What the rules did is kept apart: [`WorkflowState`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkflowSettings {
     pub rules: Vec<WorkflowRule>,
+    /// The last number given to a rule.
+    pub last_rule: u32,
+}
+
+/// What the workflow rules did, kept by the engine on its own
+/// ([`Database::workflow_state`], stored apart from the settings): running a
+/// rule does not save the settings again, and an administrator's save of the
+/// settings never meets the rules' own writes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkflowState {
     pub log: Vec<RuleLogEntry>,
     pub notices: Vec<RuleNotice>,
     pub fired: Vec<DateMark>,
     /// The last day the date rules were checked (`YYYY-MM-DD`).
     pub dates_checked: String,
-    /// The last number given to a log entry or notice, and to a rule.
+    /// The last number given to a log entry or notice.
     pub seq: u64,
-    pub last_rule: u32,
+}
+
+/// The parts of [`WorkflowState`] that older data kept in the settings.
+const STATE_KEYS: [&str; 5] = ["log", "notices", "fired", "dates_checked", "seq"];
+
+/// Older data (a data file, a backup, a stored settings row) kept what the
+/// rules did in the settings (`settings.workflows`): moved over to
+/// `workflow_state` when it is read, unless that is there already.
+pub(crate) fn lift_state(v: &mut Value) {
+    let Some(obj) = v.as_object_mut() else { return };
+    let Some(old) = obj.get_mut("settings").and_then(|s| s.get_mut("workflows")).and_then(Value::as_object_mut) else { return };
+    let moved: serde_json::Map<String, Value> = STATE_KEYS.iter().filter_map(|k| old.remove(*k).map(|x| (k.to_string(), x))).collect();
+    if moved.is_empty() || obj.get("workflow_state").is_some_and(|s| !s.is_null()) {
+        return;
+    }
+    obj.insert("workflow_state".into(), Value::Object(moved));
 }
 
 /// An e-mail a rule wrote, for a company server to send.
@@ -499,6 +525,45 @@ pub fn rule_kinds() -> Vec<EntityKind> {
 pub fn status_field(kind: EntityKind) -> Option<&'static str> {
     let fields = schema(kind);
     ["status", "stage"].into_iter().find(|k| fields.iter().any(|f| f.key == *k))
+}
+
+/// The statuses (or stages) a record of `kind` can have, as stored: what a
+/// status trigger can wait for. Empty: it has no status.
+pub fn statuses_of(kind: EntityKind) -> Vec<&'static str> {
+    use EntityKind as E;
+    let all: &'static [&'static str] = match kind {
+        E::SalesOrder => OrderStatus::ALL,
+        E::PurchaseOrder => PoStatus::ALL,
+        E::Transfer => TransferStatus::ALL,
+        E::Delivery | E::Receipt => ShipStatus::ALL,
+        E::StockCount => CountStatus::ALL,
+        E::WorkOrder | E::MaintenanceOrder => WoStatus::ALL,
+        E::JournalEntry => DocStatus::ALL,
+        E::Invoice | E::Bill => InvoiceStatus::ALL,
+        E::LeaveRequest | E::ExpenseClaim | E::TimeEntry => Approval::ALL,
+        E::Offer => OfferStatus::ALL,
+        E::BankTransaction => BankStatus::ALL,
+        E::ReturnOrder => ReturnStatus::ALL,
+        E::Contract => ContractStatus::ALL,
+        E::Requisition => ReqStatus::ALL,
+        E::Rfq => RfqStatus::ALL,
+        E::VendorQuote => QuoteStatus::ALL,
+        E::Inspection => InspectionStatus::ALL,
+        // Its form offers fewer (a lead is converted by its own button).
+        E::Lead => LeadStatus::ALL,
+        _ => {
+            let Some(key) = status_field(kind) else { return Vec::new() };
+            return schema(kind)
+                .into_iter()
+                .find(|f| f.key == key)
+                .map(|f| match f.kind {
+                    FieldKind::Select(options) => options.to_vec(),
+                    _ => Vec::new(),
+                })
+                .unwrap_or_default();
+        }
+    };
+    all.to_vec()
 }
 
 fn settable_schema(kind: EntityKind, key: &str, fk: &FieldKind) -> bool {
@@ -877,6 +942,10 @@ fn check_rule(s: &Settings, db: &Database, r: &WorkflowRule) -> Result<(), Strin
             if r.value.trim().is_empty() {
                 return Err("Choose the status that starts the rule".into());
             }
+            let statuses = statuses_of(r.kind);
+            if !statuses.is_empty() && !statuses.iter().any(|x| *x == r.value.trim()) {
+                return Err(format!("'{}' is not a status of {}: choose one of {}", r.value.trim(), meta(r.kind).plural.to_lowercase(), statuses.join(", ")));
+            }
         }
         RuleTrigger::DateAhead | RuleTrigger::DatePast => {
             if !field(&r.field).is_some_and(|f| f.date && !f.derived) {
@@ -960,19 +1029,25 @@ fn check_rule(s: &Settings, db: &Database, r: &WorkflowRule) -> Result<(), Strin
 }
 
 /// The rules of the settings an administrator saves (`s`, its fields of your
-/// own already settled): checked, numbered, their versions raised where they
-/// changed (noted in the rule log), and what the engine keeps (the log, the
-/// notices, the dates acted on) kept as it is.
-pub(crate) fn settle(s: &mut Settings, old: &Settings, db: &Database, now: &str) -> Result<(), String> {
+/// own already settled; `db` holds the settings before): checked, numbered,
+/// their versions raised where they changed. The changes are noted in the
+/// rule log of `db`; what the rules did stays as it is.
+pub(crate) fn settle(s: &mut Settings, db: &mut Database, now: &str) -> Result<(), String> {
     let mut rules = std::mem::take(&mut s.workflows.rules);
     if rules.len() > MAX_RULES {
         return Err(format!("A company can have at most {MAX_RULES} workflow rules"));
     }
     for r in &mut rules {
         r.name = r.name.trim().to_string();
+        // A status as stored, however it was typed.
+        if r.trigger == RuleTrigger::StatusChanged {
+            if let Some(known) = statuses_of(r.kind).into_iter().find(|x| x.eq_ignore_ascii_case(r.value.trim())) {
+                r.value = known.to_string();
+            }
+        }
         check_rule(s, db, r).map_err(|e| format!("Workflow rule '{}': {e}", r.name))?;
     }
-    let was = &old.workflows;
+    let was = &db.settings.workflows;
     let mut last = was.last_rule.max(was.rules.iter().map(|r| r.id).max().unwrap_or(0));
     let mut seen = HashSet::new();
     let mut notes: Vec<(u32, String, u32, String)> = Vec::new();
@@ -1002,34 +1077,23 @@ pub(crate) fn settle(s: &mut Settings, old: &Settings, db: &Database, now: &str)
     for o in was.rules.iter().filter(|o| !seen.contains(&o.id)) {
         notes.push((o.id, o.name.clone(), o.version, "Rule removed".into()));
     }
-    let mut kept = was.clone();
-    kept.rules = rules;
-    kept.last_rule = last;
-    kept.fired.retain(|m| seen.contains(&m.rule));
+    s.workflows = WorkflowSettings { rules, last_rule: last };
+    let state = &mut db.workflow_state;
+    state.fired.retain(|m| seen.contains(&m.rule));
     for (rule, rule_name, version, message) in notes {
-        log(&mut kept, RuleLogEntry { when: now.to_string(), rule, rule_name, version, ok: true, message, ..Default::default() });
+        log(state, RuleLogEntry { when: now.to_string(), rule, rule_name, version, ok: true, message, ..Default::default() });
     }
-    s.workflows = kept;
     Ok(())
 }
 
-/// Did the settings change in a way an administrator edits (not only what
-/// the rules did: their log and notices)? A company server refuses to save
-/// settings over a colleague's newer ones, not over what rules wrote.
+/// Did an administrator edit the settings? (What the rules did is no longer
+/// part of them: see [`WorkflowState`].) A company server refuses to save
+/// settings over a colleague's newer ones.
 pub fn settings_edited(before: &Settings, after: &Settings) -> bool {
-    if before == after {
-        return false;
-    }
-    if before.workflows.rules != after.workflows.rules {
-        return true;
-    }
-    let (mut a, mut b) = (before.clone(), after.clone());
-    a.workflows = WorkflowSettings::default();
-    b.workflows = WorkflowSettings::default();
-    a != b
+    before != after
 }
 
-fn log(w: &mut WorkflowSettings, mut entry: RuleLogEntry) {
+fn log(w: &mut WorkflowState, mut entry: RuleLogEntry) {
     w.seq += 1;
     entry.seq = w.seq;
     w.log.push(entry);
@@ -1152,7 +1216,12 @@ impl RuleAction {
 /// `{field}` in a text replaced by the record's value, `{record}` by its
 /// name, `{rule}` by the rule's name and `{today}` by the date. Unknown
 /// names stay as they are.
-fn fill(db: &Database, t: &Target, rule: &WorkflowRule, today: &str, text: &str) -> String {
+/// Fill the placeholders of `text`. For an e-mail that leaves the company
+/// (`outside`: to the record's contact, whose address staff can change),
+/// fields of linked records and fields of your own kept to some roles stay
+/// unfilled, so a rule never mails out what the person who changed the
+/// record could not see.
+fn fill(db: &Database, t: &Target, rule: &WorkflowRule, today: &str, text: &str, outside: bool) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find('{') {
@@ -1168,6 +1237,7 @@ fn fill(db: &Database, t: &Target, rule: &WorkflowRule, today: &str, text: &str)
             "record" => Some(t.title.clone()),
             "rule" => Some(rule.name.clone()),
             "today" => Some(today.to_string()),
+            _ if known && outside && kept_inside(db, t.kind, name) => None,
             _ if known => {
                 let v = read_field(db, t.kind, t.v, name);
                 (!v.is_null() || t.v.get(name).is_some()).then(|| value_text(&v))
@@ -1186,6 +1256,14 @@ fn fill(db: &Database, t: &Target, rule: &WorkflowRule, today: &str, text: &str)
     }
     out.push_str(rest);
     out
+}
+
+/// Is `name` a field an e-mail to the record's contact must not show?
+fn kept_inside(db: &Database, kind: EntityKind, name: &str) -> bool {
+    match name.strip_prefix(CHANGE_PREFIX) {
+        Some(key) => db.settings.custom_fields_of(kind).any(|f| f.key == key && !f.roles.is_empty()),
+        None => name.contains('.'),
+    }
 }
 
 /// The user who owns a record: its owner or salesperson, whoever asked for
@@ -1246,9 +1324,10 @@ fn recipients(db: &Database, a: &RuleAction, t: &Target) -> Result<Vec<Id>, Stri
 fn perform(db: &mut Database, ctx: &Ctx, rule: &WorkflowRule, a: &RuleAction, t: &Target, fx: &mut Effects) -> Result<(), String> {
     let today = ctx.today.as_str();
     let what = format!("{} {}", meta(t.kind).singular, t.title);
+    let outside = matches!(a.action, ActionKind::SendEmail) && matches!(a.recipient, Recipient::Contact);
     let subject = match a.subject.trim() {
         "" => format!("{}: {what}", rule.name),
-        s => fill(db, t, rule, today, s),
+        s => fill(db, t, rule, today, s, outside),
     };
     match a.action {
         ActionKind::Notify => {
@@ -1257,7 +1336,7 @@ fn perform(db: &mut Database, ctx: &Ctx, rule: &WorkflowRule, a: &RuleAction, t:
             fx.notices.push(RuleNotice {
                 users,
                 title: subject,
-                detail: fill(db, t, rule, today, &a.text),
+                detail: fill(db, t, rule, today, &a.text, outside),
                 day: today.to_string(),
                 record_kind: Some(t.kind),
                 record: t.id,
@@ -1270,7 +1349,7 @@ fn perform(db: &mut Database, ctx: &Ctx, rule: &WorkflowRule, a: &RuleAction, t:
             let due = add_days(today, a.days as i64);
             let link = |k: EntityKind, field: &str| if t.kind == k { Some(t.id) } else { t.v.get(field).and_then(Value::as_u64) };
             let note = format!("From the workflow rule '{}' on {what}.", rule.name);
-            let notes = match fill(db, t, rule, today, &a.text) {
+            let notes = match fill(db, t, rule, today, &a.text, outside) {
                 text if text.trim().is_empty() => note,
                 text => format!("{text}\n\n{note}"),
             };
@@ -1325,7 +1404,7 @@ fn perform(db: &mut Database, ctx: &Ctx, rule: &WorkflowRule, a: &RuleAction, t:
                 }
             };
             mail_addresses(&to)?;
-            let mut body = fill(db, t, rule, today, &a.text);
+            let mut body = fill(db, t, rule, today, &a.text, outside);
             let signature = db.settings.mail.signature.trim();
             if !signature.is_empty() {
                 body = format!("{}\n\n{signature}", body.trim_end());
@@ -1339,7 +1418,7 @@ fn perform(db: &mut Database, ctx: &Ctx, rule: &WorkflowRule, a: &RuleAction, t:
                 record_id: t.id,
                 author: RULE_USER.into(),
                 at: ctx.now.clone(),
-                body: fill(db, t, rule, today, &a.text),
+                body: fill(db, t, rule, today, &a.text, outside),
                 ..Default::default()
             };
             db.insert(comment)?;
@@ -1392,7 +1471,7 @@ fn run_on(db: &mut Database, ctx: &Ctx, journal: &mut Journal, rule: &WorkflowRu
         Ok((fx, changes)) => {
             journal.absorb(changes);
             let message = fx.done.join("; ");
-            let w = &mut db.settings.workflows;
+            let w = &mut db.workflow_state;
             for mut n in fx.notices {
                 w.seq += 1;
                 n.seq = w.seq;
@@ -1424,7 +1503,7 @@ fn run_on(db: &mut Database, ctx: &Ctx, journal: &mut Journal, rule: &WorkflowRu
             true
         }
         Err(e) => {
-            log(&mut db.settings.workflows, entry(false, e));
+            log(&mut db.workflow_state, entry(false, e));
             false
         }
     }
@@ -1481,7 +1560,7 @@ pub(crate) fn after_command(db: &mut Database, ctx: &Ctx, journal: &mut Journal,
             }
             if left > 0 {
                 let message = format!("{left} more record(s) were left out: a rule acts on at most {MAX_RECORDS_PER_RULE} records at a time");
-                log(&mut db.settings.workflows, RuleLogEntry { when: ctx.now.clone(), rule: rule.id, rule_name: rule.name.clone(), version: rule.version, ok: false, message, ..Default::default() });
+                log(&mut db.workflow_state, RuleLogEntry { when: ctx.now.clone(), rule: rule.id, rule_name: rule.name.clone(), version: rule.version, ok: false, message, ..Default::default() });
             }
         }
     }
@@ -1501,7 +1580,7 @@ fn run_dates(db: &mut Database, ctx: &Ctx, journal: &mut Journal, date: &str, dr
     let rules: Vec<WorkflowRule> = db.settings.workflows.rules.iter().filter(|r| r.active && r.trigger.is_date()).cloned().collect();
     let ids: HashSet<u32> = db.settings.workflows.rules.iter().map(|r| r.id).collect();
     // Marks of records whose window closed, or of rules that are gone.
-    db.settings.workflows.fired.retain(|m| ids.contains(&m.rule) && m.keep_till.as_str() >= date);
+    db.workflow_state.fired.retain(|m| ids.contains(&m.rule) && m.keep_till.as_str() >= date);
     let (mut acted, mut failed, mut left) = (0usize, 0usize, 0usize);
     for rule in &rules {
         let n = rule.days as i64;
@@ -1521,7 +1600,7 @@ fn run_dates(db: &mut Database, ctx: &Ctx, journal: &mut Journal, date: &str, dr
             .collect());
         let mut count = 0usize;
         for (id, v, day, keep_till) in due {
-            let w = &db.settings.workflows;
+            let w = &db.workflow_state;
             if w.fired.iter().any(|m| m.rule == rule.id && m.record == id && m.day == day) || !rule.applies(db, rule.kind, &v) {
                 continue;
             }
@@ -1537,12 +1616,12 @@ fn run_dates(db: &mut Database, ctx: &Ctx, journal: &mut Journal, date: &str, dr
                 failed += 1;
             }
             // Once per date, also when it failed (the log says why).
-            db.settings.workflows.fired.push(DateMark { rule: rule.id, record: id, day, keep_till });
+            db.workflow_state.fired.push(DateMark { rule: rule.id, record: id, day, keep_till });
         }
     }
     if left > 0 {
         let message = format!("{left} more record(s) were left out: a rule acts on at most {MAX_RECORDS_PER_RULE} records at a time; they follow tomorrow");
-        log(&mut db.settings.workflows, RuleLogEntry { when: ctx.now.clone(), ok: false, message, ..Default::default() });
+        log(&mut db.workflow_state, RuleLogEntry { when: ctx.now.clone(), ok: false, message, ..Default::default() });
     }
     match (acted, failed) {
         (0, 0) => format!("Date rules checked for {date}: no record is due"),
@@ -1568,16 +1647,15 @@ impl Database {
         if !self.settings.workflows.rules.iter().any(|r| r.active && r.trigger.is_date()) {
             return Err("No workflow rule waits for a date".into());
         }
-        if self.settings.workflows.dates_checked.as_str() < day.as_str() {
-            self.settings.workflows.dates_checked = day.clone();
+        if self.workflow_state.dates_checked.as_str() < day.as_str() {
+            self.workflow_state.dates_checked = day.clone();
         }
         Ok(Outcome::new(format!("Date rules checked for {day}"), None, None))
     }
 
     /// Are there active date rules that were not checked on `today` yet?
     pub fn date_rules_due(&self, today: &str) -> bool {
-        let w = &self.settings.workflows;
-        w.rules.iter().any(|r| r.active && r.trigger.is_date()) && w.dates_checked.as_str() < today
+        self.settings.workflows.rules.iter().any(|r| r.active && r.trigger.is_date()) && self.workflow_state.dates_checked.as_str() < today
     }
 
     /// The e-mails the rules of the last command wrote (taken out, for a
@@ -1654,8 +1732,7 @@ impl Database {
 pub(crate) fn notices_for(db: &Database, user: &User, today: &str) -> Vec<Notice> {
     let since = add_days(today, -NOTICE_DAYS);
     let mut out: Vec<Notice> = db
-        .settings
-        .workflows
+        .workflow_state
         .notices
         .iter()
         .filter(|n| n.users.contains(&user.id) && n.day.as_str() >= since.as_str() && n.day.as_str() <= today)
@@ -1679,11 +1756,12 @@ pub(crate) fn notices_for(db: &Database, user: &User, today: &str) -> Vec<Notice
 
 /// What `user` gets of the rules: administrators everything, others only
 /// their own notices (without the other people they went to).
-pub(crate) fn view(w: &mut WorkflowSettings, user: &User) {
+pub(crate) fn view(d: &mut Database, user: &User) {
     if user.role == Role::Admin {
         return;
     }
-    w.rules.clear();
+    d.settings.workflows.rules.clear();
+    let w = &mut d.workflow_state;
     w.log.clear();
     w.fired.clear();
     w.notices.retain(|n| n.users.contains(&user.id));
@@ -1695,6 +1773,22 @@ pub(crate) fn view(w: &mut WorkflowSettings, user: &User) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mail_to_a_contact_leaves_linked_and_kept_fields_out() {
+        let mut db = Database::default();
+        db.settings.custom_fields.push(crate::custom_fields::CustomField {
+            kind: EntityKind::Invoice,
+            key: "margin".into(),
+            label: "Margin".into(),
+            roles: vec![Role::Accountant],
+            ..Default::default()
+        });
+        assert!(kept_inside(&db, EntityKind::Invoice, "customer_id.credit_limit"));
+        assert!(kept_inside(&db, EntityKind::Invoice, "custom.margin"));
+        assert!(!kept_inside(&db, EntityKind::Invoice, "custom.other"));
+        assert!(!kept_inside(&db, EntityKind::Invoice, "number"));
+    }
 
     #[test]
     fn comparisons_read_numbers_dates_choices_and_yes_no() {

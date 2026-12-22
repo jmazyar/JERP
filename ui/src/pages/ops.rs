@@ -58,10 +58,15 @@ pub fn BankPage() -> impl IntoView {
                 {move || {
                     let s = summary.get();
                     let cur = st.currency();
+                    // One total per currency: lines of accounts in other currencies are never added in.
+                    let mut open = format!("{} in · {} out", fmt::money(s.unmatched_in, &cur), fmt::money(s.unmatched_out, &cur));
+                    for o in &s.unmatched_other {
+                        open.push_str(&format!("; {} in · {} out", fmt::money(o.money_in, &o.currency), fmt::money(o.money_out, &o.currency)));
+                    }
                     view! {
                         <Kpi label="Bank balance (books)" value=fmt::money(s.book_balance, &cur) icon="landmark" tone="blue"/>
                         <Kpi label="Open statement lines" value=s.unmatched.to_string() icon="alert" tone={if s.unmatched > 0 { "amber" } else { "green" }}
-                            sub=format!("{} in · {} out", fmt::money(s.unmatched_in, &cur), fmt::money(s.unmatched_out, &cur))/>
+                            sub=open/>
                         <Kpi label="Statement lines" value=s.lines.to_string() icon="list" tone="violet"/>
                         <Kpi label="Payments not on a statement yet" value=s.open_payments.to_string() icon="wallet" tone="rose"/>
                     }

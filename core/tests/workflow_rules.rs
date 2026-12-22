@@ -105,7 +105,7 @@ fn todos_of(db: &Database, user: Id) -> Vec<Activity> {
 
 /// The rule log's entries about records (not about the rules being saved).
 fn runs(db: &Database) -> Vec<RuleLogEntry> {
-    db.settings.workflows.log.iter().filter(|e| e.record_kind.is_some()).cloned().collect()
+    db.workflow_state.log.iter().filter(|e| e.record_kind.is_some()).cloned().collect()
 }
 
 fn rule_notices(db: &Database, user: &User) -> Vec<Notice> {
@@ -376,7 +376,61 @@ fn others_see_neither_the_rules_nor_the_log() {
     let export = order(&mut db, "Fjord", 60_000.0);
     run(&mut db, "lukas", Command::ConfirmSalesOrder { id: export });
     let seen = db.view_for(Some(&user(&db, "lukas")));
-    assert!(seen.settings.workflows.rules.is_empty() && seen.settings.workflows.log.is_empty());
+    assert!(seen.settings.workflows.rules.is_empty() && seen.workflow_state.log.is_empty());
+    // Their own notices only.
+    assert!(seen.workflow_state.notices.iter().all(|n| n.users == vec![user(&db, "lukas").id]));
     let admin = db.view_for(Some(&user(&db, "admin")));
     assert_eq!(admin.settings.workflows.rules.len(), 1);
+}
+
+#[test]
+fn a_status_trigger_waits_for_a_real_status() {
+    let mut db = demo();
+    assert!(statuses_of(EntityKind::SalesOrder).contains(&"Confirmed"));
+    assert!(statuses_of(EntityKind::Lead).contains(&"Converted"), "also the statuses set by buttons");
+    assert!(statuses_of(EntityKind::Opportunity).len() > 1, "stages count");
+    assert!(statuses_of(EntityKind::Customer).is_empty());
+    let mut rule = large_export_rule();
+    rule.value = "Shipped".into();
+    let mut settings = db.settings.clone();
+    settings.workflows.rules = vec![rule.clone()];
+    let why = refused(&mut db, "admin", Command::UpdateSettings { settings });
+    assert!(why.contains("not a status") && why.contains("Confirmed"), "{why}");
+    // Typed in another case: stored as the status is.
+    rule.value = "confirmed".into();
+    set_rules(&mut db, vec![rule]);
+    assert_eq!(db.settings.workflows.rules[0].value, "Confirmed");
+}
+
+#[test]
+fn what_rules_do_leaves_the_settings_alone() {
+    let mut db = demo();
+    set_rules(&mut db, vec![large_export_rule()]);
+    let settings = db.settings.clone();
+    let export = order(&mut db, "Fjord", 60_000.0);
+    run(&mut db, "lukas", Command::ConfirmSalesOrder { id: export });
+    assert_eq!(runs(&db).len(), 1);
+    assert!(!db.workflow_state.notices.is_empty());
+    assert!(!workflows::settings_edited(&settings, &db.settings), "a rule run is no edit of the settings");
+    assert_eq!(settings, db.settings);
+}
+
+#[test]
+fn older_data_with_the_rule_log_in_the_settings_still_loads() {
+    let mut db = demo();
+    set_rules(&mut db, vec![large_export_rule()]);
+    let export = order(&mut db, "Fjord", 60_000.0);
+    run(&mut db, "lukas", Command::ConfirmSalesOrder { id: export });
+    let state = db.workflow_state.clone();
+    // As older versions stored it: the log, notices and dates in the settings.
+    let mut v = serde_json::to_value(&db).unwrap();
+    let old = v.as_object_mut().unwrap().remove("workflow_state").unwrap();
+    for (k, x) in old.as_object().unwrap() {
+        v["settings"]["workflows"][k] = x.clone();
+    }
+    let back = Database::from_value(v).unwrap();
+    assert_eq!(back.workflow_state, state);
+    assert_eq!(back.settings.workflows.rules, db.settings.workflows.rules);
+    let saved = serde_json::to_value(&back).unwrap();
+    assert!(saved["settings"]["workflows"].get("log").is_none(), "not kept twice");
 }

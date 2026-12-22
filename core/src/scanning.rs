@@ -255,7 +255,7 @@ impl Database {
 
     /// The document with this number.
     pub fn document_by_number(&self, number: &str) -> Option<(EntityKind, Id)> {
-        fn by_number<'a>(n: &str, mut list: impl Iterator<Item = (Id, &'a str)>) -> Option<Id> {
+        fn by_number<'a, I: Iterator<Item = (Id, &'a str)>>(n: &str, mut list: I) -> Option<Id> {
             list.find(|(_, x)| same(x, n)).map(|(id, _)| id)
         }
         let n = number.trim();
@@ -748,7 +748,8 @@ impl Database {
     }
 
     /// A transfer of the scanned goods, done at once (or shipped, when
-    /// transfers are shipped and received).
+    /// transfers are shipped and received). Like putting away, each line
+    /// names its lot (or serial numbers) and the bins it leaves and goes into.
     fn transfer_now(&mut self, ctx: &Ctx, from: Id, to: Id, lines: Vec<TransferLine>) -> Result<Outcome, String> {
         if from == to {
             return Err("Choose another warehouse to move the goods to".into());
@@ -759,6 +760,12 @@ impl Database {
         }
         for l in &lines {
             check_quantity(l.quantity, false)?;
+            bin_text(&l.from_bin)?;
+            bin_text(&l.to_bin)?;
+            let product = l.product_id.and_then(|p| self.get::<Product>(p)).ok_or("A scanned product no longer exists")?;
+            if product.tracking != Tracking::None && l.lot.trim().is_empty() {
+                return Err(format!("{}: scan the lot or serial number to move", product.name));
+            }
         }
         let id = self.insert(Transfer { date: ctx.today.clone(), from_warehouse_id: Some(from), to_warehouse_id: Some(to), lines, notes: "Warehouse mode".into(), ..Default::default() })?;
         if self.settings.transfers_in_transit {

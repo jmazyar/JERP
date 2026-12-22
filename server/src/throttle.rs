@@ -17,10 +17,11 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
+use jerp_core::{Command, Module, PortalAction, SupplierAction, User};
 
 const WINDOW: Duration = Duration::from_secs(15 * 60);
 const PER_ADDRESS: u32 = 10;
@@ -176,6 +177,35 @@ impl Invitations {
     }
 }
 
+/// Portal accounts made by inviting a person (the engine's `Invite` of the
+/// customer and of the supplier portal), per staff member and per customer,
+/// and per staff member and per vendor: the same limits as the links, so
+/// that nobody fills the users list (and, with the links that follow, the
+/// mailboxes) by the hundred. The engine also caps the accounts of one
+/// customer or vendor (`jerp_core::portal::MAX_ACCOUNTS`).
+static CUSTOMER_ACCOUNTS: LazyLock<Invitations> = LazyLock::new(Invitations::default);
+static SUPPLIER_ACCOUNTS: LazyLock<Invitations> = LazyLock::new(Invitations::default);
+
+/// Count an invitation `cmd` of `staff` makes (other commands pass). `Err`:
+/// too many lately, with what to tell the staff member. Only those who may
+/// invite are counted: the engine refuses everybody else, who must not use
+/// up the invitations of a customer or vendor (and so keep staff from
+/// inviting its people).
+pub fn account_invitation(staff: &User, cmd: &Command) -> Result<(), String> {
+    if staff.role.is_portal() {
+        return Ok(());
+    }
+    match cmd {
+        Command::Portal { action: PortalAction::Invite { customer_id, .. } } if staff.role.can(Module::Sales) => {
+            CUSTOMER_ACCOUNTS.attempt(staff.id, *customer_id)
+        }
+        Command::SupplierPortal { action: SupplierAction::Invite { vendor_id, .. } } if staff.role.can(Module::Purchasing) => {
+            SUPPLIER_ACCOUNTS.attempt(staff.id, *vendor_id).map_err(|msg| msg.replace("This customer", "This vendor"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Who is asking. Behind the HTTPS front door (a proxy on a private address)
 /// it is the last address in `X-Forwarded-For`, the one the proxy itself saw;
 /// from anywhere else that header proves nothing and is ignored.
@@ -198,6 +228,7 @@ pub fn client_address(peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jerp_core::Role;
 
     fn ip(n: u8) -> IpAddr {
         IpAddr::from([203, 0, 113, n])
@@ -263,6 +294,23 @@ mod tests {
         let e = i.attempt(2, 999).unwrap_err();
         assert!(e.starts_with("You have sent"), "{e}");
         assert!(i.attempt(3, 999).is_ok(), "others are not affected");
+    }
+
+    #[test]
+    fn portal_accounts_made_are_limited_too() {
+        let invite = |vendor: jerp_core::Id| Command::SupplierPortal { action: SupplierAction::Invite { vendor_id: vendor, name: String::new(), email: String::new() } };
+        let staff = |id: jerp_core::Id, role: Role| User { id, role, ..Default::default() };
+        // Those who may not invite are refused by the engine, and use up nothing.
+        for _ in 0..2 * INVITES_PER_CUSTOMER {
+            assert!(account_invitation(&staff(40, Role::Supplier), &invite(9_001)).is_ok());
+            assert!(account_invitation(&staff(40, Role::Sales), &invite(9_001)).is_ok());
+        }
+        for _ in 0..INVITES_PER_CUSTOMER {
+            assert!(account_invitation(&staff(41, Role::Purchasing), &invite(9_001)).is_ok());
+        }
+        let e = account_invitation(&staff(42, Role::Purchasing), &invite(9_001)).unwrap_err();
+        assert!(e.starts_with("This vendor"), "{e}");
+        assert!(account_invitation(&staff(42, Role::Purchasing), &Command::AutoReconcile).is_ok(), "other commands pass");
     }
 
     #[test]

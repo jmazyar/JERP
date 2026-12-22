@@ -2,7 +2,7 @@
 //! settling a statement line against several invoices and bills, the
 //! payment run (SEPA credit transfer), direct debits and the dunning run.
 
-use jerp_core::{BankStatus, Command, CsvProfile, FinanceAction, Id, ItemRest, LineRest, SettleItem, StatementFormat};
+use jerp_core::{BankStatus, BankTransaction, Command, CsvProfile, FinanceAction, Id, ItemRest, LineRest, SettleItem, StatementFormat};
 use leptos::prelude::*;
 
 use crate::api;
@@ -192,7 +192,14 @@ pub fn SettleLine(show: RwSignal<bool>) -> impl IntoView {
             d.bank_transactions
                 .iter()
                 .filter(|t| t.status == BankStatus::Unmatched)
-                .map(|t| (t.id, format!("{} · {} · {}", t.date, fmt::num(t.amount), if t.counterparty.is_empty() { &t.description } else { &t.counterparty })))
+                .map(|t| {
+                    // Of an account in another currency: with its currency.
+                    let amount = match d.bank_currency(&t.bank_account) {
+                        c if c.is_empty() => fmt::num(t.amount),
+                        c => format!("{} {c}", fmt::num(t.amount)),
+                    };
+                    (t.id, format!("{} · {amount} · {}", t.date, if t.counterparty.is_empty() { &t.description } else { &t.counterparty }))
+                })
                 .collect::<Vec<_>>()
         })
     });
@@ -234,6 +241,8 @@ pub fn SettleLine(show: RwSignal<bool>) -> impl IntoView {
         if list.is_empty() {
             return view! { <p class="muted small pad">"No open invoice or bill fits this line. Book its amount as fees, to an account, as customer credit or to suspense below."</p> }.into_any();
         }
+        // A line of an account in another currency is in that currency, as are the documents it pays.
+        let line_currency = line.get_untracked().map(|id| st.db.with_untracked(|d| d.get::<BankTransaction>(id).map(|t| d.bank_currency(&t.bank_account)).unwrap_or_default())).unwrap_or_default();
         list.into_iter()
             .map(|s| {
                 let key = format!("{:?}-{:?}", s.invoice_id, s.bill_id);
@@ -241,10 +250,19 @@ pub fn SettleLine(show: RwSignal<bool>) -> impl IntoView {
                 let k2 = key.clone();
                 let k3 = key.clone();
                 let is_on = move || ticked.with(|t| t.iter().any(|x| x.key == k1));
-                // A document in another currency is settled in full by what
-                // the bank booked: the amount is in the company's currency.
-                let default_amount = if s.currency.is_empty() { ((s.open - s.discount) * 100.0).round() / 100.0 } else { s.open_company };
-                let open_text = if s.currency.is_empty() { fmt::num(s.open) } else { format!("{} {} (≈ {} today)", fmt::num(s.open), s.currency, fmt::num(s.open_company)) };
+                // A document in another currency, from an account in the
+                // company's: settled in full by what the bank booked, the
+                // amount in the company's currency. From an account in the
+                // document's currency: as one in the company's, in that currency.
+                let same_currency = s.currency.is_empty() || s.currency.eq_ignore_ascii_case(&line_currency);
+                let default_amount = if same_currency { ((s.open - s.discount) * 100.0).round() / 100.0 } else { s.open_company };
+                let open_text = if s.currency.is_empty() {
+                    fmt::num(s.open)
+                } else if same_currency {
+                    format!("{} {}", fmt::num(s.open), s.currency)
+                } else {
+                    format!("{} {} (≈ {} {} today)", fmt::num(s.open), s.currency, fmt::num(s.open_company), st.currency())
+                };
                 let (invoice_id, bill_id) = (s.invoice_id, s.bill_id);
                 view! {
                     <tr>

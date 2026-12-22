@@ -78,6 +78,9 @@ impl Store {
     /// Read everything (checked like a data file).
     pub fn load(&mut self) -> Result<Database, String> {
         let meta: String = self.conn.query_row("SELECT value FROM meta WHERE key = 'core'", [], |r| r.get(0)).map_err(err)?;
+        // What the workflow rules did: not there in a file from before it had a row of its own.
+        let workflows: Option<String> =
+            self.conn.query_row("SELECT value FROM meta WHERE key = 'workflows'", [], |r| r.get(0)).optional().map_err(err)?;
         let rows: Vec<(String, Id, String)> = {
             let mut stmt = self.conn.prepare("SELECT kind, id, data FROM records").map_err(err)?;
             let it = stmt
@@ -93,9 +96,10 @@ impl Store {
             let it = stmt.query_map([AUDIT_IN_MEMORY], |r| Ok((r.get::<_, i64>(0)? as Id, r.get::<_, String>(1)?))).map_err(err)?;
             it.collect::<Result<_, _>>().map_err(err)?
         };
-        let snapshot = Snapshot::from_stored(&meta, &rows, audit.last().map(|(id, a)| (*id, a.as_str())));
-        let db = Database::from_rows(
+        let snapshot = Snapshot::from_stored(&meta, &rows, audit.last().map(|(id, a)| (*id, a.as_str()))).with_workflows(workflows.as_deref());
+        let db = Database::from_rows_with(
             &meta,
+            workflows.as_deref(),
             rows.into_iter().map(|(k, _, d)| (k, d)).collect(),
             audit.into_iter().map(|(_, a)| a).collect(),
         )?;
@@ -192,6 +196,12 @@ fn apply(conn: &mut Connection, ch: &Changes, files: FileChanges<'_>) -> Result<
             tx.execute(
                 "INSERT INTO meta (key, value) VALUES ('core', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
                 params![meta],
+            )?;
+        }
+        if let Some(workflows) = &ch.workflows {
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES ('workflows', ?1) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                params![workflows],
             )?;
         }
     }

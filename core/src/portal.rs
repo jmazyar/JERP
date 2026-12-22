@@ -6,7 +6,8 @@
 //!   belongs to). Sales staff invite a contact ([`PortalAction::Invite`]):
 //!   the account has no password until the contact chooses one with the link
 //!   the company server sends. Staff switch accounts off and on again
-//!   ([`PortalAction::SetAccess`]). The role opens no module, so every check
+//!   ([`PortalAction::SetAccess`]); a customer has at most [`MAX_ACCOUNTS`]
+//!   accounts. The role opens no module, so every check
 //!   of the staff side refuses it; on top of that, [`Database::authorize_portal`]
 //!   lets a portal account run nothing but the portal's own commands, a
 //!   change of its own password and of its own theme and date format.
@@ -213,6 +214,8 @@ pub(crate) fn guard_account(u: &mut User, old: Option<&User>) {
         Some(o) => {
             u.customer_id = o.customer_id;
             u.contact_id = o.contact_id;
+            // Only the portals' own commands count what an account sent.
+            u.portal_day = o.portal_day.clone();
             if o.role == Role::Customer {
                 u.role = Role::Customer;
             }
@@ -220,6 +223,40 @@ pub(crate) fn guard_account(u: &mut User, old: Option<&User>) {
         None => {
             u.customer_id = None;
             u.contact_id = None;
+            u.portal_day = PortalDay::default();
+        }
+    }
+}
+
+/// Most portal accounts one customer (or one vendor, in the supplier
+/// portal) has: invitations by the hundred would only fill the users list.
+pub const MAX_ACCOUNTS: usize = 50;
+
+/// What a portal account sent on one day: the count behind the portals'
+/// daily limits. Kept on the account ([`User::portal_day`]) and changed only
+/// by the portal command that is counted, so edits of staff (a case's
+/// origin, a note on a return, a deleted comment) do not change it, and
+/// taking a command back takes its count back with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PortalDay {
+    /// The day (`YYYY-MM-DD`).
+    pub date: String,
+    /// Requests and answers sent on it.
+    pub sent: u32,
+}
+
+impl PortalDay {
+    pub fn is_empty(&self) -> bool {
+        self.date.is_empty() && self.sent == 0
+    }
+
+    /// Sent on `today` (another day counts nothing).
+    pub fn on(&self, today: &str) -> u32 {
+        if self.date == today {
+            self.sent
+        } else {
+            0
         }
     }
 }
@@ -602,38 +639,35 @@ impl Database {
     }
 
     /// Requests (service requests, changes of details and returns) portal
-    /// account `user` sent on `today`: its customer's cases from the web for
-    /// its contact, and the returns it asked for. Several accounts of one
-    /// customer without a contact share the count of cases.
+    /// account `user` sent on `today`, as its own count says (see [`PortalDay`]).
     pub fn portal_requests_on(&self, user: &User, today: &str) -> usize {
-        let Some(customer) = self.portal_customer(user) else {
-            return 0;
-        };
-        let mine = Some(customer);
-        let note = return_note(&user.username);
-        let cases = self
-            .cases
-            .iter()
-            .filter(|x| x.customer_id == mine && x.origin == CaseOrigin::Web && x.contact_id == user.contact_id && x.opened_on == today)
-            .count();
-        let returns = self.return_orders.iter().filter(|r| r.customer_id == mine && r.date == today && r.notes == note).count();
-        cases + returns
+        self.get::<User>(user.id).unwrap_or(user).portal_day.on(today) as usize
+    }
+
+    /// Count one more of what portal account `user` sends today (`what`:
+    /// "requests", …); refused once it sent `most` already. The count is a
+    /// change of the command itself: refused or taken back, it goes too.
+    pub(crate) fn count_portal_day(&mut self, ctx: &Ctx, user: Id, most: u32, what: &str) -> Result<(), String> {
+        let u = self.get_mut::<User>(user).ok_or(REFUSED)?;
+        let sent = u.portal_day.on(&ctx.today);
+        if sent >= most {
+            return Err(format!("You have sent {most} {what} today, as many as the portal takes in a day. Please try again tomorrow, or call or e-mail us"));
+        }
+        u.portal_day = PortalDay { date: ctx.today.clone(), sent: sent + 1 };
+        Ok(())
     }
 
     /// A portal account sends at most the company's number of requests a
     /// day, so that nobody floods the company with cases and returns.
-    fn check_requests_today(&self, ctx: &Ctx, user: &User) -> Result<(), String> {
+    fn check_requests_today(&mut self, ctx: &Ctx, user: &User) -> Result<(), String> {
         let most = self.settings.sales.portal_requests_per_day.max(1);
-        if self.portal_requests_on(user, &ctx.today) >= most as usize {
-            return Err(format!("You have sent {most} requests today, as many as the portal takes in a day. Please try again tomorrow, or call or e-mail us"));
-        }
-        Ok(())
+        self.count_portal_day(ctx, user.id, most, "requests")
     }
 
     /// The salesperson to tell: of the document, else of the customer.
     fn salesperson(&self, owner: Option<Id>, customer: Id) -> Option<Id> {
         let staff = |id: &Id| self.get::<User>(*id).is_some_and(|u| u.active && u.role != Role::Customer);
-        owner.filter(&staff).or_else(|| self.get::<Customer>(customer).and_then(|c| c.owner_id).filter(&staff))
+        owner.filter(staff).or_else(|| self.get::<Customer>(customer).and_then(|c| c.owner_id).filter(staff))
     }
 
     /// A to-do for the salesperson: their notifications show it today.
@@ -773,6 +807,9 @@ impl Database {
     /// e-mails (or staff pass on).
     fn invite_to_portal(&mut self, customer_id: Id, contact_id: Option<Id>, name: &str, email: &str) -> Result<Outcome, String> {
         let customer = self.get::<Customer>(customer_id).ok_or("Customer not found")?.name.clone();
+        if self.portal_accounts(customer_id).len() >= MAX_ACCOUNTS {
+            return Err(format!("{customer} has {MAX_ACCOUNTS} portal accounts already. Switch one of them on again instead"));
+        }
         let contact = match contact_id {
             Some(c) => {
                 let contact = self.get::<Contact>(c).ok_or("Contact not found")?;

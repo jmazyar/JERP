@@ -33,10 +33,23 @@ pub struct BankSummary {
     pub book_balance: f64,
     pub lines: usize,
     pub unmatched: usize,
+    /// Money in and out on the open lines of the accounts in the company's currency.
     pub unmatched_in: f64,
     pub unmatched_out: f64,
+    /// The same of the accounts in other currencies, one row per currency.
+    #[serde(default)]
+    pub unmatched_other: Vec<UnmatchedTotal>,
     /// Payments in the books that no statement line has confirmed yet.
     pub open_payments: usize,
+}
+
+/// Open statement lines of the bank accounts in one other currency.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UnmatchedTotal {
+    pub currency: String,
+    pub lines: usize,
+    pub money_in: f64,
+    pub money_out: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -569,12 +582,29 @@ impl Database {
     pub fn bank_summary(&self) -> BankSummary {
         let taken = self.matched_payments();
         let open: Vec<&BankTransaction> = self.bank_transactions.iter().filter(|t| t.status == BankStatus::Unmatched).collect();
+        // Amounts of different currencies are never added up: one total per currency.
+        let mut by_currency: Vec<(String, Vec<f64>)> = Vec::new();
+        for t in &open {
+            let c = self.bank_currency(&t.bank_account);
+            match by_currency.iter_mut().find(|(x, _)| *x == c) {
+                Some((_, v)) => v.push(t.amount),
+                None => by_currency.push((c, vec![t.amount])),
+            }
+        }
+        by_currency.sort_by(|a, b| a.0.cmp(&b.0));
+        let total = |v: &[f64], money_in: bool| round2(v.iter().filter(|a| (**a > 0.0) == money_in).map(|a| a.abs()).sum_exact());
+        let own = by_currency.iter().find(|(c, _)| c.is_empty()).map(|(_, v)| v.as_slice()).unwrap_or_default();
         BankSummary {
             book_balance: self.cash_balance(),
             lines: self.bank_transactions.len(),
             unmatched: open.len(),
-            unmatched_in: round2(open.iter().filter(|t| t.amount > 0.0).map(|t| t.amount).sum_exact()),
-            unmatched_out: round2(open.iter().filter(|t| t.amount < 0.0).map(|t| -t.amount).sum_exact()),
+            unmatched_in: total(own, true),
+            unmatched_out: total(own, false),
+            unmatched_other: by_currency
+                .iter()
+                .filter(|(c, _)| !c.is_empty())
+                .map(|(c, v)| UnmatchedTotal { currency: c.clone(), lines: v.len(), money_in: total(v.as_slice(), true), money_out: total(v.as_slice(), false) })
+                .collect(),
             open_payments: self.payments.iter().filter(|p| p.is_bank() && !taken.contains(&p.id)).count(),
         }
     }

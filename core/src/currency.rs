@@ -30,6 +30,9 @@ use crate::util::*;
 /// The source of the entries of a revaluation (and their reversals).
 pub const REVALUATION_SOURCE: &str = "Revaluation";
 
+/// The memo of a revaluation of the bank accounts in other currencies (it is not reversed).
+const BANK_REVALUATION: &str = "Revaluation of bank accounts in other currencies";
+
 /// An exchange rate of a day.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -424,8 +427,13 @@ impl Database {
     /// of `date` (empty: today) and post the difference to their booked value
     /// as unrealized exchange gains and losses; the entry is reversed on the
     /// next day. Bank accounts in other currencies are valued at that rate
-    /// too: the difference to their balance in the books is a realized gain
-    /// or loss and stays (see [`crate::fx_bank`]). Once per date.
+    /// too: the difference to their balance in the books is a valuation gain
+    /// or loss on the same unrealized accounts, but it stays (it is not
+    /// reversed), because money leaving such an account is booked at the
+    /// rate of its day, not at the value the books carry: without the
+    /// revaluation staying, an account with no money left could keep a
+    /// balance in the company's currency. See [`crate::fx_bank`]. Once per
+    /// date; bank accounts not before a date they were revalued on.
     pub(crate) fn revalue_open_items(&mut self, ctx: &Ctx, date: &str) -> Result<Outcome, String> {
         let date = match date.trim() {
             "" => ctx.today.clone(),
@@ -465,7 +473,21 @@ impl Database {
                 }
             }
         }
-        let bank = self.bank_revaluation(&date)?;
+        // The bank accounts' revaluations stay: once one is booked, an earlier
+        // date would count the difference twice.
+        let later = self
+            .journal_entries
+            .iter()
+            .filter(|j| j.counts() && j.source == REVALUATION_SOURCE && j.memo.starts_with(BANK_REVALUATION) && j.date.as_str() > date.as_str())
+            .map(|j| j.date.clone())
+            .max();
+        let bank = match &later {
+            Some(_) => crate::fx_bank::BankRevaluation::default(),
+            None => self.bank_revaluation(&date)?,
+        };
+        if let Some(d) = later.as_deref().filter(|_| items.is_empty()) {
+            return Err(format!("Nothing to revalue on {date}: no invoice or bill in another currency is open, and the bank accounts were revalued on {d} already"));
+        }
         if items.is_empty() && bank.lines.is_empty() {
             return Err(format!("Nothing to revalue: no invoice or bill in another currency is open on {date}, and no bank account in another currency has a balance"));
         }
@@ -525,23 +547,27 @@ impl Database {
         }
         if !bank.lines.is_empty() {
             let mut lines = bank.lines;
+            // Valuation differences, as of the open items, but kept.
             if money::cents(bank.gains) != 0 {
-                let a = self.role_acct(AccountRole::FxGain)?;
-                lines.push(JournalLine { account_id: Some(a), description: "Exchange gains on bank accounts".into(), credit: bank.gains, ..Default::default() });
+                let a = self.role_acct(AccountRole::FxUnrealizedGain)?;
+                lines.push(JournalLine { account_id: Some(a), description: "Unrealized exchange gains on bank accounts".into(), credit: bank.gains, ..Default::default() });
             }
             if money::cents(bank.losses) != 0 {
-                let a = self.role_acct(AccountRole::FxLoss)?;
-                lines.push(JournalLine { account_id: Some(a), description: "Exchange losses on bank accounts".into(), debit: bank.losses, ..Default::default() });
+                let a = self.role_acct(AccountRole::FxUnrealizedLoss)?;
+                lines.push(JournalLine { account_id: Some(a), description: "Unrealized exchange losses on bank accounts".into(), debit: bank.losses, ..Default::default() });
             }
-            let je = self.post_je_lines(&date, &format!("Revaluation of bank accounts in other currencies on {date}"), REVALUATION_SOURCE, &reference, lines)?;
+            let je = self.post_je_lines(&date, &format!("{BANK_REVALUATION} on {date}"), REVALUATION_SOURCE, &reference, lines)?;
             let number = je.and_then(|j| self.get::<JournalEntry>(j)).map(|j| j.number.clone()).unwrap_or_default();
             done.push(format!(
-                "Bank accounts revalued on {date} ({number}): {} {own} gains, {} {own} losses. {}",
+                "Bank accounts revalued on {date} ({number}, kept: money leaving them is booked at the rate of its day): {} {own} gains, {} {own} losses. {}",
                 fmt2(bank.gains),
                 fmt2(bank.losses),
                 bank.rows.join("; ")
             ));
             first = first.or(je);
+        }
+        if let Some(d) = later.as_deref().filter(|_| !done.is_empty()) {
+            done.push(format!("The bank accounts were revalued on {d} already: not again on an earlier date."));
         }
         if done.is_empty() {
             return Err(format!("Nothing to revalue on {date}: the open items are booked at the rates of that day"));
