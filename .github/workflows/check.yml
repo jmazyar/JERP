@@ -153,6 +153,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.tests == 'true' || inputs.engine) }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # committing Cargo.lock when a dependency was added
     steps:
       - uses: actions/checkout@v5
       - name: Documentation links (every page and #anchor exists)
@@ -172,6 +174,30 @@ jobs:
         run: |
           set -o pipefail
           cargo clippy --workspace --exclude jerp-ui --all-targets -- -D warnings 2>&1 | python3 .github/scripts/annotate.py
+      - name: Keep Cargo.lock up to date
+        # A dependency added to a Cargo.toml changes Cargo.lock here: the new
+        # file is committed to the branch, like the screenshots (never from a
+        # pull request), and the run says to pull before the next push.
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref_type == 'branch' }}
+        env:
+          BRANCH: ${{ github.ref_name }}
+          ACTOR: ${{ github.actor }}
+          ACTOR_ID: ${{ github.actor_id }}
+        run: |
+          cargo metadata --format-version 1 > /dev/null
+          if git diff --quiet -- Cargo.lock; then
+            echo "Cargo.lock is up to date."
+            exit 0
+          fi
+          git add Cargo.lock
+          # Committed in the name of whoever started the run, so the history has no bot author.
+          git -c user.name="$ACTOR" -c user.email="$ACTOR_ID+$ACTOR@users.noreply.github.com" \
+            commit --quiet -m "Update Cargo.lock"
+          if git push --quiet origin "HEAD:refs/heads/$BRANCH"; then
+            echo "::notice title=Pull before your next push::Cargo.lock was updated and committed to $BRANCH. Run git pull --rebase before pushing again."
+          else
+            echo "::warning title=Cargo.lock is out of date::$BRANCH changed during the run, so the new Cargo.lock was not committed. The next run tries again."
+          fi
       - name: Lints (user interface, WebAssembly)
         # Runs even when an earlier step failed, so one run reports every problem.
         if: ${{ !cancelled() }}
