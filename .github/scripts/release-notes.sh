@@ -38,8 +38,7 @@ JERP is all-in-one business software: ERP, CRM and HR (with payroll and recruiti
 INTRO
 row "Windows 10 and 11" "Installer. Most people want this one." '*.msi'
 row "Windows 10 and 11" "Alternative installer." '*-setup.exe'
-row "macOS (Apple silicon)" "M1 and later." '*aarch64*.dmg'
-row "macOS (Intel)" "Older Macs." '*x64*.dmg'
+row "macOS" "Apple silicon and Intel Macs." '*.dmg'
 row "Linux" "Runs on any distribution: make it executable, then open it." '*.AppImage'
 row "Linux (Debian, Ubuntu)" "" '*.deb'
 row "Linux (Fedora, openSUSE)" "" '*.rpm'

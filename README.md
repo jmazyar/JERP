@@ -188,7 +188,7 @@ You can start without a server and move later: export a backup from the app and 
 | | Platform | File |
 |---|---|---|
 | <img src="docs/icons/desktop.svg" width="24"/> | Windows 10/11 | `JERP_x.y.z_x64_en-US.msi` or `JERP_x.y.z_x64-setup.exe` |
-| <img src="docs/icons/desktop.svg" width="24"/> | macOS | `JERP_x.y.z_aarch64.dmg` (Apple Silicon) or `JERP_x.y.z_x64.dmg` (Intel) |
+| <img src="docs/icons/desktop.svg" width="24"/> | macOS | `JERP_x.y.z_universal.dmg` (Apple silicon and Intel) |
 | <img src="docs/icons/desktop.svg" width="24"/> | Linux | `.AppImage` (any distro), `.deb` (Debian/Ubuntu) or `.rpm` (Fedora/openSUSE) |
 | <img src="docs/icons/mobile.svg" width="24"/> | Android | `JERP-android-universal.apk` |
 | <img src="docs/icons/web.svg" width="24"/> | Web | open **https://jmazyar.github.io/JERP/**, or host `JERP-web-x.y.z.zip` on any static web server |

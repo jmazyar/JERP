@@ -213,8 +213,7 @@ jobs:
           all='[
             {"platform":"linux","name":"Linux x64","os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","artifact":"jerp-linux-x64"},
             {"platform":"windows","name":"Windows x64","os":"windows-latest","target":"x86_64-pc-windows-msvc","artifact":"jerp-windows-x64"},
-            {"platform":"macos","name":"macOS Apple Silicon","os":"macos-latest","target":"aarch64-apple-darwin","artifact":"jerp-macos-arm64"},
-            {"platform":"macos","name":"macOS Intel","os":"macos-latest","target":"x86_64-apple-darwin","artifact":"jerp-macos-x64"}
+            {"platform":"macos","name":"macOS (Apple silicon and Intel)","os":"macos-latest","target":"universal-apple-darwin","artifact":"jerp-macos"}
           ]'
           chosen=$(jq -c --arg w "$WINDOWS" --arg m "$MACOS" --arg l "$LINUX" \
             '[.[] | select((.platform == "windows" and $w == "true") or (.platform == "macos" and $m == "true") or (.platform == "linux" and $l == "true"))]' <<< "$all")
@@ -248,7 +247,8 @@ jobs:
           done
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }},wasm32-unknown-unknown
+          # One Mac build runs on both kinds of Mac: Macs are the scarcest runners.
+          targets: ${{ matrix.target == 'universal-apple-darwin' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }},wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
@@ -447,7 +447,18 @@ jobs:
       - name: Collect the files
         env:
           VERSION: ${{ needs.plan.outputs.version }}
+          CHOSEN: >-
+            ${{ inputs.web && 'jerp-web' || '' }} ${{ inputs.windows && 'jerp-windows-x64' || '' }}
+            ${{ inputs.macos && 'jerp-macos' || '' }} ${{ inputs.linux && 'jerp-linux-x64' || '' }}
+            ${{ inputs.android && 'jerp-android' || '' }} ${{ inputs.ios && 'jerp-ios' || '' }}
         run: |
+          # A build GitHub never started (no free computer) can still pass as
+          # done: publish only when every chosen platform's files are here.
+          for name in $CHOSEN; do
+            [[ -n "$(ls -A "artifacts/$name" 2>/dev/null)" ]] && continue
+            echo "::error title=Missing build::$name did not build, so nothing was published. Start the release again."
+            exit 1
+          done
           mkdir -p dist
           if [[ -d artifacts/jerp-web ]]; then
             (cd artifacts/jerp-web && zip -qr "../../dist/JERP-web-$VERSION.zip" .)
