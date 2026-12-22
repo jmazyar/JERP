@@ -417,8 +417,8 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ needs.plan.outputs.tag }}
           outputs: type=docker,dest=${{ runner.temp }}/jerp-server.tar
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # No build cache: a release is rare, and its cache would crowd the
+          # 10 GB every check shares out of GitHub's cache.
       # Not named jerp-*: the release takes only those as its files.
       - uses: actions/upload-artifact@v6
         with:
