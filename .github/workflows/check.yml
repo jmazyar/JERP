@@ -334,7 +334,7 @@ jobs:
       # only; JERP's own crates are always compiled again, see the Dockerfile).
       - name: Compile cache of the server image
         id: image-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: image-cache
           key: image-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'docker/server.Dockerfile', '.dockerignore') }}
@@ -392,7 +392,7 @@ jobs:
       # only; JERP's own crates are always compiled again, see the Dockerfile).
       - name: Compile cache of the server image
         id: image-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: image-cache
           key: image-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'docker/server.Dockerfile', '.dockerignore') }}
