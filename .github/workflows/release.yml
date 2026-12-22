@@ -12,8 +12,8 @@ name: Build / Release
 #                    Publishing without a tag takes the next patch version
 #                    after the newest release (v1.2.3 -> v1.2.4).
 #
-# Every run starts with the essential tests (check.yml); nothing is built if one
-# fails, and nothing is published unless every chosen platform built.
+# The essential tests (check.yml) run beside the builds, to save time: nothing
+# is published unless every test passed and every chosen platform built.
 #
 # From a terminal:  gh workflow run release.yml -f tag=v1.2.0
 #                   gh workflow run release.yml -f mode="Build only" -f ios=false
@@ -151,7 +151,7 @@ jobs:
             echo "Commit \`${GITHUB_SHA::7}\` on \`$GITHUB_REF_NAME\`. Platforms: $chosen."
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # ── 1. The essential tests (check.yml): nothing is built if one fails ────
+  # ── 1. The essential tests (check.yml): nothing is published if one fails ─
   checks:
     name: Check
     needs: plan
@@ -166,7 +166,7 @@ jobs:
   # ── 2. Web (static site, runs fully in the browser) ───────────────────────
   web:
     name: Web
-    needs: [plan, checks]
+    needs: plan
     if: ${{ inputs.web }}
     runs-on: ubuntu-latest
     env:
@@ -222,7 +222,7 @@ jobs:
 
   desktop:
     name: Desktop · ${{ matrix.name }}
-    needs: [plan, checks, desktop-platforms]
+    needs: [plan, desktop-platforms]
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     strategy:
@@ -274,7 +274,7 @@ jobs:
   # ── 4. Android (universal APK, signed) ────────────────────────────────────
   android:
     name: Android
-    needs: [plan, checks]
+    needs: plan
     if: ${{ inputs.android }}
     runs-on: ubuntu-latest
     env:
@@ -349,7 +349,7 @@ jobs:
   # ── 5. iOS (optional; needs an Apple developer account) ───────────────────
   ios:
     name: iOS
-    needs: [plan, checks]
+    needs: plan
     if: ${{ inputs.ios }}
     runs-on: macos-latest
     env:
@@ -390,9 +390,42 @@ jobs:
           path: out/*.ipa
           if-no-files-found: error
 
+  # ── 5b. The company server image, built now and pushed after publishing ──
+  server-image:
+    name: Company server image
+    needs: plan
+    if: ${{ inputs.server && inputs.mode != 'Build only' }}
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.plan.outputs.semver }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set version
+        run: bash .github/scripts/set-version.sh "$VERSION"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/server.Dockerfile
+          push: false
+          tags: jerp-server:release
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.tag }}
+          outputs: type=docker,dest=${{ runner.temp }}/jerp-server.tar
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # Not named jerp-*: the release takes only those as its files.
+      - uses: actions/upload-artifact@v6
+        with:
+          name: server-image
+          path: ${{ runner.temp }}/jerp-server.tar
+          retention-days: 1
+          if-no-files-found: error
+
   # ── 6. Publish: only when nothing above failed or was cancelled ──────────
   release:
-    needs: [plan, checks, web, desktop-platforms, desktop, android, ios]
+    needs: [plan, checks, web, desktop-platforms, desktop, android, ios, server-image]
     # Platforms left out are skipped; that must not hold the release back.
     if: >-
       always() && inputs.mode != 'Build only' && needs.plan.result == 'success'
@@ -406,6 +439,7 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           path: artifacts
+          pattern: jerp-*
       - name: Collect the files
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -477,47 +511,36 @@ jobs:
   # ── 7. The company server image: ghcr.io/<owner>/jerp-server:<version>, plus :latest
   # for a release without a suffix.
   server:
-    needs: [plan, release]
-    if: always() && needs.release.result == 'success' && inputs.server
+    needs: [plan, release, server-image]
+    if: always() && needs.release.result == 'success' && needs.server-image.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
     env:
       VERSION: ${{ needs.plan.outputs.semver }}
-      TAG: ${{ needs.plan.outputs.tag }}
       PRERELEASE: ${{ needs.plan.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v5
-      - name: Set version
-        run: bash .github/scripts/set-version.sh "$VERSION"
-      - name: Image tags
-        id: img
-        run: |
-          name="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/jerp-server"
-          {
-            echo "tags<<EOF"
-            echo "$name:$VERSION"
-            [[ "$PRERELEASE" == true ]] || echo "$name:latest"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@v4
+      - uses: actions/download-artifact@v7
+        with:
+          name: server-image
+          path: ${{ runner.temp }}
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: docker/server.Dockerfile
-          push: true
-          tags: ${{ steps.img.outputs.tags }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ needs.plan.outputs.tag }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Push the image
+        run: |
+          docker load -i "$RUNNER_TEMP/jerp-server.tar"
+          name="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/jerp-server"
+          tags=("$name:$VERSION")
+          [[ "$PRERELEASE" == true ]] || tags+=("$name:latest")
+          for t in "${tags[@]}"; do
+            docker tag jerp-server:release "$t"
+            docker push --quiet "$t"
+          done
+          printf '**Image**: `%s`\n' "${tags[@]}" >> "$GITHUB_STEP_SUMMARY"
 
   # ── 8. The web app on GitHub Pages (not for pre-releases).
   pages:

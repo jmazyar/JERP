@@ -8,7 +8,7 @@
 #                                                (seconds), always
 #    code changed, and the latest commit's      → engine, company server and
 #    message ends with ", check"                   real browser in parallel
-#    (e.g. "payroll fixes, check")                 (~8 minutes)
+#    (e.g. "payroll fixes, check")                 (~6 minutes)
 #  Other pushes run no tests.
 #  Every pull request runs the four essential ones, and so does every build
 #  (the Build / Release workflow, release.yml, runs them first).
@@ -178,7 +178,8 @@ jobs:
         # A dependency added to a Cargo.toml changes Cargo.lock here: the new
         # file is committed to the branch, like the screenshots (never from a
         # pull request), and the run says to pull before the next push.
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref_type == 'branch' }}
+        # Not inside a release (github.workflow is then the release's name).
+        if: ${{ !cancelled() && github.workflow == 'Check' && github.event_name != 'pull_request' && github.ref_type == 'branch' }}
         env:
           BRANCH: ${{ github.ref_name }}
           ACTOR: ${{ github.actor }}
@@ -456,9 +457,31 @@ jobs:
       # GitHub's computers run nothing else: use all of them (4 processors, 16 GB).
       JERP_TEST_CPUS: "4"
       JERP_TEST_MEMORY: 12g
+      # The pictures look the same from the quicker test build.
+      JERP_CARGO_PROFILE: ci
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+      # The image compiles in Docker, whose compile cache a fresh runner does
+      # not have: it is kept between runs (dependencies change with Cargo.lock
+      # only; JERP's own crates are always compiled again, see the Dockerfile).
+      - name: Compile cache of the server image
+        id: image-cache
+        uses: actions/cache@v5
+        with:
+          path: image-cache
+          key: image-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'docker/server.Dockerfile', '.dockerignore') }}
+          restore-keys: image-${{ runner.os }}-
+      - name: Hand the compile cache to Docker
+        uses: reproducible-containers/buildkit-cache-dance@v3
+        with:
+          cache-map: |
+            {
+              "image-cache/registry": "/usr/local/cargo/registry",
+              "image-cache/target": "/src/target",
+              "image-cache/trunk": "/root/.cache/trunk"
+            }
+          skip-extraction: ${{ steps.image-cache.outputs.cache-hit }}
       - name: Screenshots of the guides
         run: scripts/test.sh screenshots
       - name: Keep only the pictures that really changed
