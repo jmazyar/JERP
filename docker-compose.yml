@@ -31,6 +31,8 @@ services:
       args:
         # Building needs up to 2 GB per compiler; set it on a small computer.
         BUILD_JOBS: ${JERP_BUILD_JOBS:-}
+        # How it is compiled: release (default), or ci for a quicker test build.
+        CARGO_PROFILE: ${JERP_CARGO_PROFILE:-release}
     # Set JERP_IMAGE (e.g. ghcr.io/<owner>/jerp-server:latest) to use a released
     # image instead of building: docker compose pull app && docker compose up -d
     image: ${JERP_IMAGE:-jerp-server}

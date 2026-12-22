@@ -322,6 +322,10 @@ jobs:
     name: Real browser (sign-in, conflicts, live updates, server console, integrity)
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.changes.outputs.tests == 'true' || inputs.browser) }}
+    env:
+      # The server image is compiled quicker for the tests (same code; the
+      # release workflow and Benchmark build it fully optimized).
+      JERP_CARGO_PROFILE: ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -352,9 +356,12 @@ jobs:
           set -o pipefail
           # Plain build output, to tell on the run's page how much the compile cache saved.
           BUILDKIT_PROGRESS=plain docker compose -p jerp-ci --env-file ci.env up -d --build --wait db app 2>&1 | tee build.log
-          cached=$(du -sh image-cache/target image-cache/registry 2>/dev/null | awk '{printf "%s %s  ", $2, $1}')
-          echo "::notice title=Image build::$(grep -c ' Compiling ' build.log) crates compiled. Compile cache: ${cached:-none}"
-          grep -m 5 -E 'Fresh|Compiling (serde|tokio|axum) ' build.log || true
+          # Only a report: it never fails the step (a cache folder may be missing).
+          set +o pipefail
+          cached=$(du -sh image-cache/* 2>/dev/null | awk '{printf "%s %s  ", $2, $1}') || true
+          compiled=$(grep -c ' Compiling ' build.log) || true
+          echo "::notice title=Image build::${compiled:-0} crates compiled. Compile cache: ${cached:-none}"
+          grep -m 5 -E 'Compiling (serde|tokio|axum|ring) ' build.log || true
       - name: Browser tests (Playwright, Chromium)
         run: |
           docker run --rm --network jerp-ci_default -v "$PWD/server/tests:/tests:ro" \
@@ -371,6 +378,10 @@ jobs:
   scale:
     name: Load test and upgrade from the last release
     if: ${{ github.event_name == 'pull_request' || inputs.scale }}
+    env:
+      # The server image is compiled quicker for the tests (same code; the
+      # release workflow and Benchmark build it fully optimized).
+      JERP_CARGO_PROFILE: ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

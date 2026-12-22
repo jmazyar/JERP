@@ -11,6 +11,8 @@ RUN rustup target add wasm32-unknown-unknown \
 WORKDIR /src
 # Compilers at the same time (empty: one per processor), for small computers.
 ARG BUILD_JOBS=
+# release (what is shipped), or ci: the same code compiled quicker, for tests.
+ARG CARGO_PROFILE=release
 COPY . .
 # The web app is told that a company server sent it (meta jerp-server): if the
 # server cannot be reached it then says so instead of opening a local company.
@@ -23,13 +25,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/root/.cache/trunk \
     if [ -n "$BUILD_JOBS" ]; then export CARGO_BUILD_JOBS="$BUILD_JOBS"; fi \
  && find core ui server -name '*.rs' -exec touch {} + \
- && trunk build --release --public-url / \
+ && trunk build --release --cargo-profile "$CARGO_PROFILE" --public-url / \
  && sed -i 's|<head>|<head><meta name="jerp-server" content="1">|' dist/index.html \
  && grep -q jerp-server dist/index.html \
  && find dist -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.css' -o -name '*.html' -o -name '*.svg' -o -name '*.json' \) \
       -exec gzip -k -9 {} + \
- && cargo build --release -p jerp-server \
- && cp target/release/jerp-server /jerp-server
+ && cargo build --profile "$CARGO_PROFILE" -p jerp-server \
+ && cp "target/$CARGO_PROFILE/jerp-server" /jerp-server
 
 # ── Run: a small image with only the server and the web files ───────────────
 # The server runs as user "jerp" with the fixed id 10001: the backup folder
