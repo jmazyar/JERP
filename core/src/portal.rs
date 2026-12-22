@@ -399,7 +399,7 @@ impl Database {
         v.payments = d.payments.iter().filter(paid).map(portal_payment).collect();
         // A delivery belongs to the customer of its order.
         let delivered_to = |x: &Delivery| x.sales_order_id.and_then(|o| self.get::<SalesOrder>(o)).map_or(x.customer_id, |o| o.customer_id);
-        v.deliveries = d.deliveries.iter().filter(|x| x.status != ShipStatus::Cancelled && delivered_to(*x) == mine).map(portal_delivery).collect();
+        v.deliveries = d.deliveries.iter().filter(|x| x.status != ShipStatus::Cancelled && delivered_to(x) == mine).map(portal_delivery).collect();
         v.return_orders = d.return_orders.iter().filter(|r| r.customer_id == mine).map(portal_return).collect();
         v.cases = d.cases.iter().filter(|x| x.customer_id == mine).map(|x| Case { custom: Default::default(), ..x.clone() }).collect();
         // The products named on them: their number, name and unit only.
