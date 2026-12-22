@@ -22,6 +22,10 @@ enum Op {
     BillContracts { days: i64 },
     SaveContractEnd { contract: usize, end: String },
     CloseBooks { days: i64 },
+    /// Warehouse mode: goods without a bin put away into one.
+    PutAway { product: usize, qty: f64, to: usize },
+    /// Warehouse mode: a return received into a bin or into quarantine.
+    InspectReturn { ret: usize, quarantine: bool },
 }
 
 fn date_text() -> impl Strategy<Value = String> {
@@ -44,6 +48,8 @@ fn op() -> impl Strategy<Value = Op> {
         (-400i64..400).prop_map(|days| Op::BillContracts { days }),
         (0usize..5, date_text()).prop_map(|(contract, end)| Op::SaveContractEnd { contract, end }),
         (-400i64..0).prop_map(|days| Op::CloseBooks { days }),
+        (0usize..40, prop_oneof![0.5f64..5.0, 1.0f64..1_000.0], 0usize..3).prop_map(|(product, qty, to)| Op::PutAway { product, qty, to }),
+        (0usize..8, any::<bool>()).prop_map(|(ret, quarantine)| Op::InspectReturn { ret, quarantine }),
     ]
 }
 
@@ -79,6 +85,18 @@ fn command(db: &Database, op: &Op) -> Option<Command> {
             Command::Save { kind: EntityKind::Contract, record: c }
         }
         Op::CloseBooks { days } => Command::CloseBooks { until: day(*days) },
+        Op::PutAway { product, qty, to } => {
+            let product_id = db.products.get(product % db.products.len().max(1))?.id;
+            let warehouse_id = db.warehouses.first()?.id;
+            let to_bin = ["A-1", "B-2", ""][to % 3].to_string();
+            let action = WarehouseAction::PutAway { warehouse_id, product_id, lot: String::new(), from_bin: String::new(), to_bin, quantity: util::round2(*qty) };
+            Command::Warehouse { action }
+        }
+        Op::InspectReturn { ret, quarantine } => {
+            let return_id = db.return_orders.get(ret % db.return_orders.len().max(1))?.id;
+            let disposition = if *quarantine { ReturnDisposition::Quarantine } else { ReturnDisposition::Restock };
+            Command::Warehouse { action: WarehouseAction::InspectReturn { return_id, disposition, bin: "R-1".into() } }
+        }
     })
 }
 
@@ -308,6 +326,151 @@ proptest! {
                 prop_assert_eq!(&before, &without_audit(&db), "{} failed but changed data", label);
             }
             assert_fx_rules(&db, &label);
+        }
+    }
+}
+
+// ───────────────────────── bank accounts and credit in another currency ─────────────────────────
+
+/// One operation with a bank account in dollars, customer credit in dollars
+/// and vendor credit notes in dollars.
+#[derive(Debug, Clone)]
+enum BankFxOp {
+    /// Pay part or all of a dollar document from the dollar account (or the euro one).
+    Pay { doc: usize, share: f64, bill: bool, dollars: bool },
+    /// Settle a dollar statement line with a dollar invoice, what is left kept as credit.
+    Settle { line: usize, doc: usize },
+    /// Set dollar credit against a dollar invoice.
+    ApplyCredit { payment: usize, doc: usize },
+    /// Post one of the vendor credit notes in dollars.
+    PostCredit { note: usize },
+    /// Set what is left of a vendor credit note against bills, or record its refund.
+    UseCredit { note: usize, refund: bool },
+    /// Reverse a payment in dollars.
+    Reverse { payment: usize },
+    /// Revalue open items and bank accounts `days` before today.
+    Revalue { days: i64 },
+}
+
+fn bank_fx_op() -> impl Strategy<Value = BankFxOp> {
+    prop_oneof![
+        (0usize..6, 0.05f64..1.2, any::<bool>(), any::<bool>()).prop_map(|(doc, share, bill, dollars)| BankFxOp::Pay { doc, share, bill, dollars }),
+        (0usize..4, 0usize..6).prop_map(|(line, doc)| BankFxOp::Settle { line, doc }),
+        (0usize..4, 0usize..6).prop_map(|(payment, doc)| BankFxOp::ApplyCredit { payment, doc }),
+        (0usize..3).prop_map(|note| BankFxOp::PostCredit { note }),
+        (0usize..3, any::<bool>()).prop_map(|(note, refund)| BankFxOp::UseCredit { note, refund }),
+        (0usize..8).prop_map(|payment| BankFxOp::Reverse { payment }),
+        (0i64..5).prop_map(|days| BankFxOp::Revalue { days }),
+    ]
+}
+
+/// [`dollar_company`] with a bank account in dollars (`USD`), four dollar
+/// statement lines on it and three draft vendor credit notes in dollars.
+fn dollar_bank_company(then: f64, now: f64) -> Database {
+    let mut db = dollar_company(then, now);
+    let account = json!({"code": "1060", "name": "Dollar account", "kind": "Asset"});
+    db.execute(env("admin", Command::Save { kind: EntityKind::Account, record: account })).expect("account");
+    let mut s = db.settings.clone();
+    s.finance.bank_accounts.push(BankAccount { code: "USD".into(), name: "Dollar account".into(), currency: "USD".into(), account: "1060".into(), default: false, ..Default::default() });
+    db.execute(env("admin", Command::UpdateSettings { settings: s })).expect("dollar account");
+    for amount in [250.0, 595.0, 1200.0, 77.77] {
+        let line = json!({"date": TODAY, "description": "Dollars", "amount": amount, "bank_account": "USD"});
+        db.execute(env("admin", Command::Save { kind: EntityKind::BankTransaction, record: line })).expect("line");
+    }
+    let vendor = db.vendors[0].id;
+    let bills: Vec<Id> = db.bills.iter().filter(|b| b.at_rate()).map(|b| b.id).collect();
+    for (n, (price, bill)) in [100.0, 500.0, 20.0].into_iter().zip(bills).enumerate() {
+        let lines = json!([{"description": "Credit", "quantity": 1.0, "unit_price": price, "discount_pct": 0.0, "tax_rate": 19.0}]);
+        let note = json!({"vendor_id": vendor, "date": TODAY, "currency": "USD", "vendor_reference": format!("CN-USD-{n}"), "credit_note": true, "credits_bill_id": bill, "lines": lines});
+        db.execute(env("admin", Command::Save { kind: EntityKind::Bill, record: note })).expect("credit note");
+    }
+    db
+}
+
+fn bank_fx_command(db: &Database, op: &BankFxOp) -> Option<Command> {
+    let pick = |list: Vec<Id>, n: usize| list.get(n % list.len().max(1)).copied();
+    let invoices: Vec<&Invoice> = db.invoices.iter().filter(|i| i.at_rate()).collect();
+    let notes: Vec<Id> = db.bills.iter().filter(|b| b.credit_note && b.currency == "USD").map(|b| b.id).collect();
+    let action = match op {
+        BankFxOp::Pay { doc, share, bill, dollars } => {
+            let (invoice_id, bill_id, open) = if *bill {
+                let list: Vec<&Bill> = db.bills.iter().filter(|b| b.at_rate() && !b.credit_note).collect();
+                let b = list.get(doc % list.len().max(1))?;
+                (None, Some(b.id), b.open_amount())
+            } else {
+                let i = invoices.get(doc % invoices.len().max(1))?;
+                (Some(i.id), None, i.open_amount())
+            };
+            FinanceAction::PayDocument {
+                invoice_id,
+                bill_id,
+                amount: util::round2(open * share),
+                date: TODAY.into(),
+                bank_account: if *dollars { "USD".into() } else { String::new() },
+                reference: String::new(),
+                rest: ItemRest::Open,
+                amount_company: 0.0,
+            }
+        }
+        BankFxOp::Settle { line, doc } => {
+            let lines: Vec<&BankTransaction> = db.bank_transactions.iter().filter(|t| t.bank_account == "USD" && t.status == BankStatus::Unmatched).collect();
+            let t = lines.get(line % lines.len().max(1))?;
+            let i = invoices.get(doc % invoices.len().max(1))?;
+            let amount = util::round2(t.amount.min(i.open_amount()));
+            let rest = if amount < t.amount { LineRest::Unapplied } else { LineRest::None };
+            let items = vec![SettleItem { invoice_id: Some(i.id), bill_id: None, amount, rest: ItemRest::Open }];
+            FinanceAction::SettleBankLine { id: t.id, items, rest, account: String::new(), tax_code: String::new(), customer_id: i.customer_id }
+        }
+        BankFxOp::ApplyCredit { payment, doc } => {
+            let credits: Vec<Id> = db.payments.iter().filter(|p| p.currency == "USD" && Database::unapplied_left(p) > 0.0).map(|p| p.id).collect();
+            let i = invoices.get(doc % invoices.len().max(1))?;
+            FinanceAction::ApplyCustomerCredit { payment_id: pick(credits, *payment)?, invoice_id: i.id, amount: 0.0 }
+        }
+        BankFxOp::PostCredit { note } => return Some(Command::PostBill { id: pick(notes, *note)? }),
+        BankFxOp::UseCredit { note, refund } => return Some(Command::SettleVendorCredit { id: pick(notes, *note)?, refund: *refund }),
+        BankFxOp::Reverse { payment } => {
+            let list: Vec<Id> = db.payments.iter().filter(|p| !p.currency.is_empty() && p.reverses_payment.is_none() && p.reversed_by_payment.is_none()).map(|p| p.id).collect();
+            FinanceAction::ReversePayment { id: pick(list, *payment)?, date: String::new() }
+        }
+        BankFxOp::Revalue { days } => FinanceAction::RevalueOpenItems { date: day(-days) },
+    };
+    Some(Command::Finance { action })
+}
+
+/// Besides [`assert_fx_rules`]: the dollar account holds the dollars its
+/// payments moved, and what vendor credit notes take off their value stays
+/// within it.
+fn assert_bank_fx_rules(db: &Database, after: &str) {
+    assert_fx_rules(db, after);
+    let moved = money::sum(db.payments.iter().filter(|p| p.bank_account == "USD").map(|p| if p.direction == PaymentDirection::Incoming { p.amount } else { -p.amount }));
+    let booked = money::sum(db.bank_transactions.iter().filter(|t| t.bank_account == "USD" && t.status == BankStatus::Booked).map(|t| t.amount));
+    let (own, _) = db.bank_balances("USD", None);
+    assert!(util::same_amount(own, money::add(moved, booked)), "{after}: the dollar account holds {own}, its payments moved {moved}");
+    for c in db.bills.iter().filter(|b| b.credit_note && b.at_rate()) {
+        assert!(c.credit_left() >= -0.005, "{after}: credit note {} has {} left", c.number, c.credit_left());
+        assert!(c.paid_company >= -0.005 && c.paid_company <= c.total_company() + 0.005, "{after}: credit note {} took {} of {}", c.number, c.paid_company, c.total_company());
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+    /// Payments through a bank account in dollars, statement lines of it,
+    /// customer credit and vendor credit notes in dollars, reversals and
+    /// revaluations keep the books balanced and sound at any rates; a
+    /// refused operation changes nothing.
+    #[test]
+    fn dollar_accounts_and_dollar_credit_keep_the_books_sound(then in rate(), now in rate(), ops in prop::collection::vec(bank_fx_op(), 1..16)) {
+        let mut db = dollar_bank_company(then, now);
+        assert_bank_fx_rules(&db, "setup");
+        for op in &ops {
+            let Some(cmd) = bank_fx_command(&db, op) else { continue };
+            let before = without_audit(&db);
+            let label = format!("{op:?}");
+            if db.execute(env("admin", cmd)).is_err() {
+                prop_assert_eq!(&before, &without_audit(&db), "{} failed but changed data", label);
+            }
+            assert_bank_fx_rules(&db, &label);
         }
     }
 }

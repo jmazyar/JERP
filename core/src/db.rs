@@ -47,6 +47,11 @@ pub struct Database {
     /// The audit entries those changed, as they were.
     #[serde(skip)]
     pub(crate) audit_unscrubbed: Vec<AuditEntry>,
+    /// E-mails the workflow rules of the command being run wrote, for a
+    /// company server to send once it is saved (see
+    /// [`crate::workflows`]); never saved.
+    #[serde(skip)]
+    pub(crate) rule_mail: Vec<crate::workflows::RuleMail>,
     // finance
     pub accounts: Table<Account>,
     pub cost_centers: Table<CostCenter>,
@@ -84,6 +89,9 @@ pub struct Database {
     pub inspections: Table<Inspection>,
     pub equipment: Table<Equipment>,
     pub maintenance_orders: Table<MaintenanceOrder>,
+    /// Work centers and routings (see [`crate::production`]).
+    pub work_centers: Table<crate::production::WorkCenter>,
+    pub routings: Table<crate::production::Routing>,
     // people
     pub departments: Table<Department>,
     pub employees: Table<Employee>,
@@ -410,6 +418,12 @@ pub enum Command {
         #[serde(default)]
         prefs: crate::automation::NotifyPrefs,
     },
+    /// The signed-in user's own preferences: theme, row density, date
+    /// format and start page (see [`crate::prefs`]).
+    SetPrefs {
+        #[serde(default)]
+        prefs: crate::prefs::UserPrefs,
+    },
     /// Merge a duplicate customer, vendor, contact or lead (`other`) into
     /// `keep`: everything that refers to it moves over and it is removed.
     /// `fill_empty`: empty fields of `keep` take the values of `other`.
@@ -455,6 +469,24 @@ pub enum Command {
     /// showing quotations there, and what customers do in it (see
     /// [`crate::portal::PortalAction`]).
     Portal { action: crate::portal::PortalAction },
+    /// The supplier portal: inviting vendors' contacts, switching their
+    /// accounts, deciding about proposed delivery dates, and what vendors do
+    /// in it (see [`crate::supplier_portal::SupplierAction`]).
+    SupplierPortal { action: crate::supplier_portal::SupplierAction },
+    /// Operations of work orders on the shop floor and production planning
+    /// (see [`crate::production::ProductionAction`]).
+    Production { action: crate::production::ProductionAction },
+    /// Warehouse mode on handheld scanners: receiving, putting away,
+    /// picking, packing, shipping, transfers, counts and returns (see
+    /// [`crate::scanning::WarehouseAction`]).
+    Warehouse { action: crate::scanning::WarehouseAction },
+    /// Run the workflow rules that wait for a date (a date field coming up
+    /// or passed) for `date` (empty: today). The daily job of a company
+    /// server; administrators can run it any time (see [`crate::workflows`]).
+    RunDateRules {
+        #[serde(default)]
+        date: String,
+    },
     // admin
     SetPassword { user_id: Id, password: String },
     UpdateSettings { settings: Settings },
@@ -553,6 +585,9 @@ impl Command {
             C::SetPassword { user_id, .. } => (K::User, *user_id),
             C::Finance { action } => return action.target(),
             C::Portal { action } => return action.target(),
+            C::SupplierPortal { action } => return action.target(),
+            C::Production { action } => return action.target(),
+            C::Warehouse { action } => return action.target(),
             C::RunDepreciation { .. }
             | C::CloseBooks { .. }
             | C::ImportBank { .. }
@@ -576,7 +611,9 @@ impl Command {
             // An e-mail and a person's own preferences change no record anyone edits.
             | C::SendDocument { .. }
             | C::SetNotifyPrefs { .. }
+            | C::SetPrefs { .. }
             | C::ImportRecords { .. }
+            | C::RunDateRules { .. }
             | C::UpdateSettings { .. }
             | C::ResetDemo { .. }
             | C::PayExpenses { .. }
@@ -673,6 +710,7 @@ impl Command {
             C::Attach { .. } => "Attach document".into(),
             C::SendDocument { doc, .. } => format!("E-mail {}", doc.label().to_lowercase()),
             C::SetNotifyPrefs { .. } => "Change notifications".into(),
+            C::SetPrefs { .. } => "Change preferences".into(),
             C::MergeRecords { kind, .. } => format!("Merge {}", crate::schema::meta(*kind).plural.to_lowercase()),
             C::ReviseQuote { .. } => "Revise quotation".into(),
             C::ExpireQuotes { .. } => "Expire quotations".into(),
@@ -683,7 +721,11 @@ impl Command {
             C::SetPassword { .. } => "Set password".into(),
             C::Finance { action } => action.label(),
             C::Portal { action } => action.label(),
+            C::SupplierPortal { action } => action.label(),
+            C::Production { action } => action.label(),
+            C::Warehouse { action } => action.label(),
             C::UpdateSettings { .. } => "Update settings".into(),
+            C::RunDateRules { .. } => "Run date rules".into(),
             C::ResetDemo { .. } => "Reset demo data".into(),
             C::ClearAll { .. } => "Clear all data".into(),
             C::Import { .. } => "Import backup".into(),
@@ -736,6 +778,10 @@ impl Command {
             C::Finance { action } => action.module(),
             // Checked in `authorize_portal` (customers' own actions have none).
             C::Portal { action } => return action.module(),
+            // Checked in `authorize_supplier` (vendors' own actions have none).
+            C::SupplierPortal { action } => return action.module(),
+            C::Production { .. } => Module::Manufacturing,
+            C::Warehouse { action } => action.module(),
             C::CloseBooks { .. } => Module::Finance,
             C::ImportBank { .. }
             | C::AutoReconcile
@@ -765,13 +811,13 @@ impl Command {
             | C::EmailCandidate { .. }
             | C::AnonymizeCandidate { .. }
             | C::PurgeCandidates { .. } => Module::Recruiting,
-            C::UpdateSettings { .. } | C::ResetDemo { .. } | C::ClearAll { .. } | C::Import { .. } => Module::Admin,
+            C::UpdateSettings { .. } | C::ResetDemo { .. } | C::ClearAll { .. } | C::Import { .. } | C::RunDateRules { .. } => Module::Admin,
             C::Attach { kind, .. } => kind.module(),
             C::ImportRecords { kind, .. } => kind.module(),
             // Interviewers without access to recruiting too: see authorize_own.
             C::SendDocument { doc, .. } => doc.module(),
             // Everybody keeps their own notifications.
-            C::SetNotifyPrefs { .. } => return None,
+            C::SetNotifyPrefs { .. } | C::SetPrefs { .. } => return None,
             C::MergeRecords { kind, .. } | C::AnonymizePerson { kind, .. } => kind.module(),
             C::ReviseQuote { .. } | C::ExpireQuotes { .. } => Module::Sales,
             C::PurgePersonalData { .. } => Module::Admin,
@@ -1159,6 +1205,17 @@ impl Database {
                 v["last_service"] = today.into();
             }
             E::MaintenanceOrder => v["planned_date"] = add_days(today, 1).into(),
+            E::WorkCenter => {
+                for day in ["mon", "tue", "wed", "thu", "fri"] {
+                    v[day] = 8.0.into();
+                }
+                v["machines"] = 1.into();
+                v["efficiency_pct"] = 100.0.into();
+            }
+            E::Routing => {
+                v["valid_from"] = today.into();
+                v["operations"] = json!([{"sequence": 10, "name": "", "work_center_id": null, "setup_minutes": 0.0, "run_minutes": 0.0, "yield_pct": 100.0}]);
+            }
             E::Review => {
                 v["period"] = today.get(..4).unwrap_or("2026").into();
                 v["due_date"] = add_days(today, 30).into();
@@ -1318,6 +1375,7 @@ Probation period: 6 months. Vacation: 30 days per year."
         // Anonymizations of an earlier command are stored by now.
         self.audit_scrubs.clear();
         self.audit_unscrubbed.clear();
+        self.rule_mail.clear();
         if check {
             self.authorize(&ctx, &env.cmd)?;
         }
@@ -1363,6 +1421,11 @@ Probation period: 6 months. Vacation: 30 days per year."
                 .and_then(|id| self.get_value(*kind, id).map(|v| (*kind, id, v))),
             _ => None,
         };
+        // Date rules run once the command that asks for them succeeded.
+        let date_run = match &env.cmd {
+            Command::RunDateRules { date } => crate::workflows::run_day(date, &ctx.today),
+            _ => None,
+        };
         let journal = Journal::begin(self);
         let result = self.apply(&ctx, env.cmd);
         let journal = journal.finish(self);
@@ -1382,13 +1445,18 @@ Probation period: 6 months. Vacation: 30 days per year."
                 if own {
                     out.message += " (own request)";
                 }
-                let audit_dropped = self.audit(&ctx, label, &out);
+                let mut audit_dropped = self.audit(&ctx, label, &out);
                 if let Some((kind, id, old)) = saved_before {
                     let changes = self.get_value(kind, id).map(|new| crate::automation::field_changes(&old, &new)).unwrap_or_default();
                     if let Some(entry) = self.audit_log.last_mut() {
                         entry.changes = changes;
                     }
                 }
+                // The company's workflow rules, as part of the same command:
+                // their changes join its journal (a rule that fails is taken
+                // back on its own and only noted in the rule log).
+                let mut journal = journal;
+                audit_dropped.extend(crate::workflows::after_command(self, &ctx, &mut journal, date_run.as_deref(), &mut out));
                 Ok((out, Undo { before: Before(Was::Changed(Box::new(journal))), audit_last, audit_dropped, replaced_log: None }))
             }
             Err(e) => {
@@ -1402,6 +1470,7 @@ Probation period: 6 months. Vacation: 30 days per year."
     /// Take back the command that returned `undo` (nothing may have run since).
     pub fn undo(&mut self, undo: Undo) {
         self.unscrub_audit();
+        self.rule_mail.clear();
         let mut log = std::mem::take(&mut self.audit_log);
         match undo.before.0 {
             Was::All(before) => *self = *before,
@@ -1431,8 +1500,12 @@ Probation period: 6 months. Vacation: 30 days per year."
         if self.access_ended(user, &ctx.today) {
             return Err("Your access ended with your last working day".into());
         }
-        // Customer portal accounts may do only what the portal offers, and
-        // the portal's commands have rules of their own (see `portal`).
+        // Portal accounts (customers', vendors') may do only what their
+        // portal offers, and the portals' commands have rules of their own
+        // (see `supplier_portal` and `portal`).
+        if let Some(rule) = self.authorize_supplier(user, cmd) {
+            return rule;
+        }
         if let Some(rule) = self.authorize_portal(user, cmd) {
             return rule;
         }
@@ -1739,6 +1812,9 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::CloseBooks { until } => self.close_books(ctx, &until),
             C::Finance { action } => self.apply_finance(ctx, action),
             C::Portal { action } => self.apply_portal(ctx, action),
+            C::SupplierPortal { action } => self.apply_supplier(ctx, action),
+            C::Production { action } => self.apply_production(ctx, action),
+            C::Warehouse { action } => self.apply_warehouse(ctx, action),
             C::ImportBank { csv } => self.import_bank(ctx, &csv),
             C::AutoReconcile => self.auto_reconcile(),
             C::MatchBank { id, payment_id } => self.match_bank(id, payment_id),
@@ -1774,8 +1850,8 @@ Probation period: 6 months. Vacation: 30 days per year."
             C::ShipTransfer { id } => self.ship_transfer(ctx, id),
             C::CompleteTransfer { id } => self.complete_transfer(ctx, id),
             C::ReverseTransfer { id } => self.reverse_transfer(ctx, id),
-            C::StartWorkOrder { id } => self.start_wo(id),
-            C::CompleteWorkOrder { id } => self.complete_wo(ctx, id),
+            C::StartWorkOrder { id } => self.start_work_order(ctx, id),
+            C::CompleteWorkOrder { id } => self.complete_work_order(ctx, id),
             C::DecideLeave { id, approve } => self.decide_leave(ctx, id, approve),
             C::DecideExpense { id, approve } => self.decide_expense(ctx, id, approve),
             C::PayExpenses { ids, date } => self.pay_expenses(ctx, &ids, &date),
@@ -1841,6 +1917,7 @@ Probation period: 6 months. Vacation: 30 days per year."
                 }
                 Ok(Outcome::new("Notifications saved", Some(EntityKind::User), Some(me)))
             }
+            C::SetPrefs { prefs } => self.set_prefs(ctx, prefs),
             C::Attach { kind, id, file } => {
                 let aid = self.attach(ctx, kind, id, file)?;
                 Ok(Outcome::new(format!("Document #{aid} attached"), Some(EntityKind::Attachment), Some(aid)))
@@ -1876,14 +1953,18 @@ Probation period: 6 months. Vacation: 30 days per year."
                 s.currency = s.currency.trim().to_uppercase();
                 let company_currency = s.currency.clone();
                 crate::currency::check_currency_settings(&mut s.currencies, &company_currency, self)?;
+                crate::fx_bank::check_bank_currencies(&mut s, self)?;
                 // Only "Close books" moves the closing date.
                 s.books_closed_until = self.settings.books_closed_until.clone();
                 crate::accounting::keep_command_fields(&mut s.finance, &self.settings.finance);
                 crate::custom_fields::settle(&mut s.custom_fields, self)?;
+                // After the fields of your own: rules may use new ones.
+                crate::workflows::settle(&mut s, &self.settings, self, &ctx.now)?;
                 s.setup_pending = false;
                 self.settings = s;
                 Ok(Outcome::new("Settings saved", None, None))
             }
+            C::RunDateRules { date } => self.run_date_rules(ctx, &date),
             C::ResetDemo { confirm } => {
                 self.confirm_replacing(&confirm, "load the demo company")?;
                 let log = std::mem::take(&mut self.audit_log);
@@ -2098,6 +2179,8 @@ Probation period: 6 months. Vacation: 30 days per year."
                 }
                 done(&je.number)
             }
+            // With a routing: what is in work in progress is written off.
+            E::WorkOrder if self.get::<WorkOrder>(id).is_some_and(WorkOrder::is_routed) => self.cancel_routed_wo(ctx, id),
             E::WorkOrder => {
                 let w = self.get_mut::<WorkOrder>(id).ok_or("Work order not found")?;
                 if w.status == WoStatus::Done {

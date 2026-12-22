@@ -468,6 +468,20 @@ pub async fn login(username: &str, password: &str, code: &str) -> Result<(User, 
     })
 }
 
+/// Company server: finish a single sign-on that came back from the provider
+/// (`code`: of the authenticator app, when the server asks for it).
+pub async fn sso_finish(ticket: &str, code: &str) -> Result<(User, Database), String> {
+    let mut args = vec![("ticket", ticket.to_string())];
+    if !code.trim().is_empty() {
+        args.push(("code", code.trim().to_string()));
+    }
+    let (json, rev) = call_rev("sso_finish", &args).await?;
+    let r: LoginResult = serde_json::from_str(&json).map_err(|e| format!("Bad response: {e}"))?;
+    new_session();
+    show(rev);
+    Ok((r.user, r.db))
+}
+
 /// Wait `ms` milliseconds.
 pub async fn sleep(ms: i32) {
     jerp_sleep(ms).await;

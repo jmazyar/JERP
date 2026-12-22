@@ -12,7 +12,8 @@ use crate::fmt;
 use crate::icons::Icon;
 use crate::state::{opens, use_app, AppState, Page};
 
-/// Remembered per browser: open My day instead of the dashboard.
+/// Remembered by this browser (the account keeps it too, see
+/// `crate::prefs`): open My day instead of the dashboard.
 const START_KEY: &str = "jerp.start";
 
 /// Most records listed under one item (the list page shows them all).
@@ -21,6 +22,15 @@ const MAX_SHOWN: usize = 25;
 /// Does this browser open My day first (see [`START_KEY`])?
 pub fn starts_on_my_day() -> bool {
     api::store_get(START_KEY).as_deref() == Some("my-day")
+}
+
+/// Remember in this browser whether to open My day first.
+pub fn remember_start(my_day: bool) {
+    if my_day {
+        api::store_set(START_KEY, "my-day");
+    } else {
+        api::store_remove(START_KEY);
+    }
 }
 
 fn area_icon(area: WorkArea) -> &'static str {
@@ -94,7 +104,7 @@ pub fn MyDayPage() -> impl IntoView {
     let exceptions = exception_items(st, today.clone());
     let has_exceptions = st.user.with_untracked(|u| u.as_ref().is_some_and(|u| u.role.sees_exceptions()));
     let tab = RwSignal::new(Tab::Mine);
-    let start_here = RwSignal::new(starts_on_my_day());
+    let start_here = RwSignal::new(st.user.with_untracked(|u| crate::prefs::effective(u.as_ref()).start == jerp_core::StartPage::MyDay));
     let tab_button = move |which: Tab, label: &'static str, items: Memo<Vec<WorkItem>>| {
         view! {
             <button class=move || if tab.get() == which { "tab active" } else { "tab" } on:click=move |_| tab.set(which)>
@@ -110,7 +120,9 @@ pub fn MyDayPage() -> impl IntoView {
                     <input type="checkbox" prop:checked=move || start_here.get() on:change=move |ev| {
                         let on = event_target_checked(&ev);
                         start_here.set(on);
-                        if on { api::store_set(START_KEY, "my-day") } else { api::store_remove(START_KEY) }
+                        let mut prefs = st.user.with_untracked(|u| crate::prefs::effective(u.as_ref()));
+                        prefs.start = if on { jerp_core::StartPage::MyDay } else { jerp_core::StartPage::Dashboard };
+                        crate::prefs::save(st, prefs, || {});
                     }/>
                     <span>"Start on My day"</span>
                 </label>

@@ -263,6 +263,11 @@ Portal accounts have the role *Customer*. You cannot make one in **Users & roles
 - **Open a request**: a case with origin *Web*, owned by their salesperson.
 - **Report changed details** (phone, e-mail, delivery address): this opens a case; you check it and change the customer record yourself.
 
+**Limits.** So that nobody floods you with cases or e-mails:
+
+- A portal account sends at most **10 requests a day**: requests, changes of details and returns together. More are refused with a message to try again tomorrow or to call or e-mail you. Change the number under **Company settings → Sales & CRM → Requests and returns a customer portal account may send per day** (1 to 1000).
+- Invitation links: each member of staff asks for at most 30 an hour, and the accounts of one customer get at most 10 an hour. More are refused with the minutes to wait.
+
 Everything the customer does is in the audit log under their username. The salesperson is the owner of the quotation or invoice, else of the customer.
 
 ---

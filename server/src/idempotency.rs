@@ -107,6 +107,10 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         // Opening stock and balances, open invoices and bills; a dry run changes nothing.
         C::ImportRecords { dry_run, .. } => !*dry_run,
         C::Finance { action } => action.books_money(),
+        // Reports of operations move stock and post; starting one or planning does not.
+        C::Production { action } => action.moves_stock(),
+        // Scanning twice would receive, move or ship twice.
+        C::Warehouse { action } => action.moves_stock(),
         // Prepared documents and an approval: nothing is booked yet.
         C::CreateDelivery { .. }
         | C::CreateReceipt { .. }
@@ -139,6 +143,7 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::Attach { .. }
         | C::SetPassword { .. }
         | C::SetNotifyPrefs { .. }
+        | C::SetPrefs { .. }
         | C::MergeRecords { .. }
         | C::ReviseQuote { .. }
         | C::ExpireQuotes { .. }
@@ -146,6 +151,10 @@ pub fn needs_request_id(cmd: &Command) -> bool {
         | C::PurgePersonalData { .. }
         // The customer portal: answers, requests and accounts, no money or stock.
         | C::Portal { .. }
+        // The supplier portal: answers and notices; an invoice becomes a draft only.
+        | C::SupplierPortal { .. }
+        // Workflow rules acting on dates: once per rule, record and date.
+        | C::RunDateRules { .. }
         | C::UpdateSettings { .. } => false,
     }
 }
@@ -190,5 +199,8 @@ mod tests {
         assert!(!needs_request_id(&Command::DecideLeave { id: 1, approve: true }));
         assert!(needs_request_id(&Command::AwardRfq { id: 1, awards: Vec::new(), update_prices: false }));
         assert!(!needs_request_id(&Command::SendRfq { id: 1 }));
+        let report = jerp_core::ProductionAction::ReportOperation { work_order_id: 1, operation: 0, report: Default::default() };
+        assert!(needs_request_id(&Command::Production { action: report }));
+        assert!(!needs_request_id(&Command::Production { action: jerp_core::ProductionAction::Reschedule }));
     }
 }

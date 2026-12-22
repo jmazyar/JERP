@@ -62,7 +62,7 @@ str_enum!(
         Contract, PriceList, ReturnOrder, Quota, Article,
         Vendor, PurchaseOrder, Requisition, Rfq, VendorQuote,
         Product, Warehouse, StockMove, Transfer, Delivery, Receipt, StockCount, VendorPrice,
-        Bom, WorkOrder, Inspection, Equipment, MaintenanceOrder,
+        Bom, WorkOrder, Inspection, Equipment, MaintenanceOrder, WorkCenter, Routing,
         Account, CostCenter, JournalEntry, Invoice, Bill, Payment, BankTransaction, Budget,
         Asset,
         Department, Employee, LeaveRequest, ExpenseClaim, Payslip, PayrollRules, PayItem, Review,
@@ -111,6 +111,10 @@ str_enum!(Role {
     /// A contact of a customer in the customer portal (company server): no
     /// module, only the documents of its customer (see [`crate::portal`]).
     Customer,
+    /// A contact of a vendor in the supplier portal (company server): no
+    /// module, only the requests, orders and bills of its vendor (see
+    /// [`crate::supplier_portal`]).
+    Supplier,
 });
 str_enum!(AccountKind { Asset, Liability, Equity, Income, Expense });
 str_enum!(DocStatus { Draft, Posted, Cancelled });
@@ -416,6 +420,8 @@ pub struct Settings {
     pub custom_fields: Vec<crate::custom_fields::CustomField>,
     /// The other currencies the company works with, and exchange rates.
     pub currencies: crate::currency::CurrencySettings,
+    /// Workflow rules of your own ("when … if … then …"), and what they did.
+    pub workflows: crate::workflows::WorkflowSettings,
 }
 
 /// Company settings for the flow of goods.
@@ -544,6 +550,7 @@ impl Default for Settings {
             branding: Default::default(),
             custom_fields: Vec::new(),
             currencies: Default::default(),
+            workflows: Default::default(),
         }
     }
 }
@@ -567,6 +574,10 @@ pub struct User {
     pub password_set_on: String,
     /// What the user wants to hear about, and how.
     pub notify: crate::automation::NotifyPrefs,
+    /// Their own theme, row density, date format and start page (see
+    /// [`crate::prefs`]); changed only by themselves.
+    #[serde(skip_serializing_if = "crate::prefs::UserPrefs::is_default")]
+    pub prefs: crate::prefs::UserPrefs,
     /// A customer portal account (role Customer): the customer whose
     /// documents it sees, and the contact person it belongs to. Set only by
     /// inviting a contact (see [`crate::portal`]).
@@ -574,6 +585,11 @@ pub struct User {
     pub customer_id: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_id: Option<Id>,
+    /// A supplier portal account (role Supplier): the vendor whose requests,
+    /// orders and bills it sees. Set only by inviting a person (see
+    /// [`crate::supplier_portal`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor_id: Option<Id>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -946,6 +962,10 @@ pub struct Bill {
     pub company_total: f64,
     #[serde(skip_serializing_if = "is_zero")]
     pub paid_company: f64,
+    /// An invoice the vendor sent in the supplier portal: the portal account
+    /// that sent it (the vendor sees the draft while staff check it).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub portal_by: String,
 }
 
 /// A goods receipt a landed cost is added to.
@@ -1617,6 +1637,10 @@ pub struct PurchaseOrder {
     /// this rate.
     #[serde(skip_serializing_if = "is_zero")]
     pub exchange_rate: f64,
+    /// What the vendor answered in the supplier portal: its confirmation,
+    /// the delivery date and shipment notices (see [`crate::supplier_portal`]).
+    #[serde(skip_serializing_if = "crate::supplier_portal::SupplierAnswer::is_empty")]
+    pub supplier: crate::supplier_portal::SupplierAnswer,
 }
 
 // ─────────────────────────── inventory ───────────────────────────
@@ -1793,6 +1817,9 @@ pub struct Delivery {
     pub tracking_number: String,
     pub lines: Vec<ShipLine>,
     pub notes: String,
+    /// The packages the goods go in (warehouse mode: packing).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<crate::picking::Package>,
 }
 
 /// Goods received for a purchase order, or (`receipt_id` set) sent back to
@@ -1921,6 +1948,19 @@ pub struct WorkOrder {
     pub planned_date: String,
     pub status: WoStatus,
     pub notes: String,
+    /// The routing whose operations it is made by (empty: the one valid when
+    /// it starts, if the product has one; see [`crate::production`]).
+    pub routing_id: Option<Id>,
+    /// The operations, copied from the routing when it started. None: made
+    /// without a routing, in one step (as before routings).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<crate::production::WoOperation>,
+    /// Good units taken into stock so far, and units scrapped.
+    pub produced: f64,
+    pub scrapped: f64,
+    /// Standard cost of a good unit, and its materials, fixed when it started.
+    pub standard_cost: f64,
+    pub standard_material: f64,
 }
 
 // ─────────────────────────────── HR ──────────────────────────────

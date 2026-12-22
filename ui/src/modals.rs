@@ -55,6 +55,7 @@ pub fn ModalHost() -> impl IntoView {
                 Modal::Import { kind } => ("Import data".into(), crate::data_import::import_view(kind)),
                 Modal::SendDocument { doc, id } => (format!("E-mail {}", doc.label().to_lowercase()), send_document_view(doc, id)),
                 Modal::Notifications => ("Notifications".into(), crate::account::notifications_view()),
+                Modal::Preferences => ("Preferences".into(), crate::prefs::preferences_view()),
                 Modal::TwoFactor => ("Two-factor sign-in".into(), crate::account::two_factor_view()),
             };
             let dialog = NodeRef::<leptos::html::Div>::new();

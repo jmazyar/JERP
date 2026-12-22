@@ -635,6 +635,10 @@ impl Database {
                 None if !tax_code.trim().is_empty() => return Err(format!("Tax code {} does not exist", tax_code.trim())),
                 None => parts.push(Part::plain(gain, -proceeds)),
             }
+            // The proceeds are in the company's currency.
+            if !self.bank_currency(bank).is_empty() {
+                return Err(format!("Bank account {} is in {}: the proceeds of an asset are paid into an account in {}", self.bank_account(bank).label(), self.bank_currency(bank), self.company_currency()));
+            }
             parts.push(Part::plain(self.bank_ledger(bank)?, gross));
         }
         let je = self.post_parts(&date, &format!("Disposal of {} {}", a.code, a.name), ASSET_SOURCE, &a.code, parts)?;
@@ -825,8 +829,9 @@ impl Database {
         };
         // In the company's currency: a payment of a document in another
         // currency at the value it took off the books (its amount in the
-        // document's currency in the text).
-        let value = |p: &Payment| if p.currency.is_empty() { p.amount } else { p.settled_company };
+        // document's currency in the text); money on account in another
+        // currency at what it was booked at.
+        let value = |p: &Payment| if p.currency.is_empty() { p.amount } else if money::cents(p.settled_company) != 0 { p.settled_company } else { p.amount_company };
         let text = |t: String, p: &Payment| if p.currency.is_empty() { t } else { format!("{t} ({:.2} {})", p.amount, p.currency) };
         if customer {
             for i in self.invoices.iter().filter(|i| i.customer_id == Some(id) && i.status != InvoiceStatus::Draft) {
@@ -853,7 +858,7 @@ impl Database {
                         let n = self.get::<Invoice>(i).map(|i| i.number.clone()).unwrap_or_default();
                         out.push(mv(&p.date, &p.number, text(format!("{} for {n}", kind_text(p)), p), "", 0.0, value(p)));
                     }
-                    (None, None, _) if p.direction == PaymentDirection::Incoming => out.push(mv(&p.date, &p.number, "Payment on account".into(), "", 0.0, p.amount)),
+                    (None, None, _) if p.direction == PaymentDirection::Incoming => out.push(mv(&p.date, &p.number, text("Payment on account".into(), p), "", 0.0, value(p))),
                     (None, None, _) => out.push(mv(&p.date, &p.number, "Refund".into(), "", p.amount, 0.0)),
                     (Some(_), _, _) => out.push(mv(&p.date, &p.number, text(format!("Reversal of payment {}", p.reference), p), "", value(p), 0.0)),
                 }

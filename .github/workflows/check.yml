@@ -318,9 +318,17 @@ jobs:
           last=$(git describe --tags --abbrev=0 "$from" 2>/dev/null || true)
           if [ -z "$last" ]; then echo "No release yet: skipping the upgrade test"; exit 0; fi
           echo "Upgrading from $last"
-          # Outside the workspace, so the new image's build context stays clean.
-          old="$RUNNER_TEMP/old" && mkdir "$old" && git archive "$last" | tar -x -C "$old"
-          docker build -q -t jerp-server:upgrade-from -f "$old/docker/server.Dockerfile" "$old"
+          # The image that release published, as companies run it; built from
+          # the release's source only when there is none (12 minutes saved).
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/jerp-server:${last#v}"
+          if docker pull -q "$image"; then
+            docker tag "$image" jerp-server:upgrade-from
+          else
+            echo "::notice title=Upgrade test::No published image $image: building $last from its source."
+            # Outside the workspace, so the new image's build context stays clean.
+            old="$RUNNER_TEMP/old" && mkdir "$old" && git archive "$last" | tar -x -C "$old"
+            docker build -q -t jerp-server:upgrade-from -f "$old/docker/server.Dockerfile" "$old"
+          fi
           # Older images may lack the health check: upgrade.py waits for the server itself.
           JERP_IMAGE=jerp-server:upgrade-from docker compose -p jerp-ci --env-file ci.env up -d db app
           (cd server/tests && python3 upgrade.py before http://localhost:8080)

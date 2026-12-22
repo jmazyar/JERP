@@ -481,6 +481,118 @@ def customer_portal():
     check(anon.call("login", username=email, password=password)[0] != 200, "nor signs in")
 
 
+def own_preferences():
+    """Everybody keeps their own theme, date format and start page with their
+    account, on every device; colleagues do not get them."""
+    print("Own preferences")
+    paul = Client()
+    paul.login("paul", "demo")
+    prefs = {"theme": "Dark", "compact": True, "date_format": "DayMonthYear", "start": "MyDay"}
+    status, out = paul.run({"type": "SetPrefs", "prefs": prefs})
+    check(status == 200, f"a person saves their own preferences ({status} {out})")
+    elsewhere = Client().login("paul", "demo")
+    me = next((u for u in elsewhere["users"] if u["username"] == "paul"), {})
+    check(me.get("prefs") == prefs, f"and gets them back when signing in elsewhere ({me.get('prefs')})")
+    colleague = Client().login("emma", "demo")
+    other = next((u for u in colleague["users"] if u["username"] == "paul"), {})
+    check(not other.get("prefs"), "colleagues do not get them")
+    status, _ = paul.run({"type": "SetPrefs", "prefs": {}})
+    check(status == 200, "back to the standard ones")
+
+
+def portal_link_limits():
+    """Invitation links to the portal are limited per customer and staff
+    member an hour, with a clear message."""
+    print("Customer portal: invitation limits")
+    lukas = Client()
+    db = lukas.login("lukas", "demo")
+    customer = db["customers"][-1]
+    email = f"portal-limit-{uuid.uuid4().hex[:8]}@example.com"
+    invite = {"op": "Invite", "customer_id": customer["id"], "contact_id": None, "name": "Max Limit", "email": email}
+    status, out = lukas.run({"type": "Portal", "action": invite})
+    if status != 200:
+        check(False, f"an account to send invitations to ({status} {out})")
+        return
+    account = out["outcome"]["id"]
+    statuses, body = [], ""
+    for _ in range(12):
+        status, _, body = lukas.call("portal_link", user_id=str(account))
+        statuses.append(status)
+        if status != 200:
+            break
+    check(statuses[-1] == 429 and all(s == 200 for s in statuses[:-1]) and "minutes" in body,
+          f"after a number of links the next one is refused with a clear message ({statuses} {body[:200]})")
+
+
+def supplier_portal():
+    """A person at a vendor is invited by purchasing staff, chooses a password
+    with the link and sees only that vendor's documents; they confirm an
+    order and ask for a change of details, staff requests are refused."""
+    print("Supplier portal")
+    lea = Client()  # warehouse: purchasing
+    db = lea.login("lea", "demo")
+    ordered = [o for o in db["purchase_orders"] if o["status"] == "Ordered" and o.get("vendor_id")]
+    vendor = ordered[0]["vendor_id"] if ordered else db["vendors"][0]["id"]
+    email = f"supplier-{uuid.uuid4().hex[:8]}@example.com"
+    invite = {"op": "Invite", "vendor_id": vendor, "name": "Sam Seller", "email": email}
+    lukas = Client()
+    lukas.login("lukas", "demo")
+    status, _ = lukas.run({"type": "SupplierPortal", "action": invite})
+    check(status != 200, "staff without purchasing do not invite vendors")
+    status, out = lea.run({"type": "SupplierPortal", "action": invite})
+    check(status == 200, f"purchasing staff invite a person at a vendor ({status} {out})")
+    if status != 200:
+        return
+    account = out["outcome"]["id"]
+    check(lukas.call("supplier_portal_link", user_id=str(account))[0] == 403, "only purchasing staff ask for its link")
+    check(lea.call("supplier_portal_link", user_id=str(db["users"][0]["id"]))[0] in (403, 404), "no link for a colleague's account")
+    status, _, body = lea.call("supplier_portal_link", user_id=str(account))
+    link = json.loads(body) if status == 200 else {}
+    check(status == 200 and (link.get("mailed") or "#reset=" in (link.get("link") or "")),
+          f"the invitation link is e-mailed or shown to pass on ({status} {body[:200]})")
+    if link.get("mailed") or "#reset=" not in (link.get("link") or ""):
+        return
+    password = "Supplier-Pass-2026-long!"
+    anon = Client()
+    status, _, body = anon.call("password_reset_confirm", token=link["link"].split("#reset=", 1)[1], password=password)
+    check(status == 200, f"the person chooses a password with the link ({status} {body})")
+    portal = Client()
+    seen = portal.login(email, password)
+    check([v["id"] for v in seen["vendors"]] == [vendor], "the portal shows only the own vendor")
+    check(all(o.get("vendor_id") == vendor and o["status"] != "Draft" and not o.get("notes") for o in seen["purchase_orders"]),
+          "only the own orders sent, without the company's notes")
+    check(all(b.get("vendor_id") == vendor for b in seen["bills"]) and all(q.get("vendor_id") == vendor for q in seen["vendor_quotes"]),
+          "only the own bills and quotes")
+    check(all(len(r["vendors"]) == 1 and r["vendors"][0].get("vendor_id") == vendor for r in seen["rfqs"]),
+          "of a request for quotation only the own entry, not the other vendors asked")
+    check(not any(seen.get(k) for k in ("customers", "employees", "journal_entries", "leads", "audit_log", "comments")),
+          "nothing of the company's own records")
+    check([u["username"] for u in seen["users"]] == [email] and not seen["users"][0].get("password_hash"),
+          "no other accounts and no password hash")
+    status, _ = portal.run({"type": "Save", "kind": "Vendor", "record": dict(seen["vendors"][0], iban="DE00123")})
+    check(status != 200, "the portal cannot save records")
+    status, _ = portal.run({"type": "UpdateSettings", "settings": db["settings"]})
+    check(status != 200, "the portal cannot change settings")
+    status, _ = portal.run({"type": "SupplierPortal", "action": dict(invite, email="friend@example.com")})
+    check(status != 200, "the portal cannot invite")
+    check(portal.call("export_backup")[0] == 403 and portal.call("supplier_portal_link", user_id=str(account))[0] == 403
+          and portal.call("portal_link", user_id=str(account))[0] == 403, "the portal reaches no staff endpoints")
+    status, out = portal.run({"type": "SupplierPortal", "action": {"op": "ChangeDetails", "phone": "+49 30 555 0100"}})
+    check(status == 200, f"the vendor asks for a change of its details ({status} {out})")
+    mine = [o for o in seen["purchase_orders"] if o["status"] == "Ordered"]
+    if mine:
+        order = mine[0]["id"]
+        status, out = portal.run({"type": "SupplierPortal", "action": {"op": "AcknowledgeOrder", "id": order}})
+        check(status == 200, f"the vendor confirms an order ({status} {out})")
+        staff_view = next((o for o in lea.load()["purchase_orders"] if o["id"] == order), {})
+        check(bool(staff_view.get("supplier", {}).get("acknowledged_at")), "and staff see the confirmation on the order")
+    lea.load()  # choosing the password changed the account since lea's screen
+    status, _ = lea.run({"type": "SupplierPortal", "action": {"op": "SetAccess", "user_id": account, "active": False}})
+    check(status == 200, "staff switch the access off")
+    status, _ = portal.run({"type": "SupplierPortal", "action": {"op": "ChangeDetails", "note": "Again"}})
+    check(status != 200, "a switched-off account does nothing more")
+    check(anon.call("login", username=email, password=password)[0] != 200, "nor signs in")
+
 def wait_until_up(seconds=90):
     for _ in range(seconds):
         if ready():
@@ -796,6 +908,9 @@ def main():
     paul.login("paul", "demo")
     automation(admin, paul)
     customer_portal()
+    supplier_portal()
+    portal_link_limits()
+    own_preferences()
 
     second = os.environ.get("SECOND_SERVER_CMD")
     if second:

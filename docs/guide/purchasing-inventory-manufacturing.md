@@ -2,7 +2,7 @@
 
 # Purchasing, inventory and manufacturing
 
-**On this page:** [Purchasing: from order to payment](#purchasing-from-order-to-payment) · [Inventory](#inventory) · [Manufacturing](#manufacturing)
+**On this page:** [Purchasing: from order to payment](#purchasing-from-order-to-payment) · [Supplier portal](#supplier-portal) · [Inventory](#inventory) · [Manufacturing](#manufacturing)
 
 ## Purchasing: from order to payment
 
@@ -91,6 +91,39 @@ The vendor's panel shows its **scorecard**, worked out from its history:
 | Orders and spend | Orders sent and their net value. |
 
 The **score** weighs on time 40 %, quality 30 %, quantity 20 % and answering requests 10 %, of what there is to go by. The comparison of quotes shows it for each vendor.
+
+
+## Supplier portal
+
+On a [company server](../SERVER.md), your vendors can sign in to their own **supplier portal**. There they answer your requests for quotation, confirm your purchase orders, announce deliveries, send their invoices and see when you paid them. The desktop and mobile apps working on their own data and the stand-alone web version have no portal: there the section on the vendor says so.
+
+**Invite a person at a vendor** (you need access to purchasing):
+
+1. Open the vendor. Under **Supplier portal**, click **Invite to the supplier portal**.
+2. Name and e-mail start as the vendor's contact person and e-mail; change them if someone else answers you. Click **Invite**. Their e-mail address is their username.
+3. With e-mail set up on the server, they get a link to choose their password. Without e-mail, JERP shows the link: send it to them yourself, and to nobody else. It works once, for 7 days. **New link** sends a fresh one; older links stop working.
+4. **Switch off** ends their access at once; **Switch on** gives it back.
+
+Supplier portal accounts have the role *Supplier*. You cannot make one in **Users & roles**, and they are never linked to an employee or a customer.
+
+**What the vendor sees.** Only their own company's documents, and only what is meant for them:
+
+- **Requests for quotation** sent to them, with the items, quantities and dates needed. Of the vendors asked they see only themselves, and of an award only whether their own quote won.
+- Their own **quotes**.
+- **Purchase orders** once sent (never drafts), with what you asked for, prices and the delivery address; without your internal notes, accounts or cost centers.
+- The **goods receipts** of those orders (what you received and when), their **invoices** (posted bills, and the ones they sent in the portal while you check them) and the **payments** on them.
+- Of your company: name, address, e-mail, phone, logo and colours, and what the printed documents show. Nothing else: no other vendors, no customers, stock, costs, comments or attached documents, and none of your staff.
+
+**What the vendor can do:**
+
+- **Quote** for an open request, until its due date: per line a price (lines without one are not offered), the quantity, the lead time; freight, other costs, payment terms and how long the prices hold. Until you award or cancel the request they can update their quote; the request gets a note, and the first quote gives its owner in purchasing a to-do. Compare and award as usual (see [Requests for quotation](#requests-for-quotation)).
+- **Confirm a purchase order** with the delivery date you asked for, or **propose another date**. A proposal does not change the order: you get a to-do and the order's panel shows **Accept date** (it becomes the expected date) and **Decline** (the vendor sees that you keep your date).
+- **Announce a shipment**: when it left and arrives, carrier, tracking number and the quantity of each line. The order's panel lists the announcements and you get a to-do; receive the goods as usual when they come.
+- **Send an invoice**: invoice number, date, total and the order it is for. This makes a **draft bill** (from the order's lines when it names one, else one line with the total) with the vendor's invoice number and date. A vendor never posts a bill: you get a to-do, check it as usual (the three-way match applies) and post it, or cancel it. The vendor sees it as *Being checked* until then. They cannot send the same invoice number twice.
+- **Ask for a change of details** (contact person, phone, e-mail, address): the vendor record does not change by itself, you get a to-do. Bank details are never changed this way.
+- Change their password, preferences and two-factor sign-in.
+
+They cannot attach documents, and each account sends at most 60 answers and notices a day. Every action is in the audit log and leaves a note on the record. The to-dos go to the last person in purchasing who worked on the record, else to someone with purchasing.
 
 ---
 

@@ -125,6 +125,57 @@ impl Applications {
     }
 }
 
+/// Links to the customer portal (each one an e-mail, or a link that ends
+/// the account's earlier ones) one staff member asks for in [`HOUR`]…
+const INVITES_PER_STAFF: u32 = 30;
+/// …and that go to the accounts of one customer.
+const INVITES_PER_CUSTOMER: u32 = 10;
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+/// Who is limited: a staff member, or a customer.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Invited {
+    By(u64),
+    To(u64),
+}
+
+/// Customer portal links lately, per staff member and per customer, so
+/// that nobody fills the customers' mailboxes (or the server's e-mail
+/// queue) with invitations. The counts live in memory: a restart forgets them.
+#[derive(Default)]
+pub struct Invitations(Mutex<HashMap<Invited, (u32, Instant)>>);
+
+impl Invitations {
+    /// Count a link `staff` asks for an account of `customer`. `Err`: too
+    /// many, with what to tell them.
+    pub fn attempt(&self, staff: u64, customer: u64) -> Result<(), String> {
+        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() >= REMEMBERED {
+            seen.retain(|_, (_, since)| since.elapsed() < HOUR);
+        }
+        let minutes = |since: &Instant| HOUR.saturating_sub(since.elapsed()).as_secs() / 60 + 1;
+        let limits = [
+            (Invited::By(staff), INVITES_PER_STAFF, "You have sent many portal invitations in the last hour"),
+            (Invited::To(customer), INVITES_PER_CUSTOMER, "This customer has been sent many portal invitations in the last hour"),
+        ];
+        for (key, most, why) in limits {
+            if let Some((n, since)) = seen.get(&key) {
+                if *n >= most && since.elapsed() < HOUR {
+                    return Err(format!("{why}. Try again in {} minutes.", minutes(since)));
+                }
+            }
+        }
+        for (key, _, _) in limits {
+            let count = seen.entry(key).or_insert((0, Instant::now()));
+            if count.1.elapsed() >= HOUR {
+                *count = (0, Instant::now());
+            }
+            count.0 += 1;
+        }
+        Ok(())
+    }
+}
+
 /// Who is asking. Behind the HTTPS front door (a proxy on a private address)
 /// it is the last address in `X-Forwarded-For`, the one the proxy itself saw;
 /// from anywhere else that header proves nothing and is ignored.
@@ -195,6 +246,23 @@ mod tests {
         }
         assert!(a.attempt(ip(1)).is_err());
         assert!(a.attempt(ip(2)).is_ok(), "other addresses are not affected");
+    }
+
+    #[test]
+    fn portal_invitations_are_limited_per_staff_member_and_customer() {
+        let i = Invitations::default();
+        for _ in 0..INVITES_PER_CUSTOMER {
+            assert!(i.attempt(1, 7).is_ok());
+        }
+        let e = i.attempt(2, 7).unwrap_err();
+        assert!(e.contains("This customer") && e.contains("minutes"), "{e}");
+        // The refused one did not count for the other staff member.
+        for n in 0..INVITES_PER_STAFF {
+            assert!(i.attempt(2, 100 + u64::from(n)).is_ok());
+        }
+        let e = i.attempt(2, 999).unwrap_err();
+        assert!(e.starts_with("You have sent"), "{e}");
+        assert!(i.attempt(3, 999).is_ok(), "others are not affected");
     }
 
     #[test]

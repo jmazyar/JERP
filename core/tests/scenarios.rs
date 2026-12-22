@@ -7022,3 +7022,814 @@ fn documents_in_the_companys_currency_stay_as_they_were() {
     }
     assert_sound(&db);
 }
+
+// ───────────────────────── customer portal: limits ─────────────────────────
+
+#[test]
+fn a_portal_account_sends_a_limited_number_of_requests_a_day() {
+    let mut db = demo();
+    let (invoice, a, line) = invoiced_goods(&db);
+    let b = other_customer(&db, a);
+    let user = portal_user(&mut db, a, "busy@example.com");
+    let elsewhere = portal_user(&mut db, b, "calm@other.example");
+    let before = db.portal_requests_on(db.user_by_name(&user).unwrap(), TODAY) as u32;
+    change_settings(&mut db, |s| s.sales.portal_requests_per_day = before + 3);
+    let case = |n: u32| Command::Portal { action: PortalAction::OpenCase { subject: format!("Request {n}"), description: String::new() } };
+    let ret = || Command::Portal { action: PortalAction::RequestReturn { invoice_id: invoice, line, quantity: 1.0, reason: "Damaged".into() } };
+    // Cases, returns and changes of details count together.
+    run(&mut db, &user, case(1));
+    run(&mut db, &user, ret());
+    let change = PortalAction::ChangeDetails { phone: "+49 30 1".into(), email: String::new(), address: String::new(), note: String::new() };
+    run(&mut db, &user, Command::Portal { action: change });
+    let e = refused(&mut db, &user, case(4));
+    assert!(e.contains("tomorrow"), "{e}");
+    refused(&mut db, &user, ret());
+    // Another customer's account is not affected.
+    run(&mut db, &elsewhere, case(5));
+    // The company decides how many; never none.
+    change_settings(&mut db, |s| s.sales.portal_requests_per_day = before + 4);
+    run(&mut db, &user, case(6));
+    assert_eq!(db.portal_requests_on(db.user_by_name(&user).unwrap(), TODAY) as u32, before + 4);
+    let mut settings = db.settings.clone();
+    settings.sales.portal_requests_per_day = 0;
+    refused(&mut db, "admin", Command::UpdateSettings { settings });
+    assert_eq!(SalesSettings::default().portal_requests_per_day, 10);
+    assert_sound(&db);
+}
+
+// ───────────────────────── fields of your own: what staff learn ─────────────────────────
+
+#[test]
+fn staff_do_not_learn_of_fields_kept_from_their_role() {
+    let mut db = demo();
+    let secret = CustomField { kind: EntityKind::Employee, label: "Union member".into(), roles: vec![Role::Hr], ..Default::default() };
+    change_settings(&mut db, |s| s.custom_fields.extend([loyalty_tier(), secret.clone()]));
+    let paul = db.user_by_name("paul").unwrap().clone();
+    let emp = paul.employee_id.expect("Paul is an employee");
+    let mut e = db.get_value(EntityKind::Employee, emp).unwrap();
+    e["custom"] = json!({"union_member": "yes"});
+    run(&mut db, "felix", Command::Save { kind: EntityKind::Employee, record: e });
+    // HR and the administrator get the definition; the others not even its label.
+    for name in ["felix", "admin"] {
+        let u = db.user_by_name(name).unwrap().clone();
+        assert!(db.view_for(Some(&u)).settings.custom_fields.iter().any(|f| f.key == "union_member"), "{name}");
+        let history = db.history_for(&u, EntityKind::Employee, emp, &db.audit_log);
+        assert!(history.iter().flat_map(|a| &a.changes).any(|c| c.field == "custom.union_member"), "{name}");
+    }
+    for name in ["paul", "lukas", "emma", "hannah"] {
+        let u = db.user_by_name(name).unwrap().clone();
+        let view = db.view_for(Some(&u));
+        assert!(view.settings.custom_fields.iter().any(|f| f.key == "loyalty_tier"), "{name}: a field for everybody stays");
+        let text = serde_json::to_string(&view).unwrap();
+        assert!(!text.contains("Union member") && !text.contains("union_member"), "{name} learns of the HR-only field");
+        let delta = serde_json::to_string(&db.delta(&[(EntityKind::Employee, emp)], 0, &u)).unwrap();
+        assert!(!delta.contains("Union member") && !delta.contains("union_member"), "{name}: in what changed");
+        let history = db.history_for(&u, EntityKind::Employee, emp, &db.audit_log);
+        assert!(history.iter().flat_map(|a| &a.changes).all(|c| c.field != "custom.union_member"), "{name}: in the history");
+        // Only administrators save the settings: never from a view without the field.
+        refused(&mut db, name, Command::UpdateSettings { settings: view.settings.clone() });
+    }
+    // The administrator saves the settings from their view: every field stays.
+    let admin = db.user_by_name("admin").unwrap().clone();
+    let mut settings = db.view_for(Some(&admin)).settings;
+    settings.company_name.push_str(" Group");
+    run(&mut db, "admin", Command::UpdateSettings { settings });
+    assert!(db.settings.custom_fields.iter().any(|f| f.key == "union_member") && db.settings.custom_fields.len() == 2);
+    // Paul saves his own record from his view: the value he does not see stays.
+    let mut mine = db.view_for(Some(&paul)).get_value(EntityKind::Employee, emp).unwrap();
+    mine["phone"] = json!("+49 30 1112223");
+    run(&mut db, "paul", Command::Save { kind: EntityKind::Employee, record: mine });
+    assert_eq!(db.get::<Employee>(emp).unwrap().custom.get("union_member"), Some(&json!("yes")));
+    assert_sound(&db);
+}
+
+// ───────────────────────── a person's own preferences ─────────────────────────
+
+#[test]
+fn everybody_keeps_their_own_preferences() {
+    let mut db = demo();
+    let prefs = UserPrefs { theme: Theme::Dark, compact: true, date_format: DateFormat::DayMonthYear, start: StartPage::MyDay };
+    run(&mut db, "paul", Command::SetPrefs { prefs: prefs.clone() });
+    let paul = db.user_by_name("paul").unwrap().clone();
+    assert_eq!(paul.prefs, prefs);
+    assert!(db.user_by_name("emma").unwrap().prefs.is_default(), "only their own");
+    // Colleagues do not get them; they themselves and the administrator do.
+    let emma = db.user_by_name("emma").unwrap().clone();
+    assert!(db.view_for(Some(&emma)).users.iter().filter(|u| u.id == paul.id).all(|u| u.prefs.is_default()));
+    assert_eq!(db.view_for(Some(&paul)).get::<User>(paul.id).unwrap().prefs, prefs);
+    let admin = db.user_by_name("admin").unwrap().clone();
+    assert_eq!(db.view_for(Some(&admin)).get::<User>(paul.id).unwrap().prefs, prefs);
+    // The administrator saving Paul's account in the users form keeps them.
+    let mut record = db.get_value(EntityKind::User, paul.id).unwrap();
+    record["prefs"] = json!({});
+    record["full_name"] = json!("Paul P.");
+    run(&mut db, "admin", Command::Save { kind: EntityKind::User, record });
+    assert_eq!(db.get::<User>(paul.id).unwrap().prefs, prefs);
+    // A customer portal account chooses its theme and date format only.
+    let (_, a, _) = invoiced_goods(&db);
+    let portal = portal_user(&mut db, a, "prefs@example.com");
+    run(&mut db, &portal, Command::SetPrefs { prefs });
+    let mine = &db.user_by_name(&portal).unwrap().prefs;
+    assert_eq!((mine.theme, mine.date_format, mine.compact, mine.start), (Theme::Dark, DateFormat::DayMonthYear, false, StartPage::Dashboard));
+    assert_sound(&db);
+}
+
+// ── Warehouse mode (handheld scanners) ──────────────────────────────────────
+
+/// A stocked product whose barcode is "400" and its SKU.
+fn scanned_product(db: &mut Database, sku: &str, category: &str, tracking: &str) -> Id {
+    let record = json!({"sku": sku, "name": sku, "kind": "Stockable", "cost_price": 2.0, "barcode": format!("400{sku}"),
+        "category": category, "tracking": tracking, "active": true});
+    save(db, "admin", EntityKind::Product, record)
+}
+
+/// Goods taken into the first warehouse at 2.00, with a lot, expiry and bin.
+fn stock_in(db: &mut Database, product: Id, quantity: f64, lot: &str, expiry: &str, bin: &str) {
+    let record = json!({"date": TODAY, "product_id": product, "warehouse_id": db.warehouses[0].id, "quantity": quantity, "unit_cost": 2.0,
+        "lot": lot, "expiry_date": expiry, "bin": bin});
+    save(db, "admin", EntityKind::StockMove, record);
+}
+
+fn floor(db: &mut Database, action: WarehouseAction) -> Outcome {
+    run(db, "admin", Command::Warehouse { action })
+}
+
+#[test]
+fn scanned_codes_are_read_as_what_is_expected() {
+    let (mut db, _, vendor) = new_company();
+    let wh = db.warehouses[0].id;
+    let milk = scanned_product(&mut db, "MILK", "Dairy", "Lot");
+    let bolt = scanned_product(&mut db, "BOLT", "Tools", "None");
+    stock_in(&mut db, milk, 5.0, "L-7", "2027-01-31", "A-1");
+    let any = ScanContext::default();
+    assert_eq!(db.scan(" 400MILK ", &any), ScanHit::Product { id: milk, per_scan: 1.0 });
+    assert_eq!(db.scan("bolt", &any), ScanHit::Product { id: bolt, per_scan: 1.0 }, "the SKU, in any case");
+    assert_eq!(db.scan("l-7", &any), ScanHit::Lot { product_id: milk, lot: "L-7".into(), serial: false });
+    assert_eq!(db.scan("a-1", &any), ScanHit::Bin { warehouse_id: wh, bin: "A-1".into() });
+    assert_eq!(db.scan("nothing", &any), ScanHit::Unknown);
+    let po = sent_po(&mut db, vendor, bolt, 3.0, 1.0);
+    let number = db.get::<PurchaseOrder>(po).unwrap().number.clone();
+    assert_eq!(db.scan(&number.to_lowercase(), &any), ScanHit::Document { kind: EntityKind::PurchaseOrder, id: po });
+    // A code that is a lot and a bin: what is expected comes first.
+    stock_in(&mut db, bolt, 1.0, "", "", "L-7");
+    let bin = ScanContext { want: ScanWant::Bin, warehouse_id: Some(wh), product_id: None };
+    assert_eq!(db.scan("L-7", &bin), ScanHit::Bin { warehouse_id: wh, bin: "L-7".into() });
+    assert!(matches!(db.scan("L-7", &any), ScanHit::Lot { .. }));
+    // A barcode belongs to one product.
+    let copy = json!({"sku": "COPY", "name": "Copy", "kind": "Stockable", "barcode": "400milk"});
+    let why = refused(&mut db, "admin", Command::Save { kind: EntityKind::Product, record: copy });
+    assert!(why.contains("MILK"), "names the product that has it: {why}");
+    let copy = json!({"sku": "COPY", "name": "Copy", "kind": "Stockable", "barcode": "bolt"});
+    refused(&mut db, "admin", Command::Save { kind: EntityKind::Product, record: copy });
+}
+
+#[test]
+fn receiving_by_scanning_adds_up_what_arrives() {
+    let (mut db, _, vendor) = new_company();
+    let milk = scanned_product(&mut db, "MILK", "Dairy", "Lot");
+    let po = sent_po(&mut db, vendor, milk, 10.0, 2.0);
+    let gr = floor(&mut db, WarehouseAction::StartReceipt { purchase_order_id: po }).id.unwrap();
+    assert_eq!(db.get::<Receipt>(gr).unwrap().lines[0].quantity, 0.0, "nothing has arrived yet");
+    let scan = |quantity: f64, lot: &str| WarehouseAction::ReceiveScan {
+        receipt_id: gr,
+        code: "400MILK".into(),
+        quantity,
+        lot: lot.into(),
+        expiry_date: "2027-03-31".into(),
+        bin: "A-1".into(),
+    };
+    let why = refused(&mut db, "admin", Command::Warehouse { action: scan(1.0, "") });
+    assert!(why.contains("lot"), "a product tracked by lot needs its lot: {why}");
+    floor(&mut db, scan(4.0, "L-1"));
+    floor(&mut db, scan(2.0, "L-1"));
+    floor(&mut db, scan(3.0, "L-2"));
+    let got: Vec<(f64, String)> = db.get::<Receipt>(gr).unwrap().lines.iter().map(|l| (l.quantity, l.lot.clone())).collect();
+    assert_eq!(got, vec![(6.0, "L-1".to_string()), (3.0, "L-2".to_string())], "scans add up by lot");
+    // More than ordered needs the company's tolerance.
+    refused(&mut db, "admin", Command::Warehouse { action: scan(2.0, "L-2") });
+    change_settings(&mut db, |s| s.stock.over_receipt_pct = 10.0);
+    floor(&mut db, scan(2.0, "L-2"));
+    refused(&mut db, "admin", Command::Warehouse { action: scan(1.0, "L-2") });
+    // Starting again goes on with the same receipt.
+    assert_eq!(floor(&mut db, WarehouseAction::StartReceipt { purchase_order_id: po }).id, Some(gr));
+    run(&mut db, "admin", Command::ValidateReceipt { id: gr });
+    assert_eq!(db.qty_at(milk, None, Some("L-1"), Some("A-1")), 6.0);
+    assert_eq!(db.qty_at(milk, None, Some("L-2"), Some("A-1")), 5.0);
+    assert_eq!(db.lot_expiry(milk, "L-2"), "2027-03-31");
+    assert_eq!(db.get::<PurchaseOrder>(po).unwrap().status, PoStatus::Received);
+    assert_sound(&db);
+}
+
+#[test]
+fn put_away_suggests_a_bin_and_moves_the_goods() {
+    let (mut db, _, _) = new_company();
+    let wh = db.warehouses[0].id;
+    let cheese = scanned_product(&mut db, "CHEESE", "Dairy", "None");
+    let milk = scanned_product(&mut db, "MILK", "Dairy", "None");
+    let bolt = scanned_product(&mut db, "BOLT", "Tools", "None");
+    let misc = scanned_product(&mut db, "MISC", "", "None");
+    stock_in(&mut db, cheese, 5.0, "", "", "");
+    assert_eq!(db.suggest_bin(cheese, wh), PutAwaySuggestion { bin: String::new(), reason: PutAwayReason::NoBin });
+    stock_in(&mut db, milk, 2.0, "", "", "B-10");
+    stock_in(&mut db, milk, 1.0, "", "", "B-2");
+    stock_in(&mut db, bolt, 1.0, "", "", "Z-9");
+    let move_bolt = WarehouseAction::PutAway { warehouse_id: wh, product_id: bolt, lot: String::new(), from_bin: "Z-9".into(), to_bin: "C-1".into(), quantity: 1.0 };
+    floor(&mut db, move_bolt);
+    assert_eq!(db.bins(wh), vec!["B-2", "B-10", "C-1", "Z-9"], "in the order they are walked");
+    // The emptiest bin of the same category, then where the product is.
+    assert_eq!(db.suggest_bin(cheese, wh), PutAwaySuggestion { bin: "B-2".into(), reason: PutAwayReason::SameCategory });
+    let put = |quantity: f64, to: &str| WarehouseAction::PutAway { warehouse_id: wh, product_id: cheese, lot: String::new(), from_bin: String::new(), to_bin: to.into(), quantity };
+    floor(&mut db, put(3.0, "B-2"));
+    assert_eq!(db.suggest_bin(cheese, wh), PutAwaySuggestion { bin: "B-2".into(), reason: PutAwayReason::SameProduct });
+    assert_eq!((db.qty_at(cheese, Some(wh), None, Some("B-2")), db.qty_at(cheese, Some(wh), None, Some(""))), (3.0, 2.0));
+    // Not more than is there, and never into quarantine.
+    refused(&mut db, "admin", Command::Warehouse { action: put(3.0, "B-2") });
+    refused(&mut db, "admin", Command::Warehouse { action: put(1.0, QUARANTINE_BIN) });
+    // Without a category: a known bin that is empty now.
+    assert_eq!(db.suggest_bin(misc, wh), PutAwaySuggestion { bin: "Z-9".into(), reason: PutAwayReason::EmptyBin });
+    assert_eq!(db.on_hand(cheese, None), 5.0, "moving between bins changes no stock");
+    assert_stock_value(&db, 18.0);
+}
+
+#[test]
+fn a_wave_is_picked_along_the_bins_first_expiring_first() {
+    let (mut db, customer, _) = new_company();
+    let wh = db.warehouses[0].id;
+    let milk = scanned_product(&mut db, "MILK", "Dairy", "Lot");
+    let bolt = scanned_product(&mut db, "BOLT", "Tools", "None");
+    stock_in(&mut db, milk, 4.0, "L-LATE", "2027-06-30", "A-2");
+    stock_in(&mut db, milk, 3.0, "L-SOON", "2027-01-31", "B-10");
+    stock_in(&mut db, milk, 5.0, "L-OPEN", "", "A-1");
+    stock_in(&mut db, bolt, 2.0, "", "", "B-2");
+    stock_in(&mut db, bolt, 10.0, "", "", "A-10");
+    let first = confirmed_order(&mut db, customer, milk, 5.0, 3.0);
+    let second = confirmed_order(&mut db, customer, bolt, 3.0, 1.0);
+    let third = confirmed_order(&mut db, customer, milk, 9.0, 3.0);
+    let list = db.pick_list(&[first, second, third], wh).unwrap();
+    let route: Vec<(&str, &str, f64)> = list.lines.iter().map(|l| (l.bin.as_str(), l.lot.as_str(), l.quantity)).collect();
+    // The soonest lot goes first, lots without a date last; the list follows the bins.
+    assert_eq!(route, vec![("A-1", "L-OPEN", 5.0), ("A-2", "L-LATE", 4.0), ("A-10", "", 3.0), ("B-10", "L-SOON", 3.0)]);
+    let late = &list.lines[1];
+    let split: Vec<(Id, f64)> = late.orders.iter().map(|o| (o.sales_order_id, o.quantity)).collect();
+    assert_eq!(split, vec![(first, 2.0), (third, 2.0)], "one place picked once for two orders");
+    assert_eq!(list.shortages.len(), 1);
+    assert_eq!((list.shortages[0].sales_order_id, list.shortages[0].missing), (third, 2.0));
+
+    // Picked as listed: a draft delivery of exactly that for each order.
+    let picks: Vec<PickedLine> = list
+        .lines
+        .iter()
+        .flat_map(|l| {
+            l.orders.iter().map(|o| PickedLine {
+                sales_order_id: o.sales_order_id,
+                order_line: o.order_line,
+                product_id: l.product_id,
+                lot: l.lot.clone(),
+                bin: l.bin.clone(),
+                quantity: o.quantity,
+            })
+        })
+        .collect();
+    let mut too_many = picks.clone();
+    too_many[2].quantity = 30.0;
+    refused(&mut db, "admin", Command::Warehouse { action: WarehouseAction::Pick { warehouse_id: wh, picks: too_many } });
+    floor(&mut db, WarehouseAction::Pick { warehouse_id: wh, picks });
+    let dn = db.deliveries.iter().find(|d| d.sales_order_id == Some(first)).unwrap().clone();
+    let lines: Vec<(&str, &str, f64)> = dn.lines.iter().map(|l| (l.bin.as_str(), l.lot.as_str(), l.quantity)).collect();
+    assert_eq!(lines, vec![("A-2", "L-LATE", 2.0), ("B-10", "L-SOON", 3.0)]);
+
+    // Packed in two parcels, then shipped with the carrier's tracking number.
+    let parcel = |line: u32, quantity: f64, weight: f64| Package { weight, contents: vec![PackedItem { line, quantity }], ..Default::default() };
+    refused(&mut db, "admin", Command::Warehouse { action: WarehouseAction::Pack { delivery_id: dn.id, packages: vec![parcel(0, 3.0, 1.0)] } });
+    floor(&mut db, WarehouseAction::Pack { delivery_id: dn.id, packages: vec![parcel(0, 2.0, 1.5), parcel(1, 3.0, 2.0)] });
+    floor(&mut db, WarehouseAction::Ship { delivery_id: dn.id, carrier: "Parcel service".into(), tracking_number: "TRK-1".into() });
+    let shipped = db.get::<Delivery>(dn.id).unwrap();
+    assert_eq!((shipped.status, shipped.packages.len(), shipped.tracking_number.as_str()), (ShipStatus::Done, 2, "TRK-1"));
+    assert_eq!(db.qty_at(milk, Some(wh), Some("L-SOON"), Some("B-10")), 0.0);
+    assert_eq!(db.qty_at(milk, Some(wh), Some("L-LATE"), Some("A-2")), 2.0);
+    // The third order ships what was picked for it; the rest is its back order.
+    let third_dn = db.deliveries.iter().find(|d| d.sales_order_id == Some(third)).unwrap().id;
+    floor(&mut db, WarehouseAction::Ship { delivery_id: third_dn, carrier: String::new(), tracking_number: String::new() });
+    assert_eq!(db.so_progress(db.get::<SalesOrder>(third).unwrap())[0].open(), 2.0);
+    assert_eq!(db.qty_at(milk, Some(wh), None, None), 0.0);
+    assert_sound(&db);
+}
+
+#[test]
+fn a_bin_is_counted_by_scanning() {
+    let (mut db, _, _) = new_company();
+    let wh = db.warehouses[0].id;
+    let bolt = scanned_product(&mut db, "BOLT", "Tools", "None");
+    let nut = scanned_product(&mut db, "NUT", "Tools", "None");
+    stock_in(&mut db, bolt, 10.0, "", "", "A-1");
+    stock_in(&mut db, nut, 4.0, "", "", "A-1");
+    stock_in(&mut db, nut, 6.0, "", "", "B-1");
+    let count = floor(&mut db, WarehouseAction::StartCount { warehouse_id: wh, bin: "A-1".into() }).id.unwrap();
+    assert_eq!(db.get::<StockCount>(count).unwrap().lines.len(), 2, "what the bin holds");
+    let item = |bin: &str, quantity: f64| WarehouseAction::CountItem { count_id: count, code: "400BOLT".into(), lot: String::new(), bin: bin.into(), quantity };
+    floor(&mut db, item("", 12.0));
+    floor(&mut db, item("a-1", 9.0));
+    let why = refused(&mut db, "admin", Command::Warehouse { action: item("B-1", 1.0) });
+    assert!(why.contains("A-1"), "{why}");
+    floor(&mut db, WarehouseAction::FinishCount { count_id: count, missing_are_zero: true });
+    assert_eq!(db.qty_at(bolt, Some(wh), None, Some("A-1")), 9.0, "the last count holds");
+    assert_eq!(db.qty_at(nut, Some(wh), None, Some("A-1")), 0.0, "not found: none");
+    assert_eq!(db.qty_at(nut, Some(wh), None, Some("B-1")), 6.0, "other bins stay as they are");
+    assert_stock_value(&db, 30.0);
+}
+
+#[test]
+fn returns_are_inspected_into_quarantine_and_released() {
+    let (mut db, customer, _) = new_company();
+    let wh = db.warehouses[0].id;
+    let bolt = scanned_product(&mut db, "BOLT", "Tools", "None");
+    stock_in(&mut db, bolt, 5.0, "", "", "A-1");
+    let order = confirmed_order(&mut db, customer, bolt, 3.0, 10.0);
+    run(&mut db, "admin", Command::DeliverSalesOrder { id: order });
+    let invoice = run(&mut db, "admin", Command::InvoiceSalesOrder { id: order }).id.unwrap();
+    let back = |quantity: f64| json!({"customer_id": customer, "invoice_id": invoice, "date": TODAY, "restock": false,
+        "lines": [{"product_id": bolt, "quantity": quantity, "unit_price": 10.0, "tax_rate": 19.0}]});
+    let first = save(&mut db, "admin", EntityKind::ReturnOrder, back(2.0));
+    let number = db.get::<ReturnOrder>(first).unwrap().number.clone();
+    assert_eq!(db.scan(&number, &ScanContext::default()), ScanHit::Document { kind: EntityKind::ReturnOrder, id: first });
+    floor(&mut db, WarehouseAction::InspectReturn { return_id: first, disposition: ReturnDisposition::Quarantine, bin: String::new() });
+    assert_eq!(db.quarantined(bolt, Some(wh)), 2.0);
+    assert_eq!(db.usable(bolt, Some(wh)), 2.0, "goods in quarantine cannot be used");
+    let release = |restock: bool| WarehouseAction::ReleaseReturn { return_id: first, restock, bin: "A-1".into() };
+    floor(&mut db, release(true));
+    assert_eq!((db.quarantined(bolt, Some(wh)), db.qty_at(bolt, Some(wh), None, Some("A-1"))), (0.0, 4.0));
+    refused(&mut db, "admin", Command::Warehouse { action: release(true) });
+    // Another one is scrapped after waiting in quarantine.
+    let second = save(&mut db, "admin", EntityKind::ReturnOrder, back(1.0));
+    floor(&mut db, WarehouseAction::InspectReturn { return_id: second, disposition: ReturnDisposition::Quarantine, bin: String::new() });
+    floor(&mut db, WarehouseAction::ReleaseReturn { return_id: second, restock: false, bin: String::new() });
+    assert_eq!((db.on_hand(bolt, None), db.quarantined(bolt, Some(wh))), (4.0, 0.0));
+    assert_stock_value(&db, 8.0);
+}
+
+#[test]
+fn warehouse_mode_is_for_the_warehouse_and_purchasing() {
+    let mut db = demo();
+    let product = stocked_product(&db, 1.0);
+    let vendor = db.vendors[0].id;
+    let po = sent_po(&mut db, vendor, product.id, 2.0, 1.0);
+    let start = || Command::Warehouse { action: WarehouseAction::StartReceipt { purchase_order_id: po } };
+    refused(&mut db, "lukas", start());
+    run(&mut db, "lea", start());
+    let wh = db.warehouses[0].id;
+    let put = Command::Warehouse {
+        action: WarehouseAction::PutAway { warehouse_id: wh, product_id: product.id, lot: String::new(), from_bin: String::new(), to_bin: "X-1".into(), quantity: 1.0 },
+    };
+    refused(&mut db, "paul", put);
+}
+
+// ───────────────────────── bank accounts and credit in other currencies ─────────────────────────
+
+/// A bank account in US dollars (code `USD`, ledger account 1060) besides the main one in euros.
+fn with_dollar_account(db: &mut Database) {
+    save(db, "admin", EntityKind::Account, json!({"code": "1060", "name": "Dollar account", "kind": "Asset"}));
+    change_settings(db, |s| {
+        s.finance.bank_accounts.push(BankAccount { code: "USD".into(), name: "Dollar account".into(), currency: "usd".into(), account: "1060".into(), default: false, ..Default::default() })
+    });
+}
+
+fn pay_from(bank: &str, invoice_id: Option<Id>, bill_id: Option<Id>, amount: f64, date: &str) -> Command {
+    fin(FinanceAction::PayDocument { invoice_id, bill_id, amount, date: date.into(), bank_account: bank.into(), reference: String::new(), rest: ItemRest::Open, amount_company: 0.0 })
+}
+
+#[test]
+fn a_dollar_account_pays_dollar_documents_and_is_revalued() {
+    let (mut db, customer, vendor) = fx_company();
+    with_dollar_account(&mut db);
+    assert_eq!(db.settings.finance.bank_accounts.last().unwrap().currency, "USD");
+    // Paid into the dollar account on the day of the invoice: 1,190.00 dollars, 1,071.00 euros.
+    let inv = usd_invoice(&mut db, customer);
+    run(&mut db, "admin", pay_from("USD", Some(inv), None, 1190.0, "2026-12-05"));
+    assert_eq!(db.get::<Invoice>(inv).unwrap().status, InvoiceStatus::Paid);
+    let p = db.payments.iter().find(|p| p.invoice_id == Some(inv)).unwrap();
+    assert_eq!((p.currency.as_str(), p.bank_account.as_str()), ("USD", "USD"));
+    assert!(util::same_amount(p.amount_company, 1071.0));
+    let (own, books) = db.bank_balances("USD", None);
+    assert!(util::same_amount(own, 1190.0) && util::same_amount(books, 1071.0), "{own} {books}");
+    assert!(util::same_amount(balance(&db, "1000"), 0.0), "the euro account is not touched");
+    // A bill in dollars paid from it today at 0.92: 109.48 euros for 107.10 booked, a loss.
+    let bill = fin_bill(&mut db, vendor, 100.0, json!({"currency": "USD", "date": "2026-12-05"}));
+    run(&mut db, "admin", pay_from("USD", None, Some(bill), 119.0, TODAY));
+    assert!(util::same_amount(balance(&db, "6860"), 2.38));
+    assert!(util::same_amount(balance(&db, "2000"), 0.0));
+    // Documents in euros are paid from an account in euros.
+    let eur = fin_invoice(&mut db, customer, 100.0, json!({}));
+    let e = refused(&mut db, "admin", pay_from("USD", Some(eur), None, 119.0, TODAY));
+    assert!(e.contains("USD only"), "{e}");
+    // Only payments and statement lines post to its ledger account.
+    let (ledger, income) = (db.acct("1060").unwrap(), db.acct("4900").unwrap());
+    let je = save(&mut db, "admin", EntityKind::JournalEntry, json!({"date": TODAY, "memo": "By hand", "lines": [{"account_id": ledger, "debit": 10.0}, {"account_id": income, "credit": 10.0}]}));
+    let e = refused(&mut db, "admin", Command::PostJournal { id: je });
+    assert!(e.contains("payments and bank statement lines"), "{e}");
+    // The default account stays in euros; an account with payments keeps its currency.
+    let mut s = db.settings.clone();
+    for b in s.finance.bank_accounts.iter_mut() {
+        b.default = b.code == "USD";
+    }
+    let e = refused(&mut db, "admin", Command::UpdateSettings { settings: s });
+    assert!(e.contains("default"), "{e}");
+    let mut s = db.settings.clone();
+    s.finance.bank_accounts.last_mut().unwrap().currency = "GBP".into();
+    let e = refused(&mut db, "admin", Command::UpdateSettings { settings: s });
+    assert!(e.contains("its currency stays"), "{e}");
+    // A statement in dollars is imported into the dollar account only.
+    let xml = r#"<Document><BkToCstmrStmt><Stmt><Acct><Id><IBAN>DE89370400440532013000</IBAN></Id><Ccy>USD</Ccy></Acct><Ntry><Amt Ccy="USD">10.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><BookgDt><Dt>2026-12-11</Dt></BookgDt><AddtlNtryInf>Interest</AddtlNtryInf></Ntry></Stmt></BkToCstmrStmt></Document>"#;
+    let import = |bank: &str| fin(FinanceAction::ImportStatement { bank_account: bank.into(), format: StatementFormat::Camt053, content: xml.into(), profile: None });
+    let e = refused(&mut db, "admin", import(""));
+    assert!(e.contains("Choose the bank account in USD"), "{e}");
+    run(&mut db, "admin", import("USD"));
+    let line = db.bank_transactions.iter().find(|t| t.bank_account == "USD").unwrap().id;
+    // Booked to an account: 10.00 dollars are 9.20 euros.
+    run(&mut db, "admin", fin(FinanceAction::SettleBankLine { id: line, items: vec![], rest: LineRest::Account, account: "4900".into(), tax_code: String::new(), customer_id: None }));
+    let (own, books) = db.bank_balances("USD", None);
+    assert!(util::same_amount(own, 1081.0) && util::same_amount(books, 970.72), "{own} {books}");
+    // Revalued today: 1,081.00 dollars are 994.52 euros, a realized gain that stays.
+    let out = run(&mut db, "admin", fin(FinanceAction::RevalueOpenItems { date: TODAY.into() }));
+    assert!(out.message.contains("Bank accounts revalued"), "{}", out.message);
+    assert!(util::same_amount(balance(&db, "4850"), 23.8));
+    assert!(util::same_amount(balance(&db, "4860") + balance(&db, "6870"), 0.0), "no unrealized difference");
+    assert!(util::same_amount(balance(&db, "1060"), 994.52));
+    let e = refused(&mut db, "admin", fin(FinanceAction::RevalueOpenItems { date: TODAY.into() }));
+    assert!(e.contains("already"), "{e}");
+    // A payment reversed: its dollars and its loss go back.
+    let paid = db.payments.iter().find(|p| p.bill_id == Some(bill)).unwrap().id;
+    run(&mut db, "admin", fin(FinanceAction::ReversePayment { id: paid, date: String::new() }));
+    let b = db.get::<Bill>(bill).unwrap();
+    assert!(util::same_amount(b.open_amount(), 119.0) && util::same_amount(b.open_company(), 107.1));
+    assert!(util::same_amount(balance(&db, "6860"), 0.0));
+    let (own, books) = db.bank_balances("USD", None);
+    assert!(util::same_amount(own, 1200.0) && util::same_amount(books, 1104.0), "{own} {books}");
+    assert_sound(&db);
+}
+
+#[test]
+fn dollar_statement_lines_pay_dollar_invoices_and_keep_dollar_credit() {
+    let (mut db, customer, _) = fx_company();
+    with_dollar_account(&mut db);
+    let inv = usd_invoice(&mut db, customer);
+    let eur = fin_invoice(&mut db, customer, 100.0, json!({}));
+    let line = |db: &mut Database, amount: f64, text: &str| save(db, "admin", EntityKind::BankTransaction, json!({"date": TODAY, "description": text, "amount": amount, "bank_account": "USD"}));
+    let item = |invoice_id: Id, amount: f64| SettleItem { invoice_id: Some(invoice_id), bill_id: None, amount, rest: ItemRest::Open };
+    let settle = |id: Id, items: Vec<SettleItem>, rest: LineRest| fin(FinanceAction::SettleBankLine { id, items, rest, account: String::new(), tax_code: String::new(), customer_id: Some(customer) });
+    // Dollars do not pay an invoice in euros.
+    let l = line(&mut db, 119.0, "Invoice in euros");
+    let e = refused(&mut db, "admin", settle(l, vec![item(eur, 119.0)], LineRest::None));
+    assert!(e.contains("USD only"), "{e}");
+    // Half the invoice: 595.00 dollars, 547.40 euros at 0.92, for half its booked 1,071.00.
+    let half = line(&mut db, 595.0, "First half");
+    run(&mut db, "admin", settle(half, vec![item(inv, 595.0)], LineRest::None));
+    let i = db.get::<Invoice>(inv).unwrap();
+    assert_eq!(i.status, InvoiceStatus::Partial);
+    assert!(util::same_amount(i.paid_company, 535.5));
+    assert!(util::same_amount(balance(&db, "4850"), 11.9));
+    // The rest, and 200.00 dollars more kept as the customer's credit in dollars (184.00 euros).
+    let more = line(&mut db, 795.0, "Rest and advance");
+    run(&mut db, "admin", settle(more, vec![item(inv, 595.0)], LineRest::Unapplied));
+    assert_eq!(db.get::<Invoice>(inv).unwrap().status, InvoiceStatus::Paid);
+    let credit = db.payments.iter().find(|p| p.invoice_id.is_none() && p.customer_id == Some(customer)).unwrap().clone();
+    assert_eq!(credit.currency, "USD");
+    assert!(util::same_amount(credit.amount, 200.0) && util::same_amount(credit.amount_company, 184.0));
+    assert!(util::same_amount(balance(&db, "2150"), 184.0));
+    // Credit in dollars settles invoices in dollars only.
+    let e = refused(&mut db, "admin", fin(FinanceAction::ApplyCustomerCredit { payment_id: credit.id, invoice_id: eur, amount: 0.0 }));
+    assert!(e.contains("cannot settle"), "{e}");
+    // Booked at 0.92, set against an invoice booked at 0.90: 184.00 for 180.00, a gain of 4.00.
+    let second = usd_invoice(&mut db, customer);
+    run(&mut db, "admin", fin(FinanceAction::ApplyCustomerCredit { payment_id: credit.id, invoice_id: second, amount: 0.0 }));
+    let s = db.get::<Invoice>(second).unwrap();
+    assert!(util::same_amount(s.paid, 200.0) && util::same_amount(s.paid_company, 180.0));
+    assert!(util::same_amount(balance(&db, "4850"), 27.8));
+    assert!(util::same_amount(balance(&db, "2150"), 0.0));
+    let (own, books) = db.bank_balances("USD", None);
+    assert!(util::same_amount(own, 1390.0) && util::same_amount(books, 1278.8), "{own} {books}");
+    assert_sound(&db);
+}
+
+#[test]
+fn a_euro_line_settles_the_part_of_a_dollar_invoice_it_is_worth() {
+    let (mut db, customer, _) = fx_company();
+    let inv = usd_invoice(&mut db, customer);
+    let item = |amount: f64| SettleItem { invoice_id: Some(inv), bill_id: None, amount, rest: ItemRest::Open };
+    let settle = |line: Id, amount: f64| fin(FinanceAction::SettleBankLine { id: line, items: vec![item(amount)], rest: LineRest::None, account: String::new(), tax_code: String::new(), customer_id: None });
+    // 547.40 euros at today's 0.92 are 595.00 dollars: half the invoice, the rest stays open.
+    let line = bank_line(&mut db, 547.4, "First half");
+    run(&mut db, "admin", settle(line, 547.4));
+    let i = db.get::<Invoice>(inv).unwrap();
+    assert_eq!(i.status, InvoiceStatus::Partial);
+    assert!(util::same_amount(i.paid, 595.0) && util::same_amount(i.paid_company, 535.5), "{} {}", i.paid, i.paid_company);
+    assert!(util::same_amount(balance(&db, "4850"), 11.9));
+    // More than the rest is worth: all that is open, the difference is the gain.
+    let line = bank_line(&mut db, 550.0, "Second half");
+    run(&mut db, "admin", settle(line, 550.0));
+    let i = db.get::<Invoice>(inv).unwrap();
+    assert_eq!(i.status, InvoiceStatus::Paid);
+    assert!(util::same_amount(i.paid_company, 1071.0));
+    assert!(util::same_amount(balance(&db, "4850"), 26.4));
+    assert!(util::same_amount(balance(&db, "1100"), 0.0));
+    assert!(util::same_amount(balance(&db, "1000"), 1097.4));
+    assert_sound(&db);
+}
+
+#[test]
+fn vendor_credit_notes_in_pounds_settle_at_their_rate_and_book_the_difference() {
+    let (mut db, _, vendor) = fx_company();
+    // 119.00 pounds at 1.20: 142.80 euros.
+    let first = fin_bill(&mut db, vendor, 100.0, json!({"currency": "GBP", "date": "2026-12-05"}));
+    // A credit note in dollars does not credit a bill in pounds.
+    let wrong = save(&mut db, "admin", EntityKind::Bill, json!({"vendor_id": vendor, "date": TODAY, "vendor_reference": "CN-USD", "currency": "USD", "credit_note": true, "credits_bill_id": first, "lines": [service_line(10.0)]}));
+    let e = refused(&mut db, "admin", Command::PostBill { id: wrong });
+    assert!(e.contains("enter the credit note in GBP"), "{e}");
+    // 214.20 pounds credited at the bill's 1.20: 119.00 settle it, 95.20 (114.24 euros) are kept.
+    let credit = fin_bill(&mut db, vendor, 180.0, json!({"currency": "GBP", "credit_note": true, "credits_bill_id": first}));
+    let c = db.get::<Bill>(credit).unwrap().clone();
+    assert_eq!((c.exchange_rate, c.status), (1.2, InvoiceStatus::Partial));
+    assert!(util::same_amount(c.company_total, 257.04) && util::same_amount(c.paid_company, 142.8), "{c:?}");
+    assert!(util::same_amount(c.credit_left(), 95.2));
+    assert_eq!(db.get::<Bill>(first).unwrap().status, InvoiceStatus::Paid);
+    assert!(util::same_amount(balance(&db, "2000"), 0.0));
+    assert!(util::same_amount(balance(&db, "1450"), 114.24));
+    assert_sound(&db);
+    // Set against a bill booked at 1.25: 47.60 pounds of credit worth 57.12 settle 59.50, a gain.
+    let second = fin_bill(&mut db, vendor, 40.0, json!({"currency": "GBP"}));
+    let out = run(&mut db, "admin", Command::SettleVendorCredit { id: credit, refund: false });
+    assert!(out.message.contains("exchange gain 2.38"), "{}", out.message);
+    assert_eq!(db.get::<Bill>(second).unwrap().status, InvoiceStatus::Paid);
+    assert!(util::same_amount(balance(&db, "2000"), 0.0));
+    assert!(util::same_amount(balance(&db, "1450"), 57.12));
+    assert!(util::same_amount(balance(&db, "4850"), 2.38));
+    assert_sound(&db);
+    // The rest paid back today at 1.25: 59.50 euros for 57.12 booked.
+    run(&mut db, "admin", Command::SettleVendorCredit { id: credit, refund: true });
+    assert_eq!(db.get::<Bill>(credit).unwrap().status, InvoiceStatus::Paid);
+    assert!(util::same_amount(balance(&db, "1450"), 0.0));
+    assert!(util::same_amount(balance(&db, "1000"), 59.5));
+    assert!(util::same_amount(balance(&db, "4850"), 4.76));
+    refused(&mut db, "admin", Command::SettleVendorCredit { id: credit, refund: true });
+    assert_sound(&db);
+}
+
+#[test]
+fn a_company_in_dollars_pays_euro_bills_by_sepa_from_its_euro_account() {
+    let (mut db, _, vendor) = fin_company();
+    save(&mut db, "admin", EntityKind::Account, json!({"code": "1060", "name": "Euro account", "kind": "Asset"}));
+    change_settings(&mut db, |s| {
+        s.currency = "USD".into();
+        s.currencies.currencies = vec!["EUR".into()];
+        s.currencies.rates = parse_rates("date;currency;rate\n2026-12-01;EUR;1,10").unwrap();
+        s.finance.bank_accounts.push(BankAccount {
+            code: "EURO".into(),
+            name: "Euro account".into(),
+            currency: "EUR".into(),
+            account: "1060".into(),
+            iban: "DE89370400440532013000".into(),
+            default: false,
+            ..Default::default()
+        });
+    });
+    let mut v = serde_json::to_value(db.get::<Vendor>(vendor).unwrap()).unwrap();
+    v["iban"] = json!("DE02 1203 0000 0000 2020 51");
+    save(&mut db, "admin", EntityKind::Vendor, v);
+    let bill = fin_bill(&mut db, vendor, 100.0, json!({"currency": "EUR", "due_date": "2026-12-20"}));
+    let dollars = fin_bill(&mut db, vendor, 50.0, json!({"due_date": "2026-12-20"}));
+    let rows = db.payment_proposal(TODAY, "2026-12-31");
+    let row = |id: Id| rows.iter().find(|r| r.bill_id == id).unwrap();
+    assert!(row(bill).problem.is_empty(), "{}", row(bill).problem);
+    assert!(row(dollars).problem.contains("euros only"), "{}", row(dollars).problem);
+    let now = format!("{TODAY}T10:00:00");
+    let e = db.sepa_vendor_payments(&[bill], TODAY, "", &now).unwrap_err();
+    assert!(e.contains("euros only") && e.contains("USD"), "{e}");
+    let xml = db.sepa_vendor_payments(&[bill], TODAY, "EURO", &now).unwrap();
+    assert!(xml.contains("<InstdAmt Ccy=\"EUR\">119.00</InstdAmt>") && xml.contains("DE89370400440532013000"), "{xml}");
+    assert!(db.sepa_vendor_payments(&[dollars], TODAY, "EURO", &now).is_err());
+    refused(&mut db, "admin", fin(FinanceAction::RecordPaymentRun { bill_ids: vec![bill], date: TODAY.into(), bank_account: String::new() }));
+    run(&mut db, "admin", fin(FinanceAction::RecordPaymentRun { bill_ids: vec![bill], date: TODAY.into(), bank_account: "EURO".into() }));
+    assert_eq!(db.get::<Bill>(bill).unwrap().status, InvoiceStatus::Paid);
+    // 119.00 euros left the euro account: 130.90 dollars in the books, as booked.
+    let (own, books) = db.bank_balances("EURO", None);
+    assert!(util::same_amount(own, -119.0) && util::same_amount(books, -130.9), "{own} {books}");
+    assert!(util::same_amount(balance(&db, "2000"), 59.5));
+    assert_sound(&db);
+}
+
+// ── production: routings, work centers, capacity and costing ──
+
+/// A part (10.00) in stock, a product made of two of them, a cutting center
+/// (60.00 an hour, 8 hours Monday to Friday), an assembly center (30.00 an
+/// hour) and a routing: cut (60 minutes setup, 30 a unit) and assemble (60
+/// a unit, with a quality check). Returns (part, made, bom, routing).
+fn prod_factory(db: &mut Database) -> (Id, Id, Id, Id) {
+    let part = new_product(db, "PART", "Stockable", 10.0);
+    let made = new_product(db, "MADE", "Stockable", 0.0);
+    adjust_stock(db, part, 100.0, 10.0);
+    let bom = new_bom(db, made, &[(part, 2.0)]);
+    let week = |code: &str, machine: f64, labour: f64| {
+        json!({"code": code, "name": code, "mon": 8.0, "tue": 8.0, "wed": 8.0, "thu": 8.0, "fri": 8.0, "machines": 1, "efficiency_pct": 100.0, "machine_rate": machine, "labor_rate": labour})
+    };
+    let cut = save(db, "admin", EntityKind::WorkCenter, week("CUT", 60.0, 0.0));
+    let assy = save(db, "admin", EntityKind::WorkCenter, week("ASSY", 0.0, 30.0));
+    let routing = json!({"bom_id": bom, "operations": [
+        {"name": "Cut", "work_center_id": cut, "setup_minutes": 60.0, "run_minutes": 30.0},
+        {"name": "Assemble", "work_center_id": assy, "run_minutes": 60.0, "quality_check": true},
+    ]});
+    let routing = save(db, "admin", EntityKind::Routing, routing);
+    (part, made, bom, routing)
+}
+
+fn prod_report(work_order_id: Id, operation: usize, setup: f64, run_min: f64, good: f64, scrap: f64, finish: bool) -> Command {
+    let report = OperationReport { setup_minutes: setup, run_minutes: run_min, good, scrap, finish, ..Default::default() };
+    Command::Production { action: ProductionAction::ReportOperation { work_order_id, operation, report } }
+}
+
+fn prod_order(db: &Database, id: Id) -> WorkOrder {
+    db.get::<WorkOrder>(id).unwrap().clone()
+}
+
+#[test]
+fn a_routed_work_order_costs_its_operations_and_posts_the_variance() {
+    let mut db = Database::fresh(TODAY);
+    let (part, made, bom, routing) = prod_factory(&mut db);
+    let id = save(&mut db, "admin", EntityKind::WorkOrder, json!({"bom_id": bom, "quantity": 4.0, "planned_date": TODAY}));
+    run(&mut db, "admin", Command::StartWorkOrder { id });
+    let wo = prod_order(&db, id);
+    assert_eq!((wo.routing_id, wo.operations.len()), (Some(routing), 2));
+    // Standard a unit: materials 20 + run 30 (cut) + 30 (assembly) + setup 60 over 4 units.
+    assert!(util::same_amount(wo.standard_cost, 95.0) && util::same_amount(wo.standard_material, 20.0), "{} {}", wo.standard_cost, wo.standard_material);
+    assert_eq!((wo.operations[0].status, wo.operations[1].status), (OpStatus::Ready, OpStatus::Waiting));
+
+    // Assembly waits for cut units; nobody reports more than came in.
+    refused(&mut db, "admin", prod_report(id, 1, 0.0, 60.0, 1.0, 0.0, false));
+    let why = refused(&mut db, "admin", prod_report(id, 0, 0.0, 30.0, 5.0, 0.0, false));
+    assert!(why.contains("reported already"), "{why}");
+
+    run(&mut db, "admin", Command::Production { action: ProductionAction::StartOperation { work_order_id: id, operation: 0 } });
+    run(&mut db, "admin", prod_report(id, 0, 60.0, 120.0, 4.0, 0.0, false));
+    assert!(util::same_amount(db.wip_balance(&wo.number), 180.0), "time absorbed into work in progress");
+    assert_eq!(prod_order(&db, id).operations[1].status, OpStatus::Ready);
+
+    // Partial completion: two good units of the last operation go into stock at standard.
+    run(&mut db, "admin", prod_report(id, 1, 0.0, 120.0, 2.0, 0.0, false));
+    assert_eq!((db.on_hand(made, None), db.on_hand(part, None)), (2.0, 96.0));
+    assert!(util::same_amount(db.wip_balance(&wo.number), 180.0 + 60.0 + 40.0 - 190.0));
+    assert_stock_value(&db, 960.0 + 190.0);
+
+    // The rest: one good, one scrapped; the operation is done and asks for an inspection.
+    run(&mut db, "admin", prod_report(id, 1, 0.0, 150.0, 1.0, 1.0, true));
+    let wo = prod_order(&db, id);
+    assert_eq!((wo.produced, wo.scrapped, wo.operations[1].status), (3.0, 1.0, OpStatus::Done));
+    assert_eq!(db.inspections.iter().filter(|q| q.work_order_id == Some(id)).count(), 1);
+    assert!(util::same_amount(db.wip_balance(&wo.number), 110.0));
+
+    run(&mut db, "admin", Command::CompleteWorkOrder { id });
+    let wo = prod_order(&db, id);
+    assert_eq!((wo.status, db.on_hand(made, None)), (WoStatus::Done, 3.0));
+    assert!(util::same_amount(db.wip_balance(&wo.number), 0.0), "nothing is left in work in progress");
+    let c = db.wo_costs(id).unwrap();
+    // Actual: materials of 4 units (80) and 315 of time; standard: 3 good units at 95.
+    assert!(util::same_amount(c.actual_total, 395.0) && util::same_amount(c.standard_total, 285.0), "{c:?}");
+    assert!(util::same_amount(c.variance, 110.0) && util::same_amount(c.posted_variance, 110.0), "dearer than planned: a debit");
+    assert!(util::same_amount(balance(&db, "5300"), 110.0));
+    assert!(util::same_amount(balance(&db, "1250"), 0.0));
+    assert_stock_value(&db, 920.0 + 285.0);
+    refused(&mut db, "admin", prod_report(id, 0, 1.0, 0.0, 0.0, 0.0, false));
+}
+
+#[test]
+fn completing_confirms_what_was_not_reported_at_standard() {
+    let mut db = Database::fresh(TODAY);
+    let (_, made, bom, _) = prod_factory(&mut db);
+    let id = save(&mut db, "admin", EntityKind::WorkOrder, json!({"bom_id": bom, "quantity": 2.0}));
+    // Completing a planned order starts it on its routing first.
+    run(&mut db, "admin", Command::CompleteWorkOrder { id });
+    let wo = prod_order(&db, id);
+    assert!(wo.is_routed() && wo.operations.iter().all(|o| o.status == OpStatus::Done));
+    assert_eq!((wo.status, wo.produced, db.on_hand(made, None)), (WoStatus::Done, 2.0, 2.0));
+    // Exactly as planned: no variance, and work in progress is empty.
+    let c = db.wo_costs(id).unwrap();
+    assert!(util::same_amount(c.variance, 0.0) && util::same_amount(db.wip_balance(&wo.number), 0.0), "{c:?}");
+    assert!(util::same_amount(balance(&db, "5300"), 0.0));
+    assert_sound(&db);
+}
+
+#[test]
+fn cheaper_than_standard_is_a_credit_variance() {
+    let mut db = Database::fresh(TODAY);
+    let (_, _, bom, _) = prod_factory(&mut db);
+    let id = save(&mut db, "admin", EntityKind::WorkOrder, json!({"bom_id": bom, "quantity": 4.0}));
+    run(&mut db, "admin", Command::StartWorkOrder { id });
+    // No setup and half the time: cut 60 instead of 180 minutes, assembly 120 instead of 240.
+    run(&mut db, "admin", prod_report(id, 0, 0.0, 60.0, 4.0, 0.0, true));
+    run(&mut db, "admin", prod_report(id, 1, 0.0, 120.0, 4.0, 0.0, true));
+    run(&mut db, "admin", Command::CompleteWorkOrder { id });
+    let c = db.wo_costs(id).unwrap();
+    // Standard 4 × 95 = 380; actual 80 + 60 + 60 = 200.
+    assert!(util::same_amount(c.variance, -180.0) && util::same_amount(balance(&db, "5300"), -180.0), "{c:?}");
+    assert!(util::same_amount(db.wip_balance(&prod_order(&db, id).number), 0.0));
+    assert_sound(&db);
+}
+
+#[test]
+fn work_orders_without_a_routing_complete_as_before() {
+    let mut db = Database::fresh(TODAY);
+    let (part, made, bom, routing) = prod_factory(&mut db);
+    let other = new_product(&mut db, "PLAIN", "Stockable", 0.0);
+    let plain_bom = new_bom(&mut db, other, &[(part, 1.0)]);
+    let plain = save(&mut db, "admin", EntityKind::WorkOrder, json!({"bom_id": plain_bom, "quantity": 3.0}));
+    // Started before its product had a routing: it stays a one-step order.
+    let routed_bom = save(&mut db, "admin", EntityKind::WorkOrder, json!({"bom_id": bom, "quantity": 1.0}));
+    let mut r = db.get_value(EntityKind::Routing, routing).unwrap();
+    r["valid_from"] = json!("2027-01-01");
+    run(&mut db, "admin", Command::Save { kind: EntityKind::Routing, record: r });
+    run(&mut db, "admin", Command::StartWorkOrder { id: routed_bom });
+    for id in [plain, routed_bom] {
+        run(&mut db, "admin", Command::CompleteWorkOrder { id });
+        let wo = prod_order(&db, id);
+        assert!(!wo.is_routed() && wo.status == WoStatus::Done, "{}", wo.number);
+    }
+    assert_eq!((db.on_hand(other, None), db.on_hand(made, None), db.on_hand(part, None)), (3.0, 1.0, 95.0));
+    assert!(db.journal_entries.iter().all(|j| j.source != PRODUCTION_SOURCE), "no production postings");
+    assert_stock_value(&db, 1000.0);
+}
+
+#[test]
+fn routings_in_use_get_a_new_revision_instead_of_a_change() {
+    let mut db = Database::fresh(TODAY);
+    let (_, _, bom, routing) = prod_factory(&mut db);
+    let first = save(&mut db, "admin", EntityKind::WorkOrder, json!({"bom_id": bom, "quantity": 1.0}));
+    run(&mut db, "admin", Command::StartWorkOrder { id: first });
+    let mut r = db.get_value(EntityKind::Routing, routing).unwrap();
+    r["operations"][0]["run_minutes"] = json!(10.0);
+    let why = refused(&mut db, "admin", Command::Save { kind: EntityKind::Routing, record: r.clone() });
+    assert!(why.contains("new revision"), "{why}");
+    // The same operations as a new revision.
+    r["id"] = json!(0);
+    r["revision"] = json!(0);
+    let rev2 = save(&mut db, "admin", EntityKind::Routing, r);
+    assert_eq!(db.get::<Routing>(rev2).unwrap().revision, 2);
+    let second = save(&mut db, "admin", EntityKind::WorkOrder, json!({"bom_id": bom, "quantity": 1.0}));
+    run(&mut db, "admin", Command::StartWorkOrder { id: second });
+    assert_eq!(prod_order(&db, second).routing_id, Some(rev2));
+    assert_eq!(prod_order(&db, first).operations[0].step.run_minutes, 30.0, "the started order keeps its operations");
+    // A started order keeps its routing and quantity.
+    let cmd = edited(&db, EntityKind::WorkOrder, first, "quantity", json!(9.0));
+    run(&mut db, "admin", cmd);
+    assert_eq!(prod_order(&db, first).quantity, 1.0);
+    assert_sound(&db);
+}
+
+#[test]
+fn cancelling_a_routed_work_order_writes_off_its_work_in_progress() {
+    let mut db = Database::fresh(TODAY);
+    let (_, _, bom, _) = prod_factory(&mut db);
+    let id = save(&mut db, "admin", EntityKind::WorkOrder, json!({"bom_id": bom, "quantity": 2.0}));
+    run(&mut db, "admin", Command::StartWorkOrder { id });
+    run(&mut db, "admin", prod_report(id, 0, 60.0, 30.0, 1.0, 1.0, false));
+    let number = prod_order(&db, id).number;
+    // 90 minutes at 60.00 and the materials of the scrapped unit.
+    assert!(util::same_amount(db.wip_balance(&number), 90.0 + 20.0));
+    run(&mut db, "admin", Command::Cancel { kind: EntityKind::WorkOrder, id });
+    assert_eq!(prod_order(&db, id).status, WoStatus::Cancelled);
+    assert!(util::same_amount(db.wip_balance(&number), 0.0) && util::same_amount(balance(&db, "5300"), 110.0));
+    assert_stock_value(&db, 980.0);
+}
+
+#[test]
+fn production_is_planned_within_capacity_around_holidays() {
+    let mut db = Database::fresh(TODAY); // a Sunday
+    let (_, _, bom, routing) = prod_factory(&mut db);
+    // One operation of an hour a unit on the cutting center.
+    let mut r = db.get_value(EntityKind::Routing, routing).unwrap();
+    let cut = r["operations"][0]["work_center_id"].clone();
+    r["operations"] = json!([{"name": "Cut", "work_center_id": cut, "run_minutes": 60.0}]);
+    run(&mut db, "admin", Command::Save { kind: EntityKind::Routing, record: r });
+    save(&mut db, "admin", EntityKind::Holiday, json!({"date": "2026-12-15", "name": "Plant closed"}));
+    save(&mut db, "admin", EntityKind::Holiday, json!({"date": "2026-12-16", "name": "Inventory", "half_day": true}));
+    let big = save(&mut db, "admin", EntityKind::WorkOrder, json!({"bom_id": bom, "quantity": 20.0, "planned_date": TODAY}));
+    let small = save(&mut db, "admin", EntityKind::WorkOrder, json!({"bom_id": bom, "quantity": 4.0, "planned_date": TODAY}));
+
+    let plan = db.production_plan(TODAY);
+    let ends = |id: Id| plan.orders.iter().find(|o| o.work_order_id == id).map(|o| (o.ops[0].start.clone(), o.end())).unwrap();
+    // 20 hours: Monday 8, Tuesday closed, Wednesday 4, Thursday 8.
+    assert_eq!(ends(big), ("2026-12-14".to_string(), "2026-12-17".to_string()));
+    // The next order gets the hours left: Friday.
+    assert_eq!(ends(small), ("2026-12-18".to_string(), "2026-12-18".to_string()));
+
+    let board = db.capacity_board(TODAY, "2026-12-14", 7);
+    let cells = &board.rows.iter().find(|r| r.name.contains("CUT")).unwrap().cells;
+    let hours: Vec<(f64, f64)> = cells.iter().map(|c| (c.available, c.planned)).collect();
+    assert_eq!(hours, vec![(8.0, 8.0), (0.0, 0.0), (4.0, 4.0), (8.0, 8.0), (8.0, 4.0), (0.0, 0.0), (0.0, 0.0)]);
+    assert!(board.rows.iter().flat_map(|r| &r.cells).all(|c| c.planned <= c.available + 1e-9), "never more than available");
+    let week = board.weeks();
+    assert_eq!((week.days.len(), week.rows[0].cells[0].available), (1, week.rows[0].total().available));
+
+    // Starting the order writes the planned days into its operations.
+    run(&mut db, "admin", Command::StartWorkOrder { id: big });
+    let op = &prod_order(&db, big).operations[0];
+    assert_eq!((op.start_date.as_str(), op.end_date.as_str()), ("2026-12-14", "2026-12-17"));
+    run(&mut db, "admin", Command::Production { action: ProductionAction::Reschedule });
+    assert_sound(&db);
+}

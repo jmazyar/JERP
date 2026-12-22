@@ -26,3 +26,6 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "h
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+# Checking the signatures of single sign-on ID tokens (RSA, ECDSA): the
+# same library rustls uses above.
+ring = "0.17"

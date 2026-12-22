@@ -14,7 +14,7 @@ use crate::state::{use_app, AppState, Modal};
 
 /// Load `cmd` into `into`; `None` again while loading. Answers that come
 /// after a sign-out, or after the page is gone, are dropped.
-fn load<T>(st: AppState, cmd: &'static str, into: RwSignal<Option<Result<T, String>>>)
+pub(super) fn load<T>(st: AppState, cmd: &'static str, into: RwSignal<Option<Result<T, String>>>)
 where
     T: for<'de> Deserialize<'de> + Send + Sync + 'static,
 {
@@ -36,7 +36,7 @@ where
 
 /// Run an administration request; on success toast `done` (or the reply
 /// when `done` is empty) and call `then`.
-fn act(st: AppState, working: RwSignal<bool>, cmd: &'static str, args: Vec<(&'static str, String)>, done: &'static str, then: impl FnOnce(String) + 'static) {
+pub(super) fn act(st: AppState, working: RwSignal<bool>, cmd: &'static str, args: Vec<(&'static str, String)>, done: &'static str, then: impl FnOnce(String) + 'static) {
     if working.get_untracked() {
         return;
     }
@@ -60,7 +60,7 @@ fn act(st: AppState, working: RwSignal<bool>, cmd: &'static str, args: Vec<(&'st
     });
 }
 
-fn when(s: &Option<String>) -> String {
+pub(super) fn when(s: &Option<String>) -> String {
     match s.as_deref() {
         Some(t) if !t.is_empty() => fmt::datetime(t),
         _ => "—".into(),
@@ -77,7 +77,7 @@ fn status_badge(status: &str) -> AnyView {
     view! { <span class=class>{fmt::humanize(status)}</span> }.into_any()
 }
 
-fn table_message(cols: &'static str, text: String) -> AnyView {
+pub(super) fn table_message(cols: &'static str, text: String) -> AnyView {
     view! { <tr><td colspan=cols class="table-empty">{text}</td></tr> }.into_any()
 }
 

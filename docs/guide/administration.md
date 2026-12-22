@@ -77,7 +77,7 @@ The **Finance** card of Company settings. Everything has a default, so existing 
 
 | Setting | Default | What it means |
 | --- | --- | --- |
-| **Bank, cash and card accounts** | *BANK*, main bank account on 1000 | Code, name, kind (bank, cash, card, transit), ledger account, IBAN, BIC, CSV profile, default, active. Payments and statement lines without an account go to the default one. Saving refuses codes used twice, more than one default and ledger accounts that are not in the chart. |
+| **Bank, cash and card accounts** | *BANK*, main bank account on 1000 | Code, name, kind (bank, cash, card, transit), currency (empty: the company's; see [Other currencies](finance.md#other-currencies)), ledger account, IBAN, BIC, CSV profile, default, active. Payments and statement lines without an account go to the default one, which is in the company's currency. Saving refuses codes used twice, more than one default, ledger accounts that are not in the chart, and a new currency for an account with payments or statement lines. |
 | **Bank and card ledgers only through payments** | off | Manual journal entries may not post to bank and card accounts. Cash accounts stay open. |
 | **Payment terms** | 14 days net, 30 days net, 2 % within 10 days / 30 days net | Code, name, net days, up to two discounts (% and days) and an optional text for invoices. |
 | **Default payment term** | empty | The term of customers, vendors and documents without one; empty: the payment days of the Company card. |
@@ -191,7 +191,7 @@ Every company keeps a few things JERP has no field for: a customer's loyalty tie
 | **Help text** | Shown below the field in the form. |
 | **Required** | New records need a value, and a value once given cannot be emptied. Records from before keep working. |
 | **Column in lists** | The list shows it as a column, and gets a filter for choice and yes / no fields. |
-| **Only these roles** | None ticked: everybody who sees the record sees the field. Ticked: only those roles (and administrators) see and change it; for example **HR** for a field of employees. Other roles do not get the values at all, not in lists, exports, reports or the history. |
+| **Only these roles** | None ticked: everybody who sees the record sees the field. Ticked: only those roles (and administrators) see and change it; for example **HR** for a field of employees. Other roles do not get the field at all: not its values in lists, exports, reports or the history, and not even its label or choices. |
 
 The fields appear in the record's form after its own fields, in the order you set with the arrows. Lists can search them and export them, the [report builder](projects-and-tools.md#report-builder) can show, group and filter by them, and every change is in the record's history.
 

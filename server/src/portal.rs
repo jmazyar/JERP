@@ -12,6 +12,8 @@
 //!
 //! Only staff with access to sales ask for links, and only for portal
 //! accounts: never for a colleague's account, which a link would take over.
+//! Each staff member, and the accounts of each customer, get a limited
+//! number of links an hour (see `throttle::Invitations`).
 //! Once the person chose a password, a new link only goes out by e-mail:
 //! shown to staff, it would let them sign in as the customer.
 
@@ -37,9 +39,10 @@ pub async fn handle(app: &App, args: &Value, token: Option<&str>) -> Response {
     reply(link(app, args, token).await, 0, None)
 }
 
-/// The account, its address and the company, if `token` belongs to staff
-/// who may invite to the portal and `user_id` is a portal account.
-async fn invitee(app: &App, user_id: Id, token: Option<&str>) -> Result<(User, String), Failure> {
+/// The account, the staff member asking and the company, if `token`
+/// belongs to staff who may invite to the portal and `user_id` is a portal
+/// account.
+async fn invitee(app: &App, user_id: Id, token: Option<&str>) -> Result<(User, Id, String), Failure> {
     let data = app.data.read().await;
     if data.broken.is_some() {
         return Err(failure(StatusCode::SERVICE_UNAVAILABLE, MAINTENANCE));
@@ -52,7 +55,7 @@ async fn invitee(app: &App, user_id: Id, token: Option<&str>) -> Result<(User, S
     }
     match data.db.get::<User>(user_id) {
         Some(u) if u.role == Role::Customer && data.db.portal_customer(u).is_some() && u.active => {
-            Ok((u.clone(), data.db.settings.company_name.clone()))
+            Ok((u.clone(), staff.id, data.db.settings.company_name.clone()))
         }
         _ => Err(failure(StatusCode::NOT_FOUND, "This portal account does not exist or is switched off")),
     }
@@ -66,7 +69,7 @@ async fn link(app: &App, args: &Value, token: Option<&str>) -> Result<String, Fa
     let Some(user_id) = user_id else {
         return Err(failure(StatusCode::BAD_REQUEST, "Bad request: user_id"));
     };
-    let (user, company) = invitee(app, user_id, token).await?;
+    let (user, staff, company) = invitee(app, user_id, token).await?;
     let url = crate::reset::public_url();
     let email = user.email.trim().to_string();
     let can_mail = url.is_some() && app.mail_ready() && !email.is_empty();
@@ -75,6 +78,8 @@ async fn link(app: &App, args: &Value, token: Option<&str>) -> Result<String, Fa
         let msg = "This person has chosen a password already. A new link can only be sent by e-mail (set up e-mail on the server), or an administrator sets a password";
         return Err(failure(StatusCode::CONFLICT, msg));
     }
+    // Not by the hundred: each one is an e-mail, or ends the earlier link.
+    app.invitations.attempt(staff, user.customer_id.unwrap_or_default()).map_err(|msg| failure(StatusCode::TOO_MANY_REQUESTS, msg))?;
     let secret = hex(&random_bytes(32));
     let unavailable = |e: String| {
         tracing::warn!("cannot make a portal invitation: {e}");

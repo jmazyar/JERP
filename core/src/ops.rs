@@ -436,7 +436,7 @@ impl Database {
                         && p.is_bank()
                         && self.same_bank(&p.bank_account, &t.bank_account)
                         && (p.direction == PaymentDirection::Incoming) == incoming
-                        && same_amount(p.amount, t.amount.abs())
+                        && same_amount(self.payment_bank_amount(p), t.amount.abs())
                         && days_between(&p.date, &t.date).abs() <= 10
                 })
                 .collect();
@@ -504,8 +504,10 @@ impl Database {
         if (p.direction == PaymentDirection::Incoming) != (t.amount > 0.0) {
             return Err("Money in can only match incoming payments, and money out outgoing ones".into());
         }
-        if !same_amount(p.amount, t.amount.abs()) {
-            return Err(format!("Amounts differ: statement {:.2}, payment {:.2}", t.amount.abs(), p.amount));
+        // In the account's currency.
+        let paid = self.payment_bank_amount(&p);
+        if !same_amount(paid, t.amount.abs()) {
+            return Err(format!("Amounts differ: statement {:.2}, payment {paid:.2}", t.amount.abs()));
         }
         if let Some(x) = self.get_mut::<BankTransaction>(id) {
             x.status = BankStatus::Matched;
@@ -527,9 +529,11 @@ impl Database {
         if let Some(why) = self.manual_posting_refusal(&acc, false) {
             return Err(format!("{why} Money for an invoice or bill is matched to its payment (Match), not booked."));
         }
-        let a = t.amount.abs();
+        // In the company's currency (a line of an account in another one at the rate of its date).
+        let a = self.bank_to_company(&t.bank_account, t.amount.abs(), &t.date)?;
         let lines = if t.amount > 0.0 { vec![(bank, a, 0.0), (acc.id, 0.0, a)] } else { vec![(acc.id, a, 0.0), (bank, 0.0, a)] };
         let je = self.post_je(&t.date, &t.description, "Bank", &format!("BANK-{id}"), lines)?;
+        self.tag_bank(je, &t.bank_account, round2(t.amount));
         if let Some(x) = self.get_mut::<BankTransaction>(id) {
             x.status = BankStatus::Booked;
             x.account_id = Some(acc.id);
@@ -585,9 +589,10 @@ impl Database {
             .iter()
             .filter(|p| !taken.contains(&p.id) && p.is_bank() && self.same_bank(&p.bank_account, &t.bank_account) && (p.direction == PaymentDirection::Incoming) == incoming)
             .map(|p| {
-                let exact = same_amount(p.amount, t.amount.abs());
+                let paid = self.payment_bank_amount(p);
+                let exact = same_amount(paid, t.amount.abs());
                 let gap = days_between(&p.date, &t.date).abs();
-                (p.id, format!("{} · {} · {:.2}", p.number, p.date, p.amount), exact, gap)
+                (p.id, format!("{} · {} · {paid:.2}", p.number, p.date), exact, gap)
             })
             .collect();
         v.sort_by_key(|x| (!x.2, x.3));
@@ -1301,9 +1306,11 @@ impl Database {
         }
         for wo in self.work_orders.iter().filter(|w| matches!(w.status, WoStatus::Planned | WoStatus::InProgress) && here(w.warehouse_id)) {
             let Some(bom) = wo.bom_id.and_then(|b| self.get::<Bom>(b)) else { continue };
-            let factor = wo.quantity / bom.quantity.max(0.0001);
+            // Partly made (with a routing): only what is still to make.
+            let open = wo.open_quantity();
+            let factor = open / bom.quantity.max(0.0001);
             if let Some(p) = bom.product_id {
-                *supply.entry(p).or_default() += wo.quantity;
+                *supply.entry(p).or_default() += open;
             }
             for c in &bom.components {
                 if let Some(p) = c.product_id {

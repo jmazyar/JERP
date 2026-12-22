@@ -8,8 +8,8 @@
 //!   the company server sends. Staff switch accounts off and on again
 //!   ([`PortalAction::SetAccess`]). The role opens no module, so every check
 //!   of the staff side refuses it; on top of that, [`Database::authorize_portal`]
-//!   lets a portal account run nothing but the portal's own commands and a
-//!   change of its own password.
+//!   lets a portal account run nothing but the portal's own commands, a
+//!   change of its own password and of its own theme and date format.
 //! * **What it sees.** [`Database::view_for`] builds the portal's data from
 //!   nothing instead of filtering the company's: the customer itself (without
 //!   credit limit, notes or bank mandate), its contacts, the quotations shown
@@ -240,6 +240,11 @@ pub(crate) fn check_account(u: &User) -> Result<(), String> {
     Ok(())
 }
 
+/// The note on a return a portal account asked for.
+fn return_note(username: &str) -> String {
+    format!("Requested in the customer portal by {username}")
+}
+
 /// A text typed in the portal, trimmed, at most `max` characters.
 fn typed(text: &str, max: usize, what: &str) -> Result<String, String> {
     let t = text.trim();
@@ -273,7 +278,12 @@ fn portal_settings(s: &Settings) -> Settings {
         tax: s.tax.clone(),
         legal: s.legal.clone(),
         branding: s.branding.clone(),
-        sales: crate::customers::SalesSettings { default_language: s.sales.default_language.clone(), ..Default::default() },
+        sales: crate::customers::SalesSettings {
+            default_language: s.sales.default_language.clone(),
+            // The portal tells how many requests a day it takes.
+            portal_requests_per_day: s.sales.portal_requests_per_day,
+            ..Default::default()
+        },
         finance: crate::accounting::FinanceSettings {
             payment_terms: s.finance.payment_terms.clone(),
             default_payment_term: s.finance.default_payment_term.clone(),
@@ -485,6 +495,8 @@ impl Database {
         };
         Some(match (cmd, action) {
             (Command::SetPassword { user_id, .. }, _) if *user_id == user.id => Ok(()),
+            // Their own theme and date format (see `prefs`).
+            (Command::SetPrefs { .. }, _) => Ok(()),
             (_, Some(a)) if a.by_customer() => self.check_customer_action(customer, a),
             _ => Err(REFUSED.into()),
         })
@@ -550,6 +562,7 @@ impl Database {
             P::DeclineQuote { id, reason } => self.decline_quote(ctx, id, &reason),
             P::OpenCase { subject, description } => {
                 let (user, _) = self.portal_account(ctx)?;
+                self.check_requests_today(ctx, &user)?;
                 let subject = typed(&subject, SHORT, "subject")?;
                 if subject.is_empty() {
                     return Err("Write what your request is about".into());
@@ -560,6 +573,7 @@ impl Database {
             P::RequestReturn { invoice_id, line, quantity, reason } => self.request_return(ctx, invoice_id, line, quantity, &reason),
             P::ChangeDetails { phone, email, address, note } => {
                 let (user, _) = self.portal_account(ctx)?;
+                self.check_requests_today(ctx, &user)?;
                 let email = typed(&email, SHORT, "e-mail address")?;
                 if !email.is_empty() && !is_email(&email) {
                     return Err(format!("'{email}' is not a valid e-mail address"));
@@ -585,6 +599,35 @@ impl Database {
         let user = self.user_by_name(&ctx.user).filter(|u| u.role == Role::Customer).cloned().ok_or(REFUSED)?;
         let customer = self.portal_customer(&user).ok_or(NOT_LINKED)?;
         Ok((user, customer))
+    }
+
+    /// Requests (service requests, changes of details and returns) portal
+    /// account `user` sent on `today`: its customer's cases from the web for
+    /// its contact, and the returns it asked for. Several accounts of one
+    /// customer without a contact share the count of cases.
+    pub fn portal_requests_on(&self, user: &User, today: &str) -> usize {
+        let Some(customer) = self.portal_customer(user) else {
+            return 0;
+        };
+        let mine = Some(customer);
+        let note = return_note(&user.username);
+        let cases = self
+            .cases
+            .iter()
+            .filter(|x| x.customer_id == mine && x.origin == CaseOrigin::Web && x.contact_id == user.contact_id && x.opened_on == today)
+            .count();
+        let returns = self.return_orders.iter().filter(|r| r.customer_id == mine && r.date == today && r.notes == note).count();
+        cases + returns
+    }
+
+    /// A portal account sends at most the company's number of requests a
+    /// day, so that nobody floods the company with cases and returns.
+    fn check_requests_today(&self, ctx: &Ctx, user: &User) -> Result<(), String> {
+        let most = self.settings.sales.portal_requests_per_day.max(1);
+        if self.portal_requests_on(user, &ctx.today) >= most as usize {
+            return Err(format!("You have sent {most} requests today, as many as the portal takes in a day. Please try again tomorrow, or call or e-mail us"));
+        }
+        Ok(())
     }
 
     /// The salesperson to tell: of the document, else of the customer.
@@ -685,6 +728,7 @@ impl Database {
 
     fn request_return(&mut self, ctx: &Ctx, invoice_id: Id, line: u32, quantity: f64, reason: &str) -> Result<Outcome, String> {
         let (user, customer) = self.portal_account(ctx)?;
+        self.check_requests_today(ctx, &user)?;
         let inv = self
             .get::<Invoice>(invoice_id)
             .filter(|i| i.customer_id == Some(customer) && shows_invoice(i))
@@ -712,7 +756,7 @@ impl Database {
             warehouse_id: warehouse,
             reason: reason.clone(),
             restock: true,
-            notes: format!("Requested in the customer portal by {}", user.username),
+            notes: return_note(&user.username),
             lines: vec![DocLine { quantity, source_line: Some(line), ..sold.clone() }],
             ..Default::default()
         };

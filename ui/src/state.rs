@@ -103,6 +103,12 @@ pub enum Page {
     Me,
     // everybody's own work list, and the management exceptions
     MyDay,
+    // routings, work centers and the capacity board
+    Production,
+    WorkCenters,
+    Routings,
+    // warehouse mode for handheld scanners and phones
+    WarehouseMode,
 }
 
 pub struct PageInfo {
@@ -113,7 +119,7 @@ pub struct PageInfo {
 }
 
 impl Page {
-    pub const ALL: [Page; 83] = [
+    pub const ALL: [Page; 87] = [
         Page::Dashboard, Page::Leads, Page::Opportunities, Page::Customers, Page::Contacts,
         Page::Activities, Page::Campaigns, Page::Forecast, Page::Cases, Page::SalesOrders, Page::Vendors,
         Page::PurchaseOrders, Page::Products, Page::Stock, Page::StockMoves, Page::Transfers, Page::Warehouses,
@@ -129,6 +135,8 @@ impl Page {
         Page::EmploymentHistory, Page::Holidays, Page::WorkingTime, Page::Trainings, Page::Leavers, Page::OrgChart,
         Page::Deliveries, Page::Receipts, Page::StockCounts, Page::VendorPrices, Page::InventoryReports, Page::Me,
         Page::MyDay, Page::Rfqs, Page::VendorQuotes,
+        Page::Production, Page::WorkCenters, Page::Routings,
+        Page::WarehouseMode,
     ];
 
     pub fn info(self) -> PageInfo {
@@ -219,6 +227,10 @@ impl Page {
             Page::InventoryReports => i("inventory-reports", "Inventory reports", "chart", M::Inventory),
             Page::Me => i("me", "My HR", "user", M::Dashboard),
             Page::MyDay => i("my-day", "My day", "home", M::Dashboard),
+            Page::WarehouseMode => i("warehouse-mode", "Warehouse mode", "warehouse", M::Inventory),
+            Page::Production => i("production", "Production planning", "activity", M::Manufacturing),
+            Page::WorkCenters => i("work-centers", "Work centers", "factory", M::Manufacturing),
+            Page::Routings => i("routings", "Routings", "workflow", M::Manufacturing),
         }
     }
 
@@ -299,6 +311,8 @@ impl Page {
             E::Inspection => Page::Inspections,
             E::Equipment => Page::Equipment,
             E::MaintenanceOrder => Page::Maintenance,
+            E::WorkCenter => Page::WorkCenters,
+            E::Routing => Page::Routings,
             E::BankTransaction => Page::Bank,
             E::Budget => Page::Budgets,
             E::Review => Page::Reviews,
@@ -327,8 +341,8 @@ pub fn nav_groups() -> Vec<(&'static str, Vec<Page>)> {
         ),
         ("Service", vec![Cases, Knowledge]),
         ("Purchasing", vec![Requisitions, Rfqs, VendorQuotes, Vendors, VendorPrices, PurchaseOrders, Receipts]),
-        ("Inventory", vec![Products, Stock, Deliveries, StockMoves, Transfers, StockCounts, Warehouses, InventoryReports]),
-        ("Manufacturing", vec![Planning, Boms, WorkOrders, Inspections]),
+        ("Inventory", vec![Products, Stock, WarehouseMode, Deliveries, StockMoves, Transfers, StockCounts, Warehouses, InventoryReports]),
+        ("Manufacturing", vec![Planning, Production, Boms, Routings, WorkCenters, WorkOrders, Inspections]),
         ("Maintenance", vec![Equipment, Maintenance]),
         ("Finance", vec![Invoices, Bills, Payments, Bank, Journal, Accounts, CostCenters, Budgets, CashForecast, Reports, Assets]),
         (
@@ -454,6 +468,8 @@ pub enum Modal {
     },
     /// The signed-in user's choice of notifications.
     Notifications,
+    /// The signed-in user's own preferences (theme, dates, start page).
+    Preferences,
     /// Two-factor sign-in of the signed-in user (company server).
     TwoFactor,
     /// Ask before an action that is not a data command (e.g. a server
@@ -802,6 +818,16 @@ impl AppState {
     /// Like [`run_from`](Self::run_from), with the contents of the documents
     /// the command names (an application with its CV, an attached contract).
     pub fn run_files(self, base: Option<u64>, cmd: Command, files: Vec<Vec<u8>>, on_ok: impl FnOnce(Outcome) + 'static) {
+        self.run_with(base, cmd, files, on_ok, |_| ())
+    }
+
+    /// Like [`run`](Self::run), and `on_err` hears why the command was
+    /// refused (it is shown as a message too): warehouse mode shows it large.
+    pub fn run_or(self, cmd: Command, on_ok: impl FnOnce(Outcome) + 'static, on_err: impl FnOnce(String) + 'static) {
+        self.run_with(None, cmd, Vec::new(), on_ok, on_err)
+    }
+
+    fn run_with(self, base: Option<u64>, cmd: Command, files: Vec<Vec<u8>>, on_ok: impl FnOnce(Outcome) + 'static, on_err: impl FnOnce(String) + 'static) {
         let user = self.username();
         self.pending.update_untracked(|n| *n += 1);
         self.busy.set(true);
@@ -836,6 +862,7 @@ impl AppState {
                         if !api::is_server() || e.starts_with("Someone else changed") || e.contains("out of date") {
                             self.refresh();
                         }
+                        on_err(e.clone());
                         self.toast(false, e)
                     }
                 }

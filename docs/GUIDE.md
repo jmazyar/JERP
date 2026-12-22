@@ -20,7 +20,7 @@ Step-by-step help for everyday tasks. Try each step with the demo company before
 |---|---|
 | **[Getting started](guide/getting-started.md)** | Getting around, Tips & keyboard shortcuts |
 | **[Sales and CRM](guide/sales-and-crm.md)** | CRM: from lead to won deal, Sales orders: from quote to cash, Customer portal, Customer service |
-| **[Purchasing, inventory and manufacturing](guide/purchasing-inventory-manufacturing.md)** | Purchasing: from order to payment, Inventory, Manufacturing |
+| **[Purchasing, inventory and manufacturing](guide/purchasing-inventory-manufacturing.md)** | Purchasing: from order to payment, Supplier portal, Inventory, Manufacturing |
 | **[Finance and accounting](guide/finance.md)** | Everyday finance, Bank reconciliation, Payment terms, Payment reminders (dunning), Budgets, Cash forecast, Reports, Period closing, Year-end closing, Recurring entries, Fixed assets from bills |
 | **[People and recruiting](guide/people-and-recruiting.md)** | People & payroll, Recruiting |
 | **[Projects, calendar and approvals](guide/projects-and-tools.md)** | Projects, Calendar, approvals, report builder & comments |
@@ -37,6 +37,7 @@ Step-by-step help for everyday tasks. Try each step with the demo company before
 | export or delete a contact's personal data | [Sales → Personal data](guide/sales-and-crm.md#personal-data-privacy) |
 | see revenue and margin by customer, product or salesperson | [Sales → Sales analysis](guide/sales-and-crm.md#sales-analysis) |
 | see what waits for me today | [Getting started → My day](guide/getting-started.md#my-day) |
+| choose dark mode, the date format, denser tables or my start page | [Getting started → Your preferences](guide/getting-started.md#your-preferences) |
 | invoice a customer or pay a vendor in another currency | [Finance → Other currencies](guide/finance.md#other-currencies) |
 | reconcile the bank account | [Finance → Bank reconciliation](guide/finance.md#bank-reconciliation) |
 | send a payment reminder | [Finance → Payment reminders](guide/finance.md#payment-reminders-dunning) |
@@ -49,6 +50,7 @@ Step-by-step help for everyday tasks. Try each step with the demo company before
 | see whether the cash lasts the next 13 weeks | [Finance → Cash forecast](guide/finance.md#cash-forecast) |
 | give a customer special prices | [Sales → Price lists](guide/sales-and-crm.md#price-lists) |
 | let customers see their invoices and accept quotations online | [Sales → Customer portal](guide/sales-and-crm.md#customer-portal) |
+| let vendors quote, confirm orders and send invoices online | [Purchasing → Supplier portal](guide/purchasing-inventory-manufacturing.md#supplier-portal) |
 | take goods back, credit or refund them | [Sales → Returns and credit notes](guide/sales-and-crm.md#returns-and-credit-notes) |
 | bill a subscription or service contract | [Sales → Contracts and subscriptions](guide/sales-and-crm.md#contracts-and-subscriptions) |
 | set sales targets | [Sales → Sales quotas](guide/sales-and-crm.md#sales-quotas) |

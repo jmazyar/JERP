@@ -147,6 +147,8 @@ record!(crate::rfq::VendorQuote, vendor_quotes, VendorQuote, custom);
 record!(Inspection, inspections, Inspection, custom);
 record!(Equipment, equipment, Equipment, custom);
 record!(MaintenanceOrder, maintenance_orders, MaintenanceOrder, custom);
+record!(crate::production::WorkCenter, work_centers, WorkCenter, custom);
+record!(crate::production::Routing, routings, Routing, custom);
 record!(BankTransaction, bank_transactions, BankTransaction);
 record!(Budget, budgets, Budget);
 record!(Review, reviews, Review, custom);
@@ -216,6 +218,8 @@ macro_rules! with_type {
             EntityKind::Inspection => { type $t = Inspection; $e }
             EntityKind::Equipment => { type $t = Equipment; $e }
             EntityKind::MaintenanceOrder => { type $t = MaintenanceOrder; $e }
+            EntityKind::WorkCenter => { type $t = crate::production::WorkCenter; $e }
+            EntityKind::Routing => { type $t = crate::production::Routing; $e }
             EntityKind::BankTransaction => { type $t = BankTransaction; $e }
             EntityKind::Budget => { type $t = Budget; $e }
             EntityKind::Review => { type $t = Review; $e }
@@ -748,11 +752,14 @@ impl Hooks for PurchaseOrder {
                 self.bill_id = o.bill_id;
                 self.number = o.number.clone();
                 self.back_order_closed = o.back_order_closed;
+                // Only the supplier portal's commands change the vendor's answer.
+                self.supplier = o.supplier.clone();
             }
             None => {
                 self.status = PoStatus::Draft;
                 self.bill_id = None;
                 self.back_order_closed = false;
+                self.supplier = Default::default();
             }
         }
     }
@@ -776,6 +783,7 @@ impl Hooks for Product {
             self.unit = "pcs".into();
         }
         db.check_product_units(self)?;
+        db.check_barcodes(self)?;
         if self.sale_price < 0.0 || self.cost_price < 0.0 {
             return Err("Prices cannot be negative".into());
         }
@@ -931,7 +939,7 @@ impl Hooks for WorkOrder {
         if self.warehouse_id.is_none() {
             self.warehouse_id = db.warehouses.first().map(|w| w.id);
         }
-        Ok(())
+        crate::production::check_wo_routing(self, db)
     }
     fn assign_number(&mut self, id: Id) {
         number("WO", id, &mut self.number)
@@ -947,6 +955,7 @@ impl Hooks for WorkOrder {
             }
             None => self.status = WoStatus::Planned,
         }
+        self.keep_production(old);
     }
 }
 
@@ -1193,6 +1202,8 @@ impl Hooks for Bill {
                 self.variance_approved_by = if self.lines == o.lines { o.variance_approved_by.clone() } else { String::new() };
                 self.payment_run = o.payment_run.clone();
                 (self.company_total, self.paid_company) = (o.company_total, o.paid_company);
+                // Who sent it in the supplier portal (only the portal sets it).
+                self.portal_by = o.portal_by.clone();
             }
             None => {
                 self.status = InvoiceStatus::Draft;
@@ -1204,6 +1215,7 @@ impl Hooks for Bill {
                 self.variance_approved_by.clear();
                 self.payment_run.clear();
                 (self.company_total, self.paid_company) = (0.0, 0.0);
+                self.portal_by.clear();
             }
         }
     }
@@ -1827,22 +1839,27 @@ impl Hooks for User {
         if db.users.iter().any(|u| u.id != self.id && u.username == self.username) {
             return Err(format!("Username '{}' is taken", self.username));
         }
-        crate::portal::check_account(self)
+        crate::portal::check_account(self)?;
+        crate::supplier_portal::check_account(self)
     }
     fn guard(&mut self, old: Option<&Self>) {
         match old {
             Some(o) => {
                 self.password_hash = o.password_hash.clone();
                 self.salt = o.salt.clone();
+                // Only the person changes their own preferences (see `prefs`).
+                self.prefs = o.prefs.clone();
             }
             None => {
                 self.password_hash.clear();
                 self.salt.clear();
+                self.prefs = Default::default();
             }
         }
         // Customer portal accounts are made by inviting a contact, and stay
         // what they are (see `portal`).
         crate::portal::guard_account(self, old);
+        crate::supplier_portal::guard_account(self, old);
     }
 }
 

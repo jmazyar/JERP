@@ -23,7 +23,7 @@
 |---|---|
 | **Sidebar** (left) | All modules, grouped as Overview, Sales & CRM, Service, Purchasing, Inventory, Manufacturing, Maintenance, Finance, People and so on. You see only what your role allows. Red numbers show items waiting for you: your activities due today, new leads, overdue cases, approvals, bank lines to reconcile, contract periods to bill, overdue maintenance. On phones, open it with the ☰ button. |
 | **Search** (top) | Finds customers, contacts, deals, cases, contracts, articles, equipment, invoices, products, people and more, and pages by the words other systems use (*business partner*, *material*, *goods issue* …: see [Coming from another system](coming-from-another-erp.md)). Press <kbd>Ctrl</kbd>+<kbd>K</kbd>, <kbd>⌘</kbd>+<kbd>K</kbd> or <kbd>/</kbd>. |
-| **🌙 / ☀️** (top right) | Switches between light and dark theme. |
+| **🌙 / ☀️** (top right) | Switches between light and dark theme. JERP keeps your choice with your account (see [Your preferences](#your-preferences)). |
 | **Dashboard** | Key figures (weighted pipeline, won this year, open cases, activities due today), a revenue chart, the sales pipeline, items that need attention (overdue invoices, low stock, approvals, bank lines, contracts ending, overdue maintenance), upcoming interviews and headcount. Click a card to jump to the details. |
 | **My day** | Your own work list: see [My day](#my-day). The dashboard shows its most pressing items too. |
 
@@ -42,7 +42,20 @@ You see only what your role allows, and mostly what is yours:
 
 **Exceptions** (administrators, managers and accountants) is a second tab with what is outside its limits in the whole company: customers above their credit limit, sales orders late for delivery, contracts that end within 30 days and do not renew, purchase orders with late receipts, products below safety stock or at the reorder level, projects over budget (booked costs plus the hours logged at the project's rate), certificates that run out within 30 days, invoices overdue for more than 60 days, vendor bills due within 7 days, bank lines unmatched for more than 14 days, a payroll not yet run from the 25th of the month, and from the 1st to the 10th the VAT return of the month before. Each item appears only for those who may see its records: finance items need finance rights, stock items inventory rights, payroll items payroll rights.
 
-Tick **Start on My day** to open it instead of the dashboard when you start JERP on this device or in this browser.
+Tick **Start on My day** to open it instead of the dashboard after you sign in. JERP keeps this with your account, on every device (see [Your preferences](#your-preferences)).
+
+### Your preferences
+
+Click your name in the top-right corner, then **Preferences**:
+
+| Preference | What it does |
+|---|---|
+| **Theme** | *Follow the device* (light or dark as your computer or phone is set), *Light* or *Dark*. The 🌙 / ☀️ button changes it too. |
+| **Dates** | How dates are written on screen and on the documents you print: *13 Dec 2026* (standard), *13.12.2026*, *2026-12-13* or *12/13/2026*. Date fields you type into stay as your browser shows them. |
+| **Start page** | The **Dashboard** or **My day**, after you sign in. A link to a page opens that page instead. |
+| **Compact rows** | Denser tables, so that more rows fit on the screen. |
+
+Your preferences are kept with your account: they follow you to every browser and device you sign in on, and only you see them. The browser also remembers the last ones for its sign-in page. Customer portal accounts choose the theme and the date format.
 
 ### Lists
 

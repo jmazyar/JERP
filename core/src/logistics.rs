@@ -66,7 +66,8 @@ impl Hooks for Delivery {
         if self.warehouse_id.is_none() {
             self.warehouse_id = so.warehouse_id.or_else(|| db.warehouses.first().map(|w| w.id));
         }
-        link_lines(db, &mut self.lines, &so.lines, false)
+        link_lines(db, &mut self.lines, &so.lines, false)?;
+        crate::picking::check_packages(&self.lines, &self.packages)
     }
     fn assign_number(&mut self, id: Id) {
         doc_number("DN", id, &mut self.number)

@@ -127,7 +127,10 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
     };
     // The engine takes back a failed command itself.
     let (outcome, undo) = data.db.execute_undoable(env).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    let settings_changed = data.db.settings != *undo.before().settings();
+    // Not what workflow rules wrote (their log): only an edit of the settings
+    // refuses a colleague's save over it.
+    let settings_changed = jerp_core::workflows::settings_edited(undo.before().settings(), &data.db.settings);
+    let rule_mail = data.db.take_rule_mail();
     // Contents no document uses any more go with the change (a candidate
     // anonymized, a record deleted); those of new documents come with it.
     let released = released_files(undo.before(), &data.db);
@@ -154,6 +157,7 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
     if let (Some(cmd), Some(u)) = (mail, user.as_ref()) {
         queue_document(app, data, cmd, u);
     }
+    queue_rule_mail(app, data, rule_mail);
     if let Some(event) = &event {
         app.announce(event, &outcome, &data.db, &by);
     }
@@ -188,13 +192,16 @@ fn check_account(app: &App, data: &Data, user: Option<&User>, token: Option<&str
         }
         return Ok(());
     }
-    if own_password || matches!(cmd, Command::SetNotifyPrefs { .. }) {
+    if own_password || matches!(cmd, Command::SetNotifyPrefs { .. } | Command::SetPrefs { .. }) {
         return Ok(());
     }
-    if data.db.password_expired(u, &now()[..10]) {
+    // Single sign-on: the password plays no part, and the provider may
+    // have checked a second factor.
+    let sso_mfa = app.sso.session_mfa(token);
+    if sso_mfa.is_none() && data.db.password_expired(u, &now()[..10]) {
         return Err(failure(StatusCode::FORBIDDEN, "PASSWORD_EXPIRED: Your password is older than the company allows. Choose a new one (account menu → Change password)."));
     }
-    if data.db.needs_two_factor(u) && !app.mfa_on(u.id) {
+    if data.db.needs_two_factor(u) && !app.mfa_on(u.id) && sso_mfa != Some(true) {
         return Err(failure(StatusCode::FORBIDDEN, "TWO_FACTOR_SETUP: The company requires two-factor sign-in for your role. Set it up first (account menu → Two-factor sign-in)."));
     }
     if matches!(cmd, Command::SendDocument { .. }) && !app.mail_ready() {
@@ -235,6 +242,32 @@ fn queue_document(app: &App, data: &Data, cmd: Command, user: &User) {
     });
 }
 
+/// Queue the e-mails that workflow rules wrote in a saved change (without
+/// waiting). Without a mail server they cannot go: the events say so.
+fn queue_rule_mail(app: &App, data: &Data, mails: Vec<jerp_core::RuleMail>) {
+    if mails.is_empty() {
+        return;
+    }
+    if !app.mail_ready() {
+        app.events.warn(format!("{} e-mail(s) of workflow rules were not sent: {}", mails.len(), crate::mail::NOT_SET_UP));
+        return;
+    }
+    let settings = &data.db.settings;
+    let reply_to = match settings.mail.reply_address.trim() {
+        "" => settings.email.trim().to_string(),
+        r => r.to_string(),
+    };
+    let app = app.clone();
+    tokio::spawn(async move {
+        for m in mails {
+            let mail = NewMail { user: None, record: m.record, to: m.to, reply_to: reply_to.clone(), subject: m.subject, body: m.body, ..Default::default() };
+            if let Err(e) = app.queue_mail(mail).await {
+                app.events.error(format!("An e-mail of a workflow rule could not be queued: {e}"));
+            }
+        }
+    });
+}
+
 /// Run a command for the server itself (a daily job, a password link): as
 /// `as_user`, without checking permissions, saved like every change. Holds
 /// the data exclusively while it runs.
@@ -247,7 +280,8 @@ pub async fn run_system(app: &App, cmd: Command, as_user: &str) -> Result<Outcom
     let event = webhooks::event_of(&cmd);
     let env = Envelope { user: as_user.to_string(), now: now(), cmd };
     let (outcome, undo) = data.db.execute_system(env)?;
-    let settings_changed = data.db.settings != *undo.before().settings();
+    let settings_changed = jerp_core::workflows::settings_edited(undo.before().settings(), &data.db.settings);
+    let rule_mail = data.db.take_rule_mail();
     let released = released_files(undo.before(), &data.db);
     let none: Vec<FileContent> = Vec::new();
     let file_changes = pg::FileChanges { new: &none, released: &released };
@@ -262,6 +296,7 @@ pub async fn run_system(app: &App, cmd: Command, as_user: &str) -> Result<Outcom
         Ok(None) => {}
         Err(e) => save_failed(app, data, e, undo, next, false).await.map_err(|(_, msg)| msg)?,
     }
+    queue_rule_mail(app, data, rule_mail);
     if let Some(event) = &event {
         app.announce(event, &outcome, &data.db, as_user);
     }

@@ -76,6 +76,7 @@ pub fn SalesSettingsCard(settings: RwSignal<Settings>) -> impl IntoView {
                     <select on:change=move |ev| { let v = event_target_value(&ev); s.update(|x| x.sales.default_language = v); }>{languages}</select>
                 </label>
                 {whole("Remove personal data of contacts and leads untouched for (months; 0: never)", |x| x.sales.personal_data_retention_months, |x, v| x.sales.personal_data_retention_months = v)}
+                {whole("Requests and returns a customer portal account may send per day", |x| x.sales.portal_requests_per_day, |x, v| x.sales.portal_requests_per_day = v)}
             </div>
             <label class="setting-row">
                 <span class="setting-text">

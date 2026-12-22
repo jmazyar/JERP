@@ -56,6 +56,50 @@ pub async fn task(app: App) {
                 }
             }
         }
+        date_rules(&app, &today).await;
+    }
+}
+
+/// The name of the daily check of workflow rules that wait for a date, in
+/// the table `job_runs`.
+const DATE_RULES: &str = "workflow_date_rules";
+
+/// Workflow rules that wait for a date (Company settings → Workflow rules):
+/// checked once a day at the time of the daily jobs, when the company has
+/// any. The changes are made by the user `system`.
+async fn date_rules(app: &App, today: &str) {
+    let due = app.data.read().await.db.date_rules_due(today);
+    if !due {
+        return;
+    }
+    match app.side.job_ran(DATE_RULES, today).await {
+        Ok(false) => {}
+        Ok(true) => return,
+        Err(e) => {
+            tracing::warn!("cannot read the runs of the daily jobs: {e}");
+            return;
+        }
+    }
+    let run = match app.side.job_start(DATE_RULES, today, false).await {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::warn!("cannot note the run of the date rules: {e}");
+            return;
+        }
+    };
+    let cmd = jerp_core::Command::RunDateRules { date: today.to_string() };
+    let (ok, message) = match commands::run_system(app, cmd, SYSTEM_USER).await {
+        Ok(outcome) => (true, outcome.message),
+        Err(e) if e.starts_with("No ") => (true, e),
+        Err(e) => (false, e),
+    };
+    if let Err(e) = app.side.job_finish(run, ok, &message).await {
+        tracing::warn!("cannot note the end of the date rules: {e}");
+    }
+    if ok {
+        tracing::info!("workflow date rules: {message}");
+    } else {
+        app.events.warn(format!("Workflow date rules failed: {message}"));
     }
 }
 

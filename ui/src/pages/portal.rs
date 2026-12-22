@@ -78,7 +78,7 @@ pub fn Portal() -> impl IntoView {
                         <strong>{move || name.get()}</strong>
                         <span class="muted small">{move || customer.get()}</span>
                     </span>
-                    <button class="icon-btn" title="Toggle dark mode" aria-label="Toggle dark mode" on:click=move |_| st.dark.update(|d| *d = !*d)>
+                    <button class="icon-btn" title="Toggle dark mode" aria-label="Toggle dark mode" on:click=move |_| crate::prefs::toggle_dark(st)>
                         {move || if st.dark.get() { view! { <Icon name="sun"/> }.into_any() } else { view! { <Icon name="moon"/> }.into_any() }}
                     </button>
                     <button class="btn ghost" on:click=move |_| st.leave(move || st.logout())><Icon name="logout"/><span>"Sign out"</span></button>
@@ -844,6 +844,7 @@ fn account() -> AnyView {
                     <span class="muted small">{format!("Username: {username}")}</span>
                     <div class="portal-row-actions">
                         <button class="btn ghost sm" on:click=change_password><Icon name="key"/><span>"Change password"</span></button>
+                        <button class="btn ghost sm" on:click=move |_| st.modal.set(Some(Modal::Preferences))><Icon name="settings"/><span>"Preferences"</span></button>
                         {api::is_server().then(|| view! {
                             <button class="btn ghost sm" on:click=move |_| st.modal.set(Some(Modal::TwoFactor))><Icon name="shield-check"/><span>"Two-factor sign-in"</span></button>
                         })}

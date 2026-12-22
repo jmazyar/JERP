@@ -1985,6 +1985,64 @@ impl Seeder {
             ..Default::default()
         });
 
+        // ── work centers and routings (see `production`) ──
+        {
+            use crate::production::{Routing, RoutingOperation, WorkCenter, WorkCenterEquipment};
+            let centers = [
+                ("WC-PRESS", "Metal forming", 2u32, 85.0, 45.0, 38.0, eq_ids.first().copied()),
+                ("WC-SMT", "Electronics assembly", 1, 90.0, 60.0, 36.0, eq_ids.get(1).copied()),
+                ("WC-ASSY", "Final assembly and test", 3, 95.0, 8.0, 34.0, None),
+            ];
+            let mut wc = Vec::new();
+            for (code, name, machines, efficiency_pct, machine_rate, labor_rate, eq) in centers {
+                wc.push(self.db.add(WorkCenter {
+                    code: code.into(),
+                    name: name.into(),
+                    mon: 8.0,
+                    tue: 8.0,
+                    wed: 8.0,
+                    thu: 8.0,
+                    fri: 6.0,
+                    machines,
+                    efficiency_pct,
+                    machine_rate,
+                    labor_rate,
+                    equipment: eq.map(|e| WorkCenterEquipment { equipment_id: Some(e) }).into_iter().collect(),
+                    ..Default::default()
+                }));
+            }
+            // (sequence, name, work center, setup min, run min per unit, yield %, skill, quality check)
+            let lamp = [
+                (10, "Bend arm and base", 0, 30.0, 4.0, 98.0, "Press operator", false),
+                (20, "Mount LED module and driver", 1, 20.0, 6.0, 99.0, "SMT technician", false),
+                (30, "Assemble, test and pack", 2, 10.0, 12.0, 100.0, "Assembler", true),
+            ];
+            let panel = [
+                (10, "Cut and bend frame", 0, 45.0, 6.0, 97.0, "Press operator", false),
+                (20, "Place LED strips", 1, 30.0, 15.0, 98.0, "SMT technician", true),
+                (30, "Assemble, burn-in test and pack", 2, 15.0, 20.0, 100.0, "Assembler", true),
+            ];
+            for (sku, steps) in [("LAMP-PRO", lamp), ("PANEL-60", panel)] {
+                let product_id = self.pid(sku);
+                let operations = steps
+                    .iter()
+                    .map(|(sequence, name, center, setup, run, yield_pct, skill, check)| RoutingOperation {
+                        sequence: *sequence,
+                        name: name.to_string(),
+                        work_center_id: wc.get(*center).copied(),
+                        setup_minutes: *setup,
+                        run_minutes: *run,
+                        yield_pct: *yield_pct,
+                        skill: skill.to_string(),
+                        quality_check: *check,
+                        ..Default::default()
+                    })
+                    .collect();
+                let name = format!("Routing {}", self.db.products.iter().find(|p| p.sku == sku).map(|p| p.name.clone()).unwrap_or_default());
+                self.db.add(Routing { name, product_id, revision: 1, operations, ..Default::default() });
+            }
+        }
+
         // ── quality inspections ──
         let po_of = |db: &Database, v: Option<Id>| db.purchase_orders.iter().rev().find(|p| p.vendor_id == v && p.status != PoStatus::Draft).map(|p| p.id);
         let wo_done = self.db.work_orders.iter().rev().find(|w| w.status == WoStatus::Done).map(|w| w.id);

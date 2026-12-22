@@ -78,6 +78,7 @@ must pass validation, and the integrity check must find nothing critical.
 | `a_customer_answers_its_quotations_in_the_portal` | A portal account accepts its own shown quotation with a typed signature and order number (once); staff then confirm it. Another customer's, an unshown, an outdated or a staff-signed quotation is refused; declining needs a reason. |
 | `the_portal_refuses_everything_else` | A portal account cannot change settings, post invoices, save records, invite or show quotations; staff switch its access off, and then it does nothing. |
 | `portal_requests_reach_the_company` | A return request from the portal is a draft return for the invoice line (not more than invoiced, not another customer's invoice); requests and changes of details become cases, and the customer record stays as it is. |
+| `a_portal_account_sends_a_limited_number_of_requests_a_day` | Requests, returns and changes of details of one portal account count together against the company's daily number; one more is refused (another customer's account is not), a higher number lets it through, and the number can't be 0. |
 | `return_credit_and_refund` | A return can't exceed what was sold. Prices come from the invoice. A return is credited once. Only a manager can refund, and only once. |
 | `contract_billing_is_bounded` | Contract billing finishes, never bills a period twice, and refuses impossible dates. |
 | `closed_periods_refuse_backdated_postings` | Once the books are closed, nothing can be booked into the closed period. |
@@ -205,10 +206,17 @@ must pass validation, and the integrity check must find nothing critical.
 | `sepa_files_and_customer_credit_stay_in_euros` | A bill in dollars is proposed with a problem, is not in a SEPA file and not in a payment run; customer credit in euros does not settle a dollar invoice. |
 | `open_items_are_revalued_and_the_revaluation_is_reversed_the_next_day` | Open items in dollars and pounds are revalued at the rate of the day as unrealized gains and losses, reversed the next day; not twice on one day, not with nothing open, not in a closed year; payments still book the difference to the documents' rates. |
 | `documents_in_the_companys_currency_stay_as_they_were` | Invoices and payments in euros store nothing new and old data loads as before; the VAT return and the sales analysis take dollar invoices at their rate. |
+| `a_dollar_account_pays_dollar_documents_and_is_revalued` | A bank account in dollars receives a dollar invoice and pays a dollar bill at the rate of the day (the loss booked), keeping its balance in dollars and in euros; it refuses an invoice in euros, manual entries, being the default and a new currency; a dollar statement goes into it only; revalued today, the difference is a realized gain that stays; a reversed payment gives back its dollars and its loss. |
+| `dollar_statement_lines_pay_dollar_invoices_and_keep_dollar_credit` | Dollar statement lines refuse an invoice in euros, pay half and the rest of a dollar invoice with their gains, and keep the dollars left over as customer credit in dollars, which does not settle a euro invoice and settles another dollar invoice with the gain between the two rates. |
+| `a_euro_line_settles_the_part_of_a_dollar_invoice_it_is_worth` | A euro line worth half a dollar invoice at the rate of its date settles half and leaves the rest open; a line worth more than the rest settles all of it with the gain. |
+| `vendor_credit_notes_in_pounds_settle_at_their_rate_and_book_the_difference` | A credit note in dollars for a bill in pounds is refused; one in pounds is booked at the bill's rate, settles it and keeps the rest; set against a bill booked at a higher rate and then paid back at today's rate, each difference is a realized gain. |
+| `a_company_in_dollars_pays_euro_bills_by_sepa_from_its_euro_account` | A company in dollars proposes its euro bill for SEPA and its dollar bill with a problem; the file is refused from the dollar account and made from the euro account; the payment run books the euros out of the euro account at the bill's value. |
 | `the_cash_forecast_puts_invoices_bills_and_salaries_in_their_weeks` | Thirteen weeks from Monday open with the cash in the bank; an invoice due in week 2 and a bill due in week 3 land there; December's and January's salaries, not run yet, are November's net pay on the last day of the month, also for a manager without payroll; each week closes with opening + receipts − payments and opens with the closing before, in every scenario; customers pay earliest in the optimistic and latest in the pessimistic one; orders count only when asked; a monthly loan repayment lands in weeks 2, 7 and 11; weeks below the minimum are flagged; planned items without a description or with a wrong date are refused. |
 | `my_day_and_the_exceptions_follow_each_persons_work_and_rights` | A salesperson's My day has his quotation running out in three days and his customer with an overdue invoice, and the same on the data his screen holds; another salesperson does not get them. The manager gets the time off of her team to decide, and among her exceptions the invoice overdue for 75 days and the product below its reorder level; finance the invoice, not the stock; the warehouse the low stock and nothing of finance or sales; sales, the warehouse and employees have no exceptions. |
 | `fields_of_your_own_are_checked_and_kept` | Only the administrator adds fields of your own, not named like a field the record has and with choices for a choice field; keys come from the labels; a salesperson saves a customer with a tier written in any case; a new customer without the required field, an emptied value, a value that is not a choice and an unknown field are refused; the change is in the history; a field with values is neither removed nor given another type; an archived field keeps its value. |
 | `a_field_for_hr_only_is_seen_and_changed_only_by_hr` | HR sets an employee's HR-only value; HR and the administrator get it, the employee, the manager, sales and finance get it neither in their data nor in the history; the employee saving his own record keeps it, and what he sends for it is not taken. |
+| `staff_do_not_learn_of_fields_kept_from_their_role` | The definition of an HR-only field (its label and key) is not in the data, the changes or the history of other roles, while a field for everybody is; they cannot save the settings; the administrator saving the settings from his data keeps every field; the employee saving his own record keeps the hidden value. |
+| `everybody_keeps_their_own_preferences` | A person's theme, compact rows, date format and start page are kept with their account; colleagues do not get them, the administrator saving the account in the users form keeps them, and a portal account changes only its theme and date format. |
 | `an_import_fills_fields_of_your_own_by_their_label` | A column named like the field fills it, a choice in any case; a value that is not a choice and a missing required value name their rows and nothing is imported; an empty cell keeps the stored value. |
 
 ### 2. Robustness: `core/tests/robustness.rs`
@@ -245,6 +253,13 @@ step the books balance, receivables and payables equal their documents (no
 critical integrity finding), and a document paid in full has taken exactly its
 booked value off them.
 
+A third does the same with a bank account in dollars: payments from it or the
+euro account, dollar statement lines settling invoices with the rest kept as
+dollar credit, that credit set against invoices, vendor credit notes in dollars
+posted, set against bills or refunded, reversals and revaluations. The dollar
+account always holds the dollars its payments moved, and no credit note takes
+more than its booked value.
+
 They also check that only real calendar dates are accepted as dates, and that
 syncing only the changes gives the same screen as a full download.
 
@@ -254,6 +269,15 @@ About 90 focused tests next to the code (`#[cfg(test)]` modules). They cover val
 (`validation.rs`), every integrity area (`integrity/tests.rs`), returns and
 contracts (`ops.rs`), sync and deltas (`sync.rs`, `store.rs`), money rounding
 (`money.rs`), CRM and recruiting rules, and roles (`auth.rs`).
+
+The supplier portal's tests are in `supplier_portal.rs`: two vendors' accounts
+each see only their own vendor's records (also serialized); a quote only for a
+request the vendor was asked for, while it is open and before its due date,
+updated until it is decided; a purchase order confirmed, a different delivery
+date only as a proposal staff accept or decline, shipment notices within the
+ordered quantities; an invoice becomes a *draft* bill staff post (never the
+vendor), once per invoice number; staff commands, other vendors' records,
+documents and attachments refused; and the daily number of actions.
 
 Three ignored speed tests use a company with 100,000 extra invoices, and both
 `quick` and CI run them in a release build:
@@ -286,7 +310,15 @@ This test runs against a real PostgreSQL server. It checks:
   download, attach and delete documents;
 - the customer portal: an invited contact chooses a password with the link,
   sees only their customer's documents and cannot reach staff commands or
-  endpoints;
+  endpoints; invitation links per customer and staff member are limited
+  (429 with the minutes to wait);
+- the supplier portal: purchasing staff (not sales) invite a person at a
+  vendor, who chooses a password with the link, sees only the vendor's
+  documents (of a request for quotation only its own entry), confirms an
+  order and asks for a change of details, and cannot reach staff commands or
+  endpoints; switched off, it does nothing more;
+- a person's own preferences come back when they sign in elsewhere, and
+  colleagues do not get them;
 - sign-out.
 
 It also checks the reliability guarantees:

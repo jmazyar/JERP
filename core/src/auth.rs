@@ -84,7 +84,12 @@ impl Role {
     /// inviting a contact to the customer portal gives): the choices of the
     /// users form.
     pub const STAFF: &'static [&'static str] = match Role::ALL.split_last() {
-        Some((_customer, staff)) => staff,
+        // The last two: Customer, then Supplier (supplier portal accounts
+        // come from inviting a vendor's contact).
+        Some((_supplier, rest)) => match rest.split_last() {
+            Some((_customer, staff)) => staff,
+            None => rest,
+        },
         None => Role::ALL,
     };
 
@@ -135,8 +140,9 @@ impl Role {
             Role::Employee => matches!(module, M::Dashboard | M::Projects | M::Hr),
             Role::Support => matches!(module, M::Dashboard | M::Service | M::Sales),
             // Customer portal accounts open no module: they see their own
-            // documents only, through the portal (see `portal`).
-            Role::Customer => false,
+            // documents only, through the portal (see `portal`); supplier
+            // portal accounts likewise (see `supplier_portal`).
+            Role::Customer | Role::Supplier => false,
         }
     }
 }
@@ -380,7 +386,7 @@ impl EntityKind {
             E::Activity | E::Requisition | E::Comment | E::Attachment => Module::Dashboard,
             E::Vendor | E::PurchaseOrder | E::VendorPrice | E::Receipt | E::Rfq | E::VendorQuote => Module::Purchasing,
             E::Product | E::Warehouse | E::StockMove | E::Transfer | E::Delivery | E::StockCount => Module::Inventory,
-            E::Bom | E::WorkOrder | E::Inspection | E::Equipment | E::MaintenanceOrder => Module::Manufacturing,
+            E::Bom | E::WorkOrder | E::Inspection | E::Equipment | E::MaintenanceOrder | E::WorkCenter | E::Routing => Module::Manufacturing,
             E::Account
             | E::CostCenter
             | E::JournalEntry
@@ -471,10 +477,18 @@ impl Database {
         if u.role == Role::Customer {
             return self.portal_view(&d, u);
         }
+        // Supplier portal accounts likewise: only their vendor's (see `supplier_portal`).
+        if u.role == Role::Supplier {
+            return self.supplier_view(&d, u);
+        }
         let role = u.role;
         for x in &mut d.users {
             x.password_hash.clear();
             x.salt.clear();
+            // Colleagues' preferences are their own business.
+            if role != Role::Admin && x.id != u.id {
+                x.prefs = Default::default();
+            }
         }
         if role != Role::Admin {
             d.audit_log.clear();
@@ -545,6 +559,8 @@ impl Database {
         keep_only(&mut d.attachments, |a| self.sees_document(u, &sight, a));
         // Fields of your own that only some roles see.
         self.hide_custom(&mut d, role);
+        // Workflow rules and their log: administrators; everybody their own notices.
+        crate::workflows::view(&mut d.settings.workflows, u);
         d
     }
 
@@ -879,8 +895,9 @@ mod tests {
 
     #[test]
     fn roles() {
-        assert_eq!(Role::STAFF.len() + 1, Role::ALL.len());
+        assert_eq!(Role::STAFF.len() + 2, Role::ALL.len());
         assert!(!Role::STAFF.contains(&Role::Customer.as_str()), "portal accounts come from invitations only");
+        assert!(!Role::STAFF.contains(&Role::Supplier.as_str()), "supplier portal accounts too");
         assert!(Role::Admin.can(Module::Admin));
         assert!(!Role::Manager.can(Module::Admin));
         assert!(!Role::Manager.can(Module::Payroll) && Role::Hr.can(Module::Payroll) && Role::Accountant.can(Module::Payroll));

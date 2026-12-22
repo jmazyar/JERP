@@ -34,7 +34,8 @@
 //!   contracts, salaries, VAT, recurring entries and planned items, week by week
 //! * [`money`]   – exact decimal arithmetic and rounding for amounts;
 //!   [`currency`] – other currencies, exchange rates, exchange differences
-//!   and the revaluation of open items
+//!   and the revaluation of open items; [`fx_bank`] – bank accounts in
+//!   other currencies, vendor credit notes and customer credit in them
 //! * [`numbering`] – document numbers given when invoices, credit notes and
 //!   bills are posted, from sequences without gaps
 //! * [`store`]   – saving the data as individual records (SQLite on desktop);
@@ -66,12 +67,23 @@
 //!   data each role may see
 //! * [`portal`]  – the customer portal: contacts of a customer who sign in
 //!   on the company server, see their own documents and answer quotations
+//! * [`supplier_portal`] – the supplier portal: contacts of a vendor who
+//!   quote for requests, confirm orders, announce shipments and send invoices
 //! * [`workday`] – My day, everybody's own work list, and the management
 //!   exceptions
 //! * [`custom_fields`] – fields of your own that administrators add to
 //!   records
+//! * [`scanning`] – warehouse mode for handheld scanners: what a scanned
+//!   code stands for, and receiving, putting away, picking, packing,
+//!   shipping, counting and returns by scanning; [`picking`] – put-away
+//!   bins, pick lists and packages; [`code128`] – barcodes for labels
+//! * [`workflows`] – workflow rules of your own ("when … if … then …")
+//!   that administrators set up without code
 //! * [`rfq`]     – requests for quotation to several vendors, comparing
 //!   their quotes, awarding them to purchase orders, and vendor scorecards
+//! * [`production`] – work centers, routings and their revisions, the
+//!   operations of work orders, capacity planning and production costing
+//!   (work in progress, standard cost and variances)
 //!
 //! The same crate is compiled natively (inside the Tauri backend) and to
 //! WebAssembly (inside the browser build), so every platform runs the exact
@@ -82,6 +94,7 @@ pub mod auth;
 pub mod automation;
 pub mod banking;
 pub mod branding;
+pub mod code128;
 pub mod crm;
 pub mod currency;
 pub mod custom_fields;
@@ -91,6 +104,7 @@ pub mod einvoice;
 pub mod files;
 pub mod finance;
 pub mod forecast;
+pub mod fx_bank;
 pub mod hiring;
 pub mod holidays;
 pub mod hr;
@@ -106,16 +120,21 @@ pub mod ops;
 pub mod payroll;
 pub mod payroll_import;
 pub mod people;
+pub mod picking;
 pub mod portal;
+pub mod prefs;
+pub mod production;
 pub mod records;
 pub mod reports;
 pub mod rfq;
 pub mod sales;
 pub mod sales_analysis;
+pub mod scanning;
 pub mod schema;
 pub mod seed;
 pub mod stock;
 pub mod store;
+pub mod supplier_portal;
 pub mod supply;
 pub mod sync;
 pub mod tax;
@@ -123,6 +142,7 @@ pub mod table;
 pub mod util;
 pub mod validation;
 pub mod workday;
+pub mod workflows;
 
 pub use accounting::{
     default_dunning_levels, role_info, AccountRole, AssetClass, BankAccount, ChartTemplate, CsvProfile, DunningLevel, FinanceAction, FinanceSettings, ItemRest,
@@ -158,7 +178,15 @@ pub use sales_analysis::{SalesGroup, SalesRow};
 pub use schema::*;
 pub use stock::{serials, StockAgeRow, LineProgress, LotRow, MovementRow, TraceRow, ValuationRow, STOCK_AGE_BUCKETS, PRICE_VARIANCE, QUARANTINE_BIN};
 pub use sync::{Delta, SyncResult};
+pub use picking::{natural_cmp, Package, PackedItem, PickFor, PickLine, PickList, PickShortage, PickedLine, PutAwayReason, PutAwaySuggestion};
+pub use scanning::{ReturnDisposition, ScanContext, ScanHit, ScanWant, WarehouseAction};
 pub use portal::{PortalAction, PortalSummary};
+pub use supplier_portal::{NoticeLine, QuoteForm, ShipmentNotice, SupplierAction, SupplierAnswer, SupplierSummary};
+pub use production::{
+    forward_schedule, CapacityBoard, CenterLoad, LoadCell, OpEntry, OpLoad, OpStatus, OperationReport, PlannedOp, PlannedOrder, ProductionAction, ProductionPlan, Routing,
+    RoutingOperation, Slot, StdCost, WoCosts, WoOperation, WorkCenter, WorkCenterEquipment, PLANNING_HORIZON_DAYS, PRODUCTION_SOURCE, short_day,
+};
+pub use prefs::{DateFormat, StartPage, Theme, UserPrefs};
 pub use einvoice::{EInvoiceData, EInvoiceImport};
 pub use tax::{
     check_vat_id, country_iso, legal_footer, legal_problems, normalize_vat_id, vat_breakdown, DimensionRow, EInvoiceFormat, EuSalesRow, LegalSettings,
@@ -166,3 +194,7 @@ pub use tax::{
 };
 pub use integrity::{AreaReport, Finding, IntegrityReport, Severity};
 pub use workday::{Urgency, WorkArea, WorkItem, WorkRecord};
+pub use workflows::{
+    rule_fields, rule_kinds, status_field, ActionKind, ConditionOp, Recipient, RuleAction, RuleCondition, RuleField, RuleLogEntry, RuleMail, RuleTest, RuleTrigger,
+    WorkflowRule, WorkflowSettings,
+};

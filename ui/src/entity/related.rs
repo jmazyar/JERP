@@ -242,10 +242,18 @@ pub(super) fn extras(d: &Database, panel: Panel) -> AnyView {
             }
             .into_any()
         }
-        EntityKind::PurchaseOrder => order_view(d, panel),
+        EntityKind::PurchaseOrder => view! { {order_view(d, panel)} {crate::pages::supplier_portal::order_answer(d, panel.id)} }.into_any(),
         EntityKind::Delivery | EntityKind::Receipt | EntityKind::StockCount => scan_view(d, panel),
-        EntityKind::Vendor => view! { {super::rfq::scorecard_view(d, id)} {partner_docs(false, d, panel)} {merge_view(d, panel)} }.into_any(),
+        EntityKind::Vendor => view! {
+            {super::rfq::scorecard_view(d, id)}
+            {partner_docs(false, d, panel)}
+            {crate::pages::supplier_portal::supplier_access(d, id)}
+            {merge_view(d, panel)}
+        }
+        .into_any(),
         EntityKind::Rfq => super::rfq::rfq_extras(d, panel),
+        EntityKind::WorkOrder => super::production::work_order_extras(d, panel),
+        EntityKind::Routing => super::production::routing_extras(d, panel),
         EntityKind::Activity => meeting_view(d, panel),
         EntityKind::SalesOrder => view! { {order_view(d, panel)} {crate::pages::portal::quote_answer(d, panel.id)} {versions_view(d, panel)} }.into_any(),
         EntityKind::Employee => {

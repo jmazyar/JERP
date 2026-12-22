@@ -60,6 +60,12 @@ pub enum AccountRole {
     /// Revaluation of open items in other currencies (reversed the next day).
     FxUnrealizedGain,
     FxUnrealizedLoss,
+    /// Production (see [`crate::production`]): materials and time of open
+    /// work orders, the time absorbed at the work centers' rates, and the
+    /// difference between actual and standard cost.
+    WorkInProgress,
+    ProductionAbsorbed,
+    ProductionVariance,
 }
 
 /// A role, its standard account and what the account is called when JERP
@@ -78,7 +84,7 @@ const fn role(role: AccountRole, standard: &'static str, label: &'static str, ki
 }
 
 /// Every role, with its standard account.
-pub const ROLES: [RoleInfo; 31] = [
+pub const ROLES: [RoleInfo; 34] = [
     role(AccountRole::Bank, "1000", "Default bank account", AccountKind::Asset),
     role(AccountRole::Receivables, "1100", "Accounts receivable", AccountKind::Asset),
     role(AccountRole::Inventory, "1200", "Inventory", AccountKind::Asset),
@@ -110,11 +116,14 @@ pub const ROLES: [RoleInfo; 31] = [
     role(AccountRole::FxUnrealizedGain, "4860", "Exchange rate gains (unrealized)", AccountKind::Income),
     role(AccountRole::FxLoss, "6860", "Exchange rate losses (realized)", AccountKind::Expense),
     role(AccountRole::FxUnrealizedLoss, "6870", "Exchange rate losses (unrealized)", AccountKind::Expense),
+    role(AccountRole::WorkInProgress, "1250", "Work in progress (production)", AccountKind::Asset),
+    role(AccountRole::ProductionAbsorbed, "4950", "Production time absorbed (own work capitalised)", AccountKind::Income),
+    role(AccountRole::ProductionVariance, "5300", "Production variances", AccountKind::Expense),
 ];
 
 /// The roles whose account holds the balance of open documents: their
 /// account cannot change once it has postings.
-const CONTROL_ROLES: [AccountRole; 7] = [
+const CONTROL_ROLES: [AccountRole; 8] = [
     AccountRole::Receivables,
     AccountRole::Payables,
     AccountRole::Inventory,
@@ -122,6 +131,7 @@ const CONTROL_ROLES: [AccountRole; 7] = [
     AccountRole::CustomerCredits,
     AccountRole::VendorCredits,
     AccountRole::Bank,
+    AccountRole::WorkInProgress,
 ];
 
 pub fn role_info(r: AccountRole) -> RoleInfo {
@@ -205,6 +215,9 @@ impl ChartTemplate {
                 (R::FxUnrealizedGain, "2661"),
                 (R::FxLoss, "2150"),
                 (R::FxUnrealizedLoss, "2151"),
+                (R::WorkInProgress, "7050"),
+                (R::ProductionAbsorbed, "8990"),
+                (R::ProductionVariance, "3960"),
             ],
         };
         codes.iter().map(|(role, code)| RoleAccount { role: *role, code: code.to_string() }).collect()
@@ -223,7 +236,8 @@ pub struct BankAccount {
     pub kind: BankAccountKind,
     pub iban: String,
     pub bic: String,
-    /// One currency for now: the company's (empty: the company's).
+    /// The company's currency (empty) or one of its other currencies: its
+    /// statement lines and payments are then in that one (see [`crate::fx_bank`]).
     pub currency: String,
     /// The ledger account (its code).
     pub account: String,
@@ -574,9 +588,7 @@ pub fn check_finance_settings(s: &FinanceSettings, db: &Database) -> Result<(), 
         if !b.iban.trim().is_empty() && crate::payroll::iban(&b.iban).is_none() {
             return Err(format!("The IBAN of bank account {code} is not valid"));
         }
-        if !b.currency.trim().is_empty() && !b.currency.trim().eq_ignore_ascii_case(&db.settings.currency) {
-            return Err(format!("Bank account {code}: only the company's currency ({}) is supported for now", db.settings.currency));
-        }
+        // Its currency is checked with the company's currencies (crate::fx_bank).
         let ledger = db.ledger_code(b);
         if let Some(a) = db.accounts.iter().find(|a| a.code == ledger) {
             if a.kind != AccountKind::Asset {
@@ -1060,6 +1072,9 @@ impl Database {
         if let Some((standard, _)) = crate::finance::CONTROL_ACCOUNTS.iter().find(|(c, _)| self.mapped_code(c) == acc.code) {
             let as_standard = Account { code: standard.to_string(), ..acc.clone() };
             return crate::finance::control_account_refusal(&as_standard).map(|m| m.replacen(&format!("{standard} "), &format!("{} ", acc.code), 1));
+        }
+        if let Some(why) = self.foreign_bank_refusal(acc) {
+            return Some(why);
         }
         if manual && self.settings.finance.lock_bank_ledgers {
             let bank = self

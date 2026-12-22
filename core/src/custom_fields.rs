@@ -13,7 +13,8 @@
 //!   are stored; the others are checked and tidied, required fields asked
 //!   for and defaults filled in. Central validation ([`check_stored`])
 //!   checks every value that changed, whatever wrote it.
-//! * The data a role gets leaves out the values of fields it may not see
+//! * The data a role gets leaves out the fields it may not see, their
+//!   values and their definitions in the settings
 //!   ([`Database::hide_custom`]), and so does the history of a record.
 
 use std::collections::BTreeMap;
@@ -718,12 +719,15 @@ impl Database {
         }
     }
 
-    /// Leave the values of the fields of your own that `role` may not see
-    /// out of `d` (a copy of this data, or a part of it).
+    /// Leave the fields of your own that `role` may not see out of `d` (a
+    /// copy of this data, or a part of it): their values, and their
+    /// definitions in the settings, whose label and choices tell what is kept.
+    /// Only administrators change the settings, and they keep all.
     pub(crate) fn hide_custom(&self, d: &mut Database, role: Role) {
         if role == Role::Admin {
             return;
         }
+        d.settings.custom_fields.retain(|f| f.visible_to(role));
         let mut hidden: BTreeMap<EntityKind, Vec<&str>> = BTreeMap::new();
         for f in self.settings.custom_fields.iter().filter(|f| !f.visible_to(role)) {
             hidden.entry(f.kind).or_default().push(f.key.as_str());

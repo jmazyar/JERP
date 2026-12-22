@@ -280,6 +280,8 @@ pub fn FinanceSettingsCard(settings: RwSignal<Settings>) -> impl IntoView {
         Col::<BankAccount>::Text("Code", |b| b.code.clone(), |b, v| b.code = v.trim().to_uppercase()),
         Col::Text("Name", |b| b.name.clone(), |b, v| b.name = v),
         Col::Pick("Kind", BankAccountKind::ALL, |b| b.kind.as_str(), |b, v| b.kind = BankAccountKind::parse(v).unwrap_or_default()),
+        // Empty: the company's; else one of its other currencies.
+        Col::Text("Currency", |b| b.currency.clone(), |b, v| b.currency = v.trim().to_uppercase()),
         Col::Text("Ledger account", |b| b.account.clone(), |b, v| b.account = v.trim().to_string()),
         Col::Text("IBAN", |b| b.iban.clone(), |b, v| b.iban = v),
         Col::Text("BIC", |b| b.bic.clone(), |b, v| b.bic = v),

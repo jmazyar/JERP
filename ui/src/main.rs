@@ -17,6 +17,8 @@ mod icons;
 mod local_files;
 mod modals;
 mod pages;
+mod prefs;
+mod sso;
 mod state;
 
 fn main() {

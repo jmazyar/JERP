@@ -48,9 +48,9 @@ impl Database {
     /// still exist go into a small database (with the settings and the audit
     /// entries after `audit_after`), the others are listed as deleted.
     pub fn delta(&self, keys: &[(EntityKind, Id)], audit_after: Id, user: &User) -> Delta {
-        // A customer portal account gets its few documents whole: the list
-        // of what changed would name the records of other customers.
-        if user.role == Role::Customer {
+        // A portal account (customer or supplier) gets its few documents
+        // whole: the list of what changed would name others' records.
+        if user.role.is_portal() {
             return Delta::full(self.view_for(Some(user)));
         }
         let mut wanted: HashMap<EntityKind, HashSet<Id>> = HashMap::new();

@@ -114,8 +114,21 @@ pub fn count(n: usize, one: &str, many: &str) -> String {
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/// `2026-12-13` → `13 Dec 2026`
+thread_local! {
+    /// How the signed-in person writes dates (see `crate::prefs`).
+    static DATES: std::cell::Cell<jerp_core::DateFormat> = const { std::cell::Cell::new(jerp_core::DateFormat::Standard) };
+}
+
+/// Write dates from now on as `f` chooses.
+pub fn set_date_format(f: jerp_core::DateFormat) {
+    DATES.with(|d| d.set(f));
+}
+
+/// `2026-12-13` → `13 Dec 2026`, or as the person chose (`13.12.2026` …).
 pub fn date(s: &str) -> String {
+    if let Some(chosen) = DATES.with(std::cell::Cell::get).write(s) {
+        return chosen;
+    }
     let parts: Vec<&str> = s.get(..10).unwrap_or(s).split('-').collect();
     if parts.len() != 3 {
         return s.to_string();

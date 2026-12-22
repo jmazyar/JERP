@@ -310,6 +310,8 @@ async fn run(app: &App, cmd: &str, args: &Value, token: Option<&str>, touch: boo
         "admin_events" => json(&app.events.list()),
         // E-mail, daily jobs, API tokens, webhooks, two-factor sign-in.
         c if crate::console::handles(c) => crate::console::run(app, c, args, &user).await,
+        // Single sign-on and provisioning.
+        c if crate::sso::handles_admin(c) => crate::sso::admin(app, c, args, &user).await,
         "integrity" => match run_integrity(app, true).await {
             Some(r) => json(&r),
             None => Err((StatusCode::SERVICE_UNAVAILABLE, crate::MAINTENANCE.into())),

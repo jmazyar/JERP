@@ -419,10 +419,13 @@ impl Database {
 
     // ───────────────────────── revaluation ─────────────────────────
 
-    /// Value the open invoices and bills in other currencies at the rate of
-    /// `date` (empty: today) and post the difference to their booked value
+    /// Value the open invoices and bills in other currencies (and the credit
+    /// left in them: of vendor credit notes, kept for customers) at the rate
+    /// of `date` (empty: today) and post the difference to their booked value
     /// as unrealized exchange gains and losses; the entry is reversed on the
-    /// next day. Once per date.
+    /// next day. Bank accounts in other currencies are valued at that rate
+    /// too: the difference to their balance in the books is a realized gain
+    /// or loss and stays (see [`crate::fx_bank`]). Once per date.
     pub(crate) fn revalue_open_items(&mut self, ctx: &Ctx, date: &str) -> Result<Outcome, String> {
         let date = match date.trim() {
             "" => ctx.today.clone(),
@@ -446,8 +449,25 @@ impl Database {
         for b in self.bills.iter().filter(|b| b.at_rate() && self.is_foreign(&b.currency) && money::cents(b.open_amount()) > 0 && b.date.as_str() <= date.as_str()) {
             items.push((payables, format!("Bill {}", b.number), b.currency.clone(), b.open_amount(), b.open_company(), false));
         }
-        if items.is_empty() {
-            return Err(format!("Nothing to revalue: no invoice or bill in another currency is open on {date}"));
+        // Credit in other currencies: left of vendor credit notes (owed to
+        // the company) and kept for customers (owed to them).
+        if let Ok(credits) = self.acct(crate::seed::VENDOR_CREDITS) {
+            for c in self.bills.iter().filter(|c| c.credit_note && c.at_rate() && self.is_foreign(&c.currency) && money::cents(c.credit_left()) > 0 && c.date.as_str() <= date.as_str()) {
+                items.push((credits, format!("Vendor credit note {}", c.number), c.currency.clone(), c.credit_left(), money::add(c.total_company(), -c.paid_company), true));
+            }
+        }
+        if let Ok(credits) = self.acct(crate::seed::CUSTOMER_CREDITS) {
+            for p in self.payments.iter().filter(|p| !p.currency.is_empty() && p.invoice_id.is_none() && p.date.as_str() <= date.as_str()) {
+                let left = Self::unapplied_left(p);
+                if money::cents(left) > 0 {
+                    let booked = money::add(p.amount_company, -crate::fx_bank::credit_value_used(p, p.applied));
+                    items.push((credits, format!("Customer credit {}", p.number), p.currency.clone(), left, booked, false));
+                }
+            }
+        }
+        let bank = self.bank_revaluation(&date)?;
+        if items.is_empty() && bank.lines.is_empty() {
+            return Err(format!("Nothing to revalue: no invoice or bill in another currency is open on {date}, and no bank account in another currency has a balance"));
         }
         let own = self.company_currency().to_string();
         for (account, what, currency, open, booked, receivable) in items {
@@ -478,33 +498,55 @@ impl Database {
             rows.push(format!("{what} {} {own} → {} {own}", fmt2(booked), fmt2(now)));
         }
         let (gains, losses) = (gains.value(), losses.value());
-        if money::cents(gains) != 0 {
-            let a = self.role_acct(AccountRole::FxUnrealizedGain)?;
-            lines.push(JournalLine { account_id: Some(a), description: "Unrealized exchange gains".into(), credit: gains, ..Default::default() });
-        }
-        if money::cents(losses) != 0 {
-            let a = self.role_acct(AccountRole::FxUnrealizedLoss)?;
-            lines.push(JournalLine { account_id: Some(a), description: "Unrealized exchange losses".into(), debit: losses, ..Default::default() });
-        }
-        if lines.is_empty() {
-            return Err(format!("Nothing to revalue on {date}: the open items are booked at the rates of that day"));
-        }
-        let next = add_days(&date, 1);
-        let je = self.post_je_lines(&date, &format!("Revaluation of open items in other currencies on {date}"), REVALUATION_SOURCE, &reference, lines)?;
-        let number = je.and_then(|j| self.get::<JournalEntry>(j)).map(|j| j.number.clone()).unwrap_or_default();
-        self.reverse_je(je, &next, &format!("Reversal of revaluation {number} of {date}"))?;
-        let net = money::add(gains, -losses);
-        Ok(Outcome::new(
-            format!(
+        let mut done: Vec<String> = Vec::new();
+        let mut first = None;
+        if !lines.is_empty() {
+            if money::cents(gains) != 0 {
+                let a = self.role_acct(AccountRole::FxUnrealizedGain)?;
+                lines.push(JournalLine { account_id: Some(a), description: "Unrealized exchange gains".into(), credit: gains, ..Default::default() });
+            }
+            if money::cents(losses) != 0 {
+                let a = self.role_acct(AccountRole::FxUnrealizedLoss)?;
+                lines.push(JournalLine { account_id: Some(a), description: "Unrealized exchange losses".into(), debit: losses, ..Default::default() });
+            }
+            let next = add_days(&date, 1);
+            let je = self.post_je_lines(&date, &format!("Revaluation of open items in other currencies on {date}"), REVALUATION_SOURCE, &reference, lines)?;
+            let number = je.and_then(|j| self.get::<JournalEntry>(j)).map(|j| j.number.clone()).unwrap_or_default();
+            self.reverse_je(je, &next, &format!("Reversal of revaluation {number} of {date}"))?;
+            let net = money::add(gains, -losses);
+            done.push(format!(
                 "Open items revalued on {date} ({number}, reversed on {next}): {} {own} gains, {} {own} losses, net {} {own}. {}",
                 fmt2(gains),
                 fmt2(losses),
                 fmt2(net),
                 rows.join("; ")
-            ),
-            Some(EntityKind::JournalEntry),
-            je,
-        ))
+            ));
+            first = je;
+        }
+        if !bank.lines.is_empty() {
+            let mut lines = bank.lines;
+            if money::cents(bank.gains) != 0 {
+                let a = self.role_acct(AccountRole::FxGain)?;
+                lines.push(JournalLine { account_id: Some(a), description: "Exchange gains on bank accounts".into(), credit: bank.gains, ..Default::default() });
+            }
+            if money::cents(bank.losses) != 0 {
+                let a = self.role_acct(AccountRole::FxLoss)?;
+                lines.push(JournalLine { account_id: Some(a), description: "Exchange losses on bank accounts".into(), debit: bank.losses, ..Default::default() });
+            }
+            let je = self.post_je_lines(&date, &format!("Revaluation of bank accounts in other currencies on {date}"), REVALUATION_SOURCE, &reference, lines)?;
+            let number = je.and_then(|j| self.get::<JournalEntry>(j)).map(|j| j.number.clone()).unwrap_or_default();
+            done.push(format!(
+                "Bank accounts revalued on {date} ({number}): {} {own} gains, {} {own} losses. {}",
+                fmt2(bank.gains),
+                fmt2(bank.losses),
+                bank.rows.join("; ")
+            ));
+            first = first.or(je);
+        }
+        if done.is_empty() {
+            return Err(format!("Nothing to revalue on {date}: the open items are booked at the rates of that day"));
+        }
+        Ok(Outcome::new(done.join(" "), Some(EntityKind::JournalEntry), first))
     }
 }
 

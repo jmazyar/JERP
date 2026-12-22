@@ -46,14 +46,16 @@ pub fn App() -> impl IntoView {
     };
     load();
 
-    // Theme
+    // Theme (this browser remembers it with the other preferences).
     Effect::new(move |_| {
         let dark = st.dark.get();
-        api::store_set("jerp.theme", if dark { "dark" } else { "light" });
         if let Some(el) = document().document_element() {
             let _ = el.set_attribute("data-theme", if dark { "dark" } else { "light" });
         }
     });
+
+    // The person's own theme, date format and start page.
+    crate::prefs::follow(st);
 
     // The company's color, document layout and tab icon.
     crate::branding::apply_look(st);
@@ -114,6 +116,8 @@ pub fn App() -> impl IntoView {
     let signed_in = Memo::new(move |_| !st.leaving.get() && st.user.with(|u| u.is_some()));
     // A customer's portal account gets the customer portal, not the staff app.
     let customer = Memo::new(move |_| st.user.with(|u| u.as_ref().is_some_and(|u| u.role == jerp_core::Role::Customer)));
+    // A vendor's portal account gets the supplier portal.
+    let supplier = Memo::new(move |_| st.user.with(|u| u.as_ref().is_some_and(|u| u.role == jerp_core::Role::Supplier)));
     view! {
         // First, so that printing a document can leave out everything after it.
         <ModalHost/>
@@ -144,6 +148,8 @@ pub fn App() -> impl IntoView {
                 view! { <Login/> }.into_any()
             } else if customer.get() {
                 view! { <crate::pages::portal::Portal/> }.into_any()
+            } else if supplier.get() {
+                view! { <crate::pages::supplier_portal::SupplierPortal/> }.into_any()
             } else {
                 view! { <Shell/> }.into_any()
             }
@@ -262,6 +268,8 @@ fn Login() -> impl IntoView {
                     <button type="submit" class="btn primary block" disabled=move || signing_in.get()>
                         {move || if signing_in.get() { "Signing in…" } else { "Sign in" }}
                     </button>
+                    // Company server: single sign-on, when set up.
+                    <crate::sso::SsoSignIn error=error/>
                     // A company server holds real accounts: no demo shortcuts there.
                     {(!api::is_server()).then(|| view! {
                         <div class="demo-users">
@@ -307,8 +315,16 @@ fn Shell() -> impl IntoView {
     let setup_pending = Memo::new(move |_| {
         st.db.with(|d| d.settings.setup_pending) && st.user.with(|u| u.as_ref().is_some_and(|u| u.role == jerp_core::Role::Admin))
     });
+    let compact = crate::prefs::compact(st);
+    // Desktop and browser: workflow rules that wait for a date, once a day.
+    crate::pages::workflows::date_rules_at_start();
     view! {
-        <div class=move || if st.nav_open.get() { "shell nav-open" } else { "shell" }>
+        <div class=move || match (st.nav_open.get(), compact.get()) {
+            (true, true) => "shell nav-open compact",
+            (true, false) => "shell nav-open",
+            (false, true) => "shell compact",
+            (false, false) => "shell",
+        }>
             <Sidebar/>
             <div class="scrim" on:click=move |_| st.nav_open.set(false)></div>
             <div class="main">
@@ -424,9 +440,13 @@ fn page_view(page: Page) -> AnyView {
         Page::VendorPrices => view! { <EntityPage kind=E::VendorPrice/> }.into_any(),
         Page::Rfqs => view! { <EntityPage kind=E::Rfq/> }.into_any(),
         Page::VendorQuotes => view! { <EntityPage kind=E::VendorQuote/> }.into_any(),
+        Page::Production => view! { <crate::pages::production::ProductionPage/> }.into_any(),
+        Page::WorkCenters => view! { <EntityPage kind=E::WorkCenter/> }.into_any(),
+        Page::Routings => view! { <EntityPage kind=E::Routing/> }.into_any(),
         Page::InventoryReports => view! { <crate::pages::stock::InventoryReports/> }.into_any(),
         Page::Me => view! { <crate::pages::me::MePage/> }.into_any(),
         Page::MyDay => view! { <crate::pages::my_day::MyDayPage/> }.into_any(),
+        Page::WarehouseMode => view! { <crate::pages::warehouse::WarehouseMode/> }.into_any(),
     }
 }
 
@@ -575,7 +595,7 @@ fn Topbar() -> impl IntoView {
             <GlobalSearch/>
             <div class="topbar-actions">
                 {move || st.busy.get().then(|| view! { <div class="spinner sm" title="Working…" role="status" aria-label="Working…"></div> })}
-                <button class="icon-btn" title="Toggle dark mode" aria-label="Toggle dark mode" on:click=move |_| st.dark.update(|d| *d = !*d)>
+                <button class="icon-btn" title="Toggle dark mode" aria-label="Toggle dark mode" on:click=move |_| crate::prefs::toggle_dark(st)>
                     {move || if st.dark.get() { view! { <Icon name="sun"/> }.into_any() } else { view! { <Icon name="moon"/> }.into_any() }}
                 </button>
                 <crate::account::Bell/>
@@ -590,6 +610,7 @@ fn Topbar() -> impl IntoView {
                         <div class="dropdown">
                             <button on:click=change_pw><Icon name="key"/><span>"Change password"</span></button>
                             <button on:click=move |_| { menu.set(false); st.modal.set(Some(Modal::Notifications)); }><Icon name="bell"/><span>"Notifications"</span></button>
+                            <button on:click=move |_| { menu.set(false); st.modal.set(Some(Modal::Preferences)); }><Icon name="settings"/><span>"Preferences"</span></button>
                             {api::is_server().then(|| view! {
                                 <button on:click=move |_| { menu.set(false); st.modal.set(Some(Modal::TwoFactor)); }><Icon name="shield-check"/><span>"Two-factor sign-in"</span></button>
                             })}
@@ -672,6 +693,7 @@ fn page_synonyms(page: Page) -> &'static str {
         Page::Boms => "bill of materials stücklisten",
         Page::Me => "self-service employee self service ess my profile my payslips my time off my expenses mein bereich gehaltsabrechnung urlaubsantrag",
         Page::MyDay => "today to do todo work list worklist inbox tasks exceptions alerts management by exception mein tag aufgaben",
+        Page::WarehouseMode => "scanner handheld barcode mobile picking packing put away putaway wave pick list shipping label cycle count scannen kommissionierung verpacken einlagern",
         _ => "",
     }
 }

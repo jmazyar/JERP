@@ -14,11 +14,12 @@ use crate::money::{self, SumExact};
 /// Control accounts: their balance is the sum of open documents (customer
 /// invoices, vendor bills, stock, goods received but not billed), so only
 /// those documents post to them. For each, what to enter instead.
-pub(crate) const CONTROL_ACCOUNTS: [(&str, &str); 4] = [
+pub(crate) const CONTROL_ACCOUNTS: [(&str, &str); 5] = [
     ("1100", "customer invoices, credit notes (customer returns) and customer payments"),
     ("1200", "stock adjustments, goods receipts, deliveries and work orders"),
     ("2000", "vendor bills and vendor payments"),
     ("2050", "goods receipts and the bills of purchase orders"),
+    ("1250", "work orders made by routings (materials, time, finished goods and variances)"),
 ];
 
 /// Why an account cannot be posted to by hand, if it is a control account.
@@ -180,7 +181,7 @@ impl Database {
             m.lines = je
                 .lines
                 .iter()
-                .map(|l| JournalLine { debit: round2(l.credit), credit: round2(l.debit), ..l.clone() })
+                .map(|l| JournalLine { debit: round2(l.credit), credit: round2(l.debit), amount_currency: -l.amount_currency, ..l.clone() })
                 .filter(|l| l.debit != 0.0 || l.credit != 0.0)
                 .collect();
         }
@@ -314,14 +315,6 @@ impl Database {
         self.check_subledger_open(false, &bill.date)?;
         let foreign = self.is_foreign(&bill.currency);
         if bill.credit_note {
-            if foreign {
-                return Err(format!(
-                    "{}: vendor credit notes are entered in {} for now. Enter it in {} at the rate of its date",
-                    bill.title(),
-                    self.company_currency(),
-                    self.company_currency()
-                ));
-            }
             return self.post_vendor_credit(bill, total);
         }
         let rate = if foreign { self.posting_rate(&bill.currency, bill.exchange_rate, &bill.date, "bill")? } else { 0.0 };
@@ -353,7 +346,11 @@ impl Database {
     /// Post a vendor's credit note: it first settles what the bill it credits
     /// still has open (accounts payable); the rest stays as a credit with the
     /// vendor (account 1450) until it is set against other bills or the
-    /// vendor pays it back ([`Database::settle_vendor_credit`]).
+    /// vendor pays it back ([`Database::settle_vendor_credit`]). In another
+    /// currency it is in the currency of the bill it credits and booked at
+    /// that bill's rate (else at the rate of its date), as a customer's
+    /// credit note is: what it sets against the bill takes the bill's booked
+    /// value off payables, what is kept stays at that rate.
     fn post_vendor_credit(&mut self, credit: Bill, total: f64) -> Result<Outcome, String> {
         let id = credit.id;
         let target = credit.credits_bill_id.and_then(|b| self.get::<Bill>(b)).cloned();
@@ -361,7 +358,17 @@ impl Database {
             if b.status == InvoiceStatus::Draft || b.status == InvoiceStatus::Cancelled || b.credit_note {
                 return Err(format!("Bill {} is not posted: there is nothing to credit. Post it first, or remove it from the credit note.", b.title()));
             }
+            let (mine, theirs) = (self.currency_of(&credit.currency).to_uppercase(), self.currency_of(&b.currency).to_uppercase());
+            if mine != theirs {
+                return Err(format!("{} is in {mine}, but bill {} is in {theirs}: enter the credit note in {theirs}", credit.title(), b.title()));
+            }
         }
+        let foreign = self.is_foreign(&credit.currency);
+        let rate = match target.as_ref().filter(|b| foreign && b.at_rate()) {
+            Some(b) => b.exchange_rate,
+            None if foreign => self.posting_rate(&credit.currency, credit.exchange_rate, &credit.date, "credit note")?,
+            None => 0.0,
+        };
         // What it credits: its lines' accounts, else its own account, else
         // the credited bill's costs (of a purchase order: cost of goods sold).
         let account = match credit.expense_account_id.filter(|a| self.get::<Account>(*a).is_some()) {
@@ -376,17 +383,48 @@ impl Database {
         let kept = round2(total - applied);
         // The bill's postings in reverse: costs, input VAT, VAT owed.
         let mut parts: Vec<Part> = self.purchase_parts(&credit.lines, None, account, credit.vendor_id)?.into_iter().map(Part::negated).collect();
-        if applied > 0.0 {
-            parts.push(Part::plain(self.acct("2000")?, applied));
+        let payables = if applied > 0.0 { Some(self.acct("2000")?) } else { None };
+        let credits = if kept > 0.0 { Some(self.standard_acct(crate::seed::VENDOR_CREDITS)?) } else { None };
+        if let Some(a) = payables {
+            parts.push(Part::plain(a, applied));
         }
-        if kept > 0.0 {
-            parts.push(Part::plain(self.standard_acct(crate::seed::VENDOR_CREDITS)?, kept));
+        if let Some(a) = credits {
+            parts.push(Part::plain(a, kept));
+        }
+        let (mut applied_company, mut kept_company) = (applied, kept);
+        if foreign {
+            applied_company = target
+                .as_ref()
+                .filter(|_| applied > 0.0)
+                .map_or(0.0, |b| crate::fx_bank::booked_share(b.total_company(), b.paid_company, b.total(), b.open_amount(), applied));
+            // Payables take the bill's booked value; without them the credit kept takes what balances.
+            if let Some(a) = payables {
+                crate::currency::convert_parts(&mut parts, rate, a, Some(applied_company));
+            } else if let Some(a) = credits {
+                crate::currency::convert_parts(&mut parts, rate, a, None);
+            }
+            kept_company = credits.map_or(0.0, |a| money::sum(parts.iter().filter(|p| p.account == a).map(|p| p.amount)));
         }
         let vendor = credit.vendor_id.map(|v| self.title_of(EntityKind::Vendor, v)).unwrap_or_default();
         let je = self.post_parts(&credit.date, &format!("Vendor credit note {} · {vendor}", credit.number), "Purchasing", &credit.number, parts)?;
+        if foreign {
+            for (account, amount) in [(payables, applied), (credits, kept)] {
+                if let Some(a) = account {
+                    self.tag_currency(je, a, &credit.currency, amount);
+                }
+            }
+        }
         let mut msg = format!("{} posted: credit of {total:.2}", credit.number);
+        if foreign {
+            msg = format!("{msg} {}", credit.currency);
+        }
         if let Some(b) = target.as_ref().filter(|_| applied > 0.0) {
             self.settle_bill_by_credit(b.id, applied);
+            if foreign {
+                if let Some(x) = self.get_mut::<Bill>(b.id) {
+                    x.paid_company = money::add(x.paid_company, applied_company);
+                }
+            }
             msg = format!("{msg}, {applied:.2} set against bill {}", b.number);
         }
         if kept > 0.0 {
@@ -400,6 +438,11 @@ impl Database {
             c.journal_id = je;
             c.paid = applied;
             c.status = if same_amount(applied, total) { InvoiceStatus::Paid } else if applied > 0.0 { InvoiceStatus::Partial } else { InvoiceStatus::Posted };
+            if foreign {
+                c.exchange_rate = rate;
+                c.company_total = money::add(applied_company, kept_company);
+                c.paid_company = applied_company;
+            }
         }
         Ok(Outcome::new(msg, Some(EntityKind::Bill), Some(id)))
     }
@@ -427,6 +470,10 @@ impl Database {
                 InvoiceStatus::Draft => "Post the credit note first".to_string(),
                 _ => format!("Nothing is left of {} to use", credit.number),
             });
+        }
+        // In another currency: with the exchange difference (crate::fx_bank).
+        if credit.at_rate() && self.is_foreign(&credit.currency) {
+            return self.settle_foreign_vendor_credit(ctx, credit, refund);
         }
         let vendor = credit.vendor_id.map(|v| self.title_of(EntityKind::Vendor, v)).unwrap_or_default();
         let credits = self.standard_acct(crate::seed::VENDOR_CREDITS)?;

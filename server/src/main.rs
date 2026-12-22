@@ -70,6 +70,7 @@
 //! | `JERP_BACKUP_EXPORT_KEEP` | How many automatic exports are kept | `14` |
 //! | `JERP_SMTP_HOST` … `JERP_SMTP_TLS` | The mail server (see [`mail`]) | no e-mail |
 //! | `JERP_PUBLIC_URL` | The address people open, for links in e-mails | `https://<JERP_DOMAIN>` |
+//! | `JERP_OIDC_*`, `JERP_SSO_GROUP_ROLES`, `JERP_SCIM_*` | Single sign-on and provisioning (see [`sso`], [`scim`]) | off |
 
 mod admin;
 mod api;
@@ -84,8 +85,11 @@ mod pg;
 mod portal;
 mod reset;
 mod scheduler;
+mod scim;
 mod session;
 mod side;
+mod sso;
+mod supplier_portal;
 mod throttle;
 mod tokens;
 mod webhooks;
@@ -98,7 +102,7 @@ use std::time::{Duration, Instant};
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::Router;
 use jerp_core::{Ctx, Database, Id, SCHEMA_VERSION};
 use tokio::sync::RwLock;
@@ -223,6 +227,10 @@ struct App {
     hook_wake: Arc<tokio::sync::Notify>,
     /// Password links asked for lately, per address.
     resets: Arc<throttle::Applications>,
+    /// Single sign-on (OpenID Connect) and provisioning (SCIM).
+    sso: Arc<sso::Sso>,
+    /// Customer portal links asked for lately, per staff member and customer.
+    invitations: Arc<throttle::Invitations>,
 }
 
 fn now() -> String {
@@ -365,6 +373,8 @@ async fn run() -> Result<(), String> {
         hooks: Arc::default(),
         hook_wake: Arc::default(),
         resets: Arc::default(),
+        sso: Arc::new(sso::Sso::from_env(production)),
+        invitations: Arc::default(),
     };
     app.events.info(format!("JERP server {} started", env!("CARGO_PKG_VERSION")));
     match app.load_sessions().await {
@@ -374,6 +384,7 @@ async fn run() -> Result<(), String> {
     }
     app.load_tokens().await?;
     app.load_hooks().await?;
+    app.sso.init(&app).await?;
     let with_mfa = app.side.mfa_users().await?;
     if let Ok(mut m) = app.mfa_users.lock() {
         m.extend(with_mfa);
@@ -404,6 +415,9 @@ async fn run() -> Result<(), String> {
         .route("/health/ready", get(ready))
         .route("/version", get(version))
         .route("/metrics", get(metrics_page))
+        .route("/sso/start", get(sso::start))
+        .route("/sso/callback", get(sso::callback))
+        .route("/scim/v2/{*path}", any(scim::handle))
         .with_state(app)
         // The web app's files are compressed once when the image is built (*.gz).
         .fallback_service(ServeDir::new(&web).precompressed_gzip().fallback(ServeFile::new(index).precompressed_gzip()))

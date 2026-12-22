@@ -409,10 +409,12 @@ pub enum NoticeKind {
     Interview,
     /// An activity the user owns or attends has a reminder that is due.
     Reminder,
+    /// A workflow rule of the company tells the user about a record.
+    Rule,
 }
 
 impl NoticeKind {
-    pub const ALL: [NoticeKind; 7] = [
+    pub const ALL: [NoticeKind; 8] = [
         NoticeKind::Approval,
         NoticeKind::Decided,
         NoticeKind::Assigned,
@@ -420,6 +422,7 @@ impl NoticeKind {
         NoticeKind::Expiring,
         NoticeKind::Interview,
         NoticeKind::Reminder,
+        NoticeKind::Rule,
     ];
 
     pub fn label(self) -> &'static str {
@@ -431,6 +434,7 @@ impl NoticeKind {
             NoticeKind::Expiring => "Contracts and offers running out",
             NoticeKind::Interview => "Your interviews",
             NoticeKind::Reminder => "Reminders of calls and meetings",
+            NoticeKind::Rule => "From workflow rules",
         }
     }
 }
@@ -482,6 +486,7 @@ pub struct NotifyPrefs {
     pub expiring: NotifyMode,
     pub interview: NotifyMode,
     pub reminder: NotifyMode,
+    pub rule: NotifyMode,
 }
 
 impl NotifyPrefs {
@@ -494,6 +499,7 @@ impl NotifyPrefs {
             NoticeKind::Expiring => self.expiring,
             NoticeKind::Interview => self.interview,
             NoticeKind::Reminder => self.reminder,
+            NoticeKind::Rule => self.rule,
         }
     }
 
@@ -506,6 +512,7 @@ impl NotifyPrefs {
             NoticeKind::Expiring => &mut self.expiring,
             NoticeKind::Interview => &mut self.interview,
             NoticeKind::Reminder => &mut self.reminder,
+            NoticeKind::Rule => &mut self.rule,
         };
         *slot = mode;
     }
@@ -562,7 +569,7 @@ impl Database {
     pub fn notifications_for(&self, user: &User, today: &str) -> Vec<Notice> {
         // Customer portal accounts get no staff notices (nor their e-mail),
         // even when a record names them by mistake.
-        if user.role == Role::Customer {
+        if user.role.is_portal() {
             return Vec::new();
         }
         let mut out: Vec<Notice> = Vec::new();
@@ -739,6 +746,10 @@ impl Database {
                 }
             }
             out.extend(newest(list));
+        }
+
+        if on(NoticeKind::Rule) {
+            out.extend(crate::workflows::notices_for(self, user, today));
         }
         out
     }
@@ -1369,7 +1380,9 @@ impl Database {
             .filter(|a| a.entity == name && a.entity_id == Some(id))
             .cloned()
             .map(|mut a| {
-                for c in a.changes.iter_mut().filter(|c| hidden.contains(&c.field.as_str()) || self.hides_custom_change(user.role, kind, &c.field)) {
+                // A field of your own they may not see is left out: its name says what it is.
+                a.changes.retain(|c| !self.hides_custom_change(user.role, kind, &c.field));
+                for c in a.changes.iter_mut().filter(|c| hidden.contains(&c.field.as_str())) {
                     c.old = HIDDEN_VALUE.into();
                     c.new = HIDDEN_VALUE.into();
                 }

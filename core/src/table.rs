@@ -288,6 +288,36 @@ pub(crate) fn position<T: Record>(list: &[T], id: Id) -> Option<usize> {
     list.binary_search_by_key(&id, |r| r.id()).ok().or_else(|| list.iter().position(|r| r.id() == id))
 }
 
+impl<T: Clone> TableJournal<T> {
+    /// Take in the journal of changes made after this one ended (`later`):
+    /// restoring then gives the table as it was before both.
+    fn absorb(&mut self, later: TableJournal<T>) {
+        let was = match (&mut *self, later) {
+            // Already the whole list as it was before both.
+            (TableJournal::Whole(_), _) => return,
+            (TableJournal::Records { len, old }, TableJournal::Records { old: newer, .. }) => {
+                // Records the first changes added go when it is restored anyway.
+                for (i, r) in newer {
+                    if i < *len {
+                        old.entry(i).or_insert(r);
+                    }
+                }
+                return;
+            }
+            (TableJournal::Records { len, old }, TableJournal::Whole(between)) => {
+                let mut was = between[..(*len).min(between.len())].to_vec();
+                for (i, r) in std::mem::take(old) {
+                    if let Some(slot) = was.get_mut(i) {
+                        *slot = r;
+                    }
+                }
+                was
+            }
+        };
+        *self = TableJournal::Whole(Arc::new(was));
+    }
+}
+
 impl<T: Record> TableJournal<T> {
     /// What differs from `now`.
     fn diff<'a>(&'a self, now: &[T]) -> TableDiff<'a, T> {
@@ -353,6 +383,26 @@ impl Journal {
         db.schema_version = self.schema_version;
         db.settings = self.settings;
         db.next_ids = self.next_ids;
+    }
+
+    /// Take in the journal of changes made after this one ended (`later`,
+    /// e.g. what a workflow rule did after the command), so that both are
+    /// validated, stored and taken back as one.
+    pub(crate) fn absorb(&mut self, later: Journal) {
+        for (kind, j) in later.tables {
+            with_type!(kind, T => {
+                if let Ok(newer) = j.downcast::<TableJournal<T>>() {
+                    match self.tables.iter().position(|(k, _)| *k == kind) {
+                        Some(i) => {
+                            if let Some(first) = self.tables[i].1.downcast_mut::<TableJournal<T>>() {
+                                first.absorb(*newer);
+                            }
+                        }
+                        None => self.tables.push((kind, newer)),
+                    }
+                }
+            });
+        }
     }
 
     fn table<T: Record>(&self) -> Option<&TableJournal<T>> {
@@ -507,5 +557,37 @@ mod tests {
         t.retain(|_| true);
         t.at_mut(1);
         assert!(t.finish().is_some_and(|j| j.diff(&t).changed.iter().all(|(i, o)| *o == Some(&t[*i]))), "nothing really changed");
+    }
+
+    #[test]
+    fn two_journals_taken_in_as_one_restore_what_was_before_both() {
+        type Change = fn(&mut Table<Customer>);
+        let changes: [Change; 5] = [
+            |t| t.at_mut(1).name = "x".into(),
+            |t| t.push(Customer { id: 9, ..Default::default() }),
+            |t| t.at_mut(0).name = "y".into(),
+            |t| t.retain(|c| c.id != 3),
+            |t| {
+                t.at_mut(2).name = "w".into();
+                t.push(Customer { id: 10, ..Default::default() });
+            },
+        ];
+        for (a, first) in changes.iter().enumerate() {
+            for (b, second) in changes.iter().enumerate() {
+                let mut t = table();
+                let copy = t.clone();
+                t.begin();
+                first(&mut t);
+                let mut j = t.finish().expect("changed");
+                t.begin();
+                second(&mut t);
+                if let Some(later) = t.finish() {
+                    j.absorb(later);
+                }
+                t.restore(j);
+                assert_eq!(names(&t), names(&copy), "changes {a} then {b}");
+                assert!(t == copy, "changes {a} then {b}");
+            }
+        }
     }
 }

@@ -145,12 +145,14 @@ pub(super) fn payables(db: &Database, ledger: &Ledger) -> AreaReport {
         let je = p.journal_id.and_then(|j| jes.get(&j)).filter(|je| je.counts());
         let incoming = p.direction == PaymentDirection::Incoming;
         let booked = je.map_or(0.0, |je| if incoming { je_net_debit(je, bank) } else { -je_net_debit(je, bank) });
-        if !money::same(booked, p.amount) {
+        // In another currency: what it was booked at in the company's.
+        let expected = if p.currency.is_empty() { p.amount } else { p.amount_company };
+        if !money::same(booked, expected) {
             let way = if incoming { "added to" } else { "took off" };
             r.add(
-                Finding::new(Severity::Critical, AP, format!("Payment {} of {} {way} the bank account {} in the books.", p.number, amount(p.amount), amount(booked)))
+                Finding::new(Severity::Critical, AP, format!("Payment {} of {} {way} the bank account {} in the books.", p.number, amount(expected), amount(booked)))
                     .on(p)
-                    .amounts(p.amount, booked)
+                    .amounts(expected, booked)
                     .fix("Post a correcting journal entry for the difference (the bank account against what was paid)."),
             );
         }
@@ -166,7 +168,8 @@ fn vendor_credits(db: &Database, ledger: &Ledger, r: &mut AreaReport) {
     let notes: Vec<&Bill> = db.bills.iter().filter(|b| b.credit_note && !matches!(b.status, InvoiceStatus::Draft | InvoiceStatus::Cancelled)).collect();
     let code = crate::seed::VENDOR_CREDITS;
     r.checked += 1;
-    let left = money::num(notes.iter().map(|b| money::dec(b.total()) - money::dec(b.paid)).sum::<Decimal>());
+    // In another currency: what is left of the value it was booked at.
+    let left = money::num(notes.iter().map(|b| if b.at_rate() { money::dec(b.total_company()) - money::dec(b.paid_company) } else { money::dec(b.total()) - money::dec(b.paid) }).sum::<Decimal>());
     let balance = ledger.net_debit(code).unwrap_or(0.0);
     if !money::same(left, balance) {
         r.add(
@@ -486,7 +489,12 @@ fn customer_credits(db: &Database, ledger: &Ledger, jes: &HashMap<Id, &JournalEn
     for p in db.payments.iter().filter(|p| {
         p.is_bank() && p.direction == PaymentDirection::Incoming && p.invoice_id.is_none() && p.customer_id.is_some() && p.reverses_payment.is_none() && p.settles()
     }) {
-        kept += money::dec(p.amount) - money::dec(p.applied);
+        // In another currency: what is left of the value it was booked at.
+        kept += if p.currency.is_empty() {
+            money::dec(p.amount) - money::dec(p.applied)
+        } else {
+            money::dec(p.amount_company) - money::dec(crate::fx_bank::credit_value_used(p, p.applied))
+        };
     }
     let kept = money::num(kept);
     if !money::same(kept, balance) {

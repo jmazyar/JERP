@@ -73,7 +73,15 @@ pub struct SalesSettings {
     /// open to credit on its invoice; the excess becomes customer credit.
     /// Off: credits stay within the invoice total less earlier credits.
     pub credit_notes_above_invoice: bool,
+    /// Service requests, changes of details and returns one customer portal
+    /// account may send in a day (1 to [`MAX_PORTAL_REQUESTS`]).
+    pub portal_requests_per_day: u32,
 }
+
+/// Requests a portal account may send in a day, unless the company chose otherwise.
+pub const PORTAL_REQUESTS_PER_DAY: u32 = 10;
+/// The most the company can allow.
+pub const MAX_PORTAL_REQUESTS: u32 = 1000;
 
 impl Default for SalesSettings {
     fn default() -> Self {
@@ -85,6 +93,7 @@ impl Default for SalesSettings {
             default_language: "en".into(),
             personal_data_retention_months: 0,
             credit_notes_above_invoice: false,
+            portal_requests_per_day: PORTAL_REQUESTS_PER_DAY,
         }
     }
 }
@@ -104,6 +113,9 @@ pub(crate) fn check_sales_settings(s: &SalesSettings) -> Result<(), String> {
     crate::numbering::check_number_format("vendor", &s.vendor_number_format)?;
     if s.quote_validity_days > 3650 {
         return Err("Quotations can be valid for at most 3650 days".into());
+    }
+    if !(1..=MAX_PORTAL_REQUESTS).contains(&s.portal_requests_per_day) {
+        return Err(format!("A portal account can be allowed 1 to {MAX_PORTAL_REQUESTS} requests a day"));
     }
     if s.personal_data_retention_months > MAX_RETENTION_MONTHS {
         return Err(format!("Personal data can be kept for at most {MAX_RETENTION_MONTHS} months by the retention rule"));

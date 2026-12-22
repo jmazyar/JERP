@@ -104,8 +104,8 @@ pub async fn execute_request(State(app): State<App>, peer: ConnectInfo<SocketAdd
     let files = app.cfg.files.request_bytes();
     let limit = match user {
         Some(u) if u.role.can(Module::Admin) => app.cfg.max_request.max(files),
-        // Customer portal accounts send short answers and requests only.
-        Some(u) if u.role == Role::Customer => SMALL_REQUEST,
+        // Portal accounts (customers, suppliers) send short answers and requests only.
+        Some(u) if matches!(u.role, Role::Customer | Role::Supplier) => SMALL_REQUEST,
         Some(_) => STAFF_REQUEST.max(files),
         None => SMALL_REQUEST,
     };
@@ -259,11 +259,18 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
         let from = throttle::client_address(peer, &headers);
         return crate::reset::handle(&app, &cmd, &args, from).await;
     }
+    if crate::sso::handles(&cmd) {
+        let from = throttle::client_address(peer, &headers);
+        return crate::sso::handle(&app, &cmd, &args, &headers, from).await;
+    }
     if cmd.starts_with("mfa_") {
         return crate::mfa::handle(&app, &cmd, &args, token.as_deref()).await;
     }
     if crate::portal::handles(&cmd) {
         return crate::portal::handle(&app, &args, token.as_deref()).await;
+    }
+    if crate::supplier_portal::handles(&cmd) {
+        return crate::supplier_portal::handle(&app, &args, token.as_deref()).await;
     }
     if cmd == "history" {
         return history(&app, &arg("kind"), &arg("id"), token.as_deref()).await;
@@ -362,6 +369,12 @@ pub async fn request(State(app): State<App>, ConnectInfo(peer): ConnectInfo<Sock
     } else {
         None
     };
+    // With single sign-on, the settings may leave passwords to administrators, or to nobody.
+    if signing_in.as_ref().is_some_and(|u| !app.sso.password_allowed(u)) {
+        app.metrics.sign_in(false);
+        let msg = "Sign in with the single sign-on button: your account does not sign in with a password.";
+        return reply(Err((StatusCode::FORBIDDEN, msg.into())), 0, None);
+    }
     // The second factor, for those who switched it on.
     if let Some(u) = signing_in.as_ref().filter(|u| app.mfa_on(u.id)) {
         let code = arg("code");

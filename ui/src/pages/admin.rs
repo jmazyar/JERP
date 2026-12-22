@@ -222,6 +222,7 @@ pub fn SettingsPage() -> impl IntoView {
             <super::automation::JobSettingsCard settings=s/>
             <super::branding_settings::BrandingSettingsCard settings=s/>
             <super::custom_fields_settings::CustomFieldsCard settings=s/>
+            <super::workflows::WorkflowRulesCard settings=s/>
             <div class="card">
                 <div class="card-head"><h3>"Appearance"</h3></div>
                 <div class="theme-row">
