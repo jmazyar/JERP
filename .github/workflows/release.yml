@@ -238,10 +238,14 @@ jobs:
         run: bash .github/scripts/set-version.sh "$VERSION"
       - name: Linux system libraries
         if: runner.os == 'Linux'
+        timeout-minutes: 30
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev \
-            librsvg2-dev patchelf libssl-dev libxdo-dev build-essential file
+          # A package mirror can hang: give up on a slow one and try again.
+          echo 'Acquire::Retries "3"; Acquire::http::Timeout "30"; Acquire::https::Timeout "30";' | sudo tee /etc/apt/apt.conf.d/99-ci >/dev/null
+          for try in 1 2 3; do
+            timeout 300 sudo apt-get update && timeout 600 sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libxdo-dev build-essential file && break
+            [[ $try == 3 ]] && exit 1; echo "::warning::System libraries: try $try failed, trying again"; sleep 20
+          done
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }},wasm32-unknown-unknown

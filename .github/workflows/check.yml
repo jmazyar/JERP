@@ -167,9 +167,14 @@ jobs:
         with:
           key: engine
       - name: Desktop system libraries (to lint the desktop app)
+        timeout-minutes: 30
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+          # A package mirror can hang: give up on a slow one and try again.
+          echo 'Acquire::Retries "3"; Acquire::http::Timeout "30"; Acquire::https::Timeout "30";' | sudo tee /etc/apt/apt.conf.d/99-ci >/dev/null
+          for try in 1 2 3; do
+            timeout 300 sudo apt-get update && timeout 600 sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev && break
+            [[ $try == 3 ]] && exit 1; echo "::warning::System libraries: try $try failed, trying again"; sleep 20
+          done
       - name: Lints (engine, server, desktop app)
         run: |
           set -o pipefail
