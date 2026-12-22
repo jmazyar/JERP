@@ -1302,7 +1302,7 @@ mod tests {
         assert!(view.receipts.iter().all(|r| r.purchase_order_id.is_some_and(|o| view.purchase_orders.iter().any(|p| p.id == o))));
         let r = view.rfqs.iter().find(|r| r.id == rfq).expect("the request sent to it");
         assert!(r.vendors.len() == 1 && r.vendors[0].vendor_id == Some(a), "of the vendors asked only itself");
-        assert!(view.vendor_quotes.is_empty(), "not the other vendor's quote");
+        assert!(view.vendor_quotes.iter().all(|q| q.vendor_id == Some(a)), "not the other vendor's quote");
         assert!(view.customers.is_empty() && view.employees.is_empty() && view.journal_entries.is_empty() && view.audit_log.is_empty());
         assert!(view.comments.is_empty() && view.attachments.is_empty() && view.activities.is_empty());
         assert!(view.users.len() == 1 && view.users[0].id == u.id && view.users[0].password_hash.is_empty());

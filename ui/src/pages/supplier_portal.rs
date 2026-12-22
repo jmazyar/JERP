@@ -1091,30 +1091,40 @@ pub fn supplier_access(d: &Database, vendor: Id, redraw: impl Fn() + Copy + Send
         }
         .into_any();
     }
-    let rows = d
-        .supplier_accounts(vendor)
-        .into_iter()
-        .map(|u| {
-            let (id, active) = (u.id, u.active);
-            let full = if u.full_name.is_empty() { u.username.clone() } else { u.full_name.clone() };
-            let again = full.clone();
-            view! {
-                <div class="mini-row">
-                    <span>{full}</span>
-                    <span class="muted">{u.username.clone()}</span>
-                    <span class={if active { "badge green" } else { "badge gray" }}>{if active { "Active" } else { "Switched off" }}</span>
-                    <span class="portal-row-actions">
-                        {active.then(|| view! {
-                            <button class="btn ghost sm" title="A new link to choose a password" on:click=move |_| send_link(st, id, again.clone())><Icon name="send"/><span>"New link"</span></button>
-                        })}
-                        <button class="btn ghost sm" on:click=move |_| run(st, SupplierAction::SetAccess { user_id: id, active: !active }, redraw)>
-                            {if active { "Switch off" } else { "Switch on" }}
-                        </button>
-                    </span>
-                </div>
-            }
+    // The accounts follow the data, so switching one on or off (here or by a
+    // colleague) shows at once.
+    let accounts = Memo::new(move |_| {
+        st.db.with(|d| {
+            d.supplier_accounts(vendor)
+                .into_iter()
+                .map(|u| (u.id, if u.full_name.is_empty() { u.username.clone() } else { u.full_name.clone() }, u.username.clone(), u.active))
+                .collect::<Vec<_>>()
         })
-        .collect_view();
+    });
+    let rows = move || {
+        accounts
+            .get()
+            .into_iter()
+            .map(|(id, full, username, active)| {
+                let again = full.clone();
+                view! {
+                    <div class="mini-row">
+                        <span>{full}</span>
+                        <span class="muted">{username}</span>
+                        <span class={if active { "badge green" } else { "badge gray" }}>{if active { "Active" } else { "Switched off" }}</span>
+                        <span class="portal-row-actions">
+                            {active.then(|| view! {
+                                <button class="btn ghost sm" title="A new link to choose a password" on:click=move |_| send_link(st, id, again.clone())><Icon name="send"/><span>"New link"</span></button>
+                            })}
+                            <button class="btn ghost sm" on:click=move |_| run(st, SupplierAction::SetAccess { user_id: id, active: !active }, redraw)>
+                                {if active { "Switch off" } else { "Switch on" }}
+                            </button>
+                        </span>
+                    </div>
+                }
+            })
+            .collect_view()
+    };
     let inviting = RwSignal::new(false);
     let name = RwSignal::new(v.contact_person.clone());
     let email = RwSignal::new(v.email.clone());

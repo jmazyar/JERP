@@ -926,35 +926,46 @@ pub fn portal_access(d: &Database, customer: Id) -> AnyView {
         }
         .into_any();
     }
-    let accounts: Vec<(Id, String, String, bool)> =
-        d.portal_accounts(customer).into_iter().map(|u| (u.id, if u.full_name.is_empty() { u.username.clone() } else { u.full_name.clone() }, u.username.clone(), u.active)).collect();
+    // The accounts follow the data, so switching one on or off (here or by a
+    // colleague) shows at once.
+    let accounts = Memo::new(move |_| {
+        st.db.with(|d| {
+            d.portal_accounts(customer)
+                .into_iter()
+                .map(|u| (u.id, if u.full_name.is_empty() { u.username.clone() } else { u.full_name.clone() }, u.username.clone(), u.active))
+                .collect::<Vec<_>>()
+        })
+    });
     let contacts: Vec<(Id, String, String)> = d.contacts.iter().filter(|c| c.customer_id == Some(customer)).map(|c| (c.id, c.full_name(), c.email.clone())).collect();
     let inviting = RwSignal::new(false);
     let contact = RwSignal::new(None::<Id>);
     let name = RwSignal::new(String::new());
     let email = RwSignal::new(String::new());
-    let rows = accounts
-        .into_iter()
-        .map(|(id, full, username, active)| {
-            let again = full.clone();
-            let badge = if active { "badge green" } else { "badge gray" };
-            view! {
-                <div class="mini-row">
-                    <span>{full}</span>
-                    <span class="muted">{username}</span>
-                    <span class=badge>{if active { "Active" } else { "Switched off" }}</span>
-                    <span class="portal-row-actions">
-                        {active.then(|| view! {
-                            <button class="btn ghost sm" title="A new link to choose a password" on:click=move |_| send_link(st, id, again.clone())><Icon name="send"/><span>"New link"</span></button>
-                        })}
-                        <button class="btn ghost sm" on:click=move |_| st.run(Command::Portal { action: PortalAction::SetAccess { user_id: id, active: !active } }, |_| ())>
-                            {if active { "Switch off" } else { "Switch on" }}
-                        </button>
-                    </span>
-                </div>
-            }
-        })
-        .collect_view();
+    let rows = move || {
+        accounts
+            .get()
+            .into_iter()
+            .map(|(id, full, username, active)| {
+                let again = full.clone();
+                let badge = if active { "badge green" } else { "badge gray" };
+                view! {
+                    <div class="mini-row">
+                        <span>{full}</span>
+                        <span class="muted">{username}</span>
+                        <span class=badge>{if active { "Active" } else { "Switched off" }}</span>
+                        <span class="portal-row-actions">
+                            {active.then(|| view! {
+                                <button class="btn ghost sm" title="A new link to choose a password" on:click=move |_| send_link(st, id, again.clone())><Icon name="send"/><span>"New link"</span></button>
+                            })}
+                            <button class="btn ghost sm" on:click=move |_| st.run(Command::Portal { action: PortalAction::SetAccess { user_id: id, active: !active } }, |_| ())>
+                                {if active { "Switch off" } else { "Switch on" }}
+                            </button>
+                        </span>
+                    </div>
+                }
+            })
+            .collect_view()
+    };
     let options = contacts.iter().map(|(id, n, _)| view! { <option value=id.to_string()>{n.clone()}</option> }).collect_view();
     let invite = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
