@@ -165,11 +165,10 @@ jobs:
       # The browser and load tests run the server image this release publishes.
       image: server-image
 
-  # ── 2. Web (static site, runs fully in the browser) ───────────────────────
+  # ── 2. Web (static site), and the interface every app build takes from here
   web:
     name: Web
     needs: plan
-    if: ${{ inputs.web }}
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.plan.outputs.semver }}
@@ -188,11 +187,25 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: trunk
+      # Once for the apps (desktop and phones take it from here, instead of
+      # each compiling it again for 15 minutes), ...
+      - name: Build the apps' interface
+        run: trunk build --release
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ui-app
+          path: dist
+          retention-days: 1
+          if-no-files-found: error
+      # ... and once for the web (only the page's links differ: no compiling).
       - name: Build
+        if: ${{ inputs.web }}
         run: trunk build --release --public-url ./
       - name: Add SPA fallback
+        if: ${{ inputs.web }}
         run: cp dist/index.html dist/404.html && touch dist/.nojekyll
       - uses: actions/upload-artifact@v6
+        if: ${{ inputs.web }}
         with:
           name: jerp-web
           path: dist
@@ -223,7 +236,7 @@ jobs:
 
   desktop:
     name: Desktop · ${{ matrix.name }}
-    needs: [plan, desktop-platforms]
+    needs: [plan, desktop-platforms, web]
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     strategy:
@@ -254,15 +267,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - uses: taiki-e/install-action@v2
+      # The interface is the same WebAssembly everywhere: built once, in Web.
+      - uses: actions/download-artifact@v7
         with:
-          tool: trunk
+          name: ui-app
+          path: dist
       - uses: actions/setup-node@v5
         with:
           node-version: 24
       - name: Build app bundles
         shell: bash
-        run: npx --yes @tauri-apps/cli@^2 build --target ${{ matrix.target }}
+        run: npx --yes @tauri-apps/cli@^2 build --target ${{ matrix.target }} --config '{"build":{"beforeBuildCommand":"cargo --version"}}'
       - name: Collect bundles
         shell: bash
         run: |
@@ -280,7 +295,7 @@ jobs:
   # ── 4. Android (universal APK, signed) ────────────────────────────────────
   android:
     name: Android
-    needs: plan
+    needs: [plan, web]
     if: ${{ inputs.android }}
     runs-on: ubuntu-latest
     env:
@@ -311,13 +326,18 @@ jobs:
         with:
           # Not the npm version of the Tauri tool: its Android and iOS projects
           # call `npm run tauri`, which needs a package.json.
-          tool: trunk,tauri-cli@2
+          tool: tauri-cli@2
+      # The interface is the same WebAssembly everywhere: built once, in Web.
+      - uses: actions/download-artifact@v7
+        with:
+          name: ui-app
+          path: dist
       - name: Generate Android project
         run: |
           cargo tauri android init --ci
           cargo tauri icon assets/app-icon.png
       - name: Build APK
-        run: cargo tauri android build --apk --ci
+        run: cargo tauri android build --apk --ci --config '{"build":{"beforeBuildCommand":"cargo --version"}}'
       - name: Sign APK
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -355,7 +375,7 @@ jobs:
   # ── 5. iOS (optional; needs an Apple developer account) ───────────────────
   ios:
     name: iOS
-    needs: plan
+    needs: [plan, web]
     if: ${{ inputs.ios }}
     runs-on: macos-latest
     env:
@@ -383,12 +403,17 @@ jobs:
         with:
           # Not the npm version of the Tauri tool: its Android and iOS projects
           # call `npm run tauri`, which needs a package.json.
-          tool: trunk,tauri-cli@2
+          tool: tauri-cli@2
+      # The interface is the same WebAssembly everywhere: built once, in Web.
+      - uses: actions/download-artifact@v7
+        with:
+          name: ui-app
+          path: dist
       - name: Build IPA
         run: |
           cargo tauri ios init --ci
           cargo tauri icon assets/app-icon.png
-          cargo tauri ios build --ci --export-method app-store-connect
+          cargo tauri ios build --ci --export-method app-store-connect --config '{"build":{"beforeBuildCommand":"cargo --version"}}'
           mkdir -p out && find src-tauri/gen/apple -name '*.ipa' -exec cp {} out/ \;
       - uses: actions/upload-artifact@v6
         with:
@@ -562,7 +587,7 @@ jobs:
   # ── 8. The web app on GitHub Pages (not for pre-releases).
   pages:
     needs: [plan, web, release]
-    if: always() && needs.release.result == 'success' && needs.web.result == 'success' && needs.plan.outputs.prerelease != 'true'
+    if: always() && inputs.web && needs.release.result == 'success' && needs.web.result == 'success' && needs.plan.outputs.prerelease != 'true'
     runs-on: ubuntu-24.04
     continue-on-error: true # Pages may not be enabled for the repository yet
     permissions:
