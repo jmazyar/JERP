@@ -83,10 +83,10 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 | <img src="docs/icons/crm.svg" width="32"/> | **Sales quotas** | Quarterly or yearly targets per salesperson and live attainment from won deals | CRM |
 | <img src="docs/icons/service.svg" width="32"/> | **Customer service** | Support cases with priority, origin and status board, service-level due dates, overdue alerts, resolution notes, case history per account, **suggested knowledge articles** | CRM |
 | <img src="docs/icons/knowledge.svg" width="32"/> | **Knowledge base** | Help articles with categories, keywords, product link and draft/published/archived status | CRM |
-| <img src="docs/icons/purchasing.svg" width="32"/> | **Purchasing** | **Purchase requests with approval**, **requests for quotation** to several vendors with a comparison of landed costs and award per line, **vendor scorecards** (on time, quantity, quality, price, response), purchase orders, goods receipt, three-way matching via GR/IR, vendor bills | ERP |
+| <img src="docs/icons/purchasing.svg" width="32"/> | **Purchasing** | **Purchase requests with approval**, **requests for quotation** to several vendors with a comparison of landed costs and award per line, **vendor scorecards** (on time, quantity, quality, price, response), purchase orders, goods receipt, three-way matching via GR/IR, vendor bills, a **supplier portal** on the company server where vendors answer orders and requests for quotation | ERP |
 | <img src="docs/icons/inventory.svg" width="32"/> | **Inventory** | Products and services, multiple warehouses, stock moves and transfers, reorder levels, preferred vendor and lead time, low-stock alerts, valuation | ERP |
 | <img src="docs/icons/planning.svg" width="32"/> | **Material planning (MRP)** | Compares stock, open orders and demand; suggests what to buy (grouped by vendor) and what to make; creates draft purchase orders and work orders in one click | ERP |
-| <img src="docs/icons/manufacturing.svg" width="32"/> | **Manufacturing** | Bills of materials, work orders that consume components and produce finished goods at cost | ERP |
+| <img src="docs/icons/manufacturing.svg" width="32"/> | **Manufacturing** | Bills of materials, work orders that consume components and produce finished goods at cost, **routings with work centers and capacity**, operation by operation | ERP |
 | <img src="docs/icons/quality.svg" width="32"/> | **Quality** | Incoming, in-process and final inspections linked to purchase or work orders, sample size, defects and defect rate, pass/fail | ERP |
 | <img src="docs/icons/maintenance.svg" width="32"/> | **Plant maintenance** | Equipment register with service intervals, preventive orders planned automatically, fault reports, maintenance cost posted to the books, history per machine | ERP |
 | <img src="docs/icons/hr.svg" width="32"/> | **HR** | Employees, departments, org data, time-off requests and balances, expense claims with approval, **performance reviews** with goals and ratings | HR |
@@ -102,7 +102,7 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 | <img src="docs/icons/activities.svg" width="32"/> | **My day** | Each person's work list for today (approvals, agenda, quotations running out, late orders, overdue customers, certificates …), and for management and finance the **exceptions** of the whole company | All |
 | <img src="docs/icons/approvals.svg" width="32"/> | **Approvals** | One inbox for time off, expense claims, purchase requests and job offers, approve or reject in one click | All |
 | <img src="docs/icons/comments.svg" width="32"/> | **Comments** | A comment feed on every record so colleagues can discuss a deal, invoice or machine where it lives | All |
-| <img src="docs/icons/admin.svg" width="32"/> | **Administration** | Users and 10 roles with permissions, company settings (currency, VAT, payment terms), your **logo, brand color and document layout**, **fields of your own** on records (text, numbers, dates, choices, links; visible to chosen roles only), backup/restore with automatic safety copies, audit log, **Data integrity** check of 15 areas, **Server console** for the company server (health, sessions, backups) | All |
+| <img src="docs/icons/admin.svg" width="32"/> | **Administration** | Users and 10 roles with permissions, company settings (currency, VAT, payment terms), your **logo, brand color and document layout**, **fields of your own** on records (text, numbers, dates, choices, links; visible to chosen roles only), backup/restore with automatic safety copies, audit log, **workflow rules** of your own (when, if, then; no code), **Data integrity** check of 15 areas, **Server console** for the company server (health, sessions, backups) | All |
 
 **Everywhere:** global search (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd> or <kbd>/</kbd>), light and dark theme, sortable and filterable lists, CSV export, printable documents, a mobile-friendly layout, and keyboard-friendly forms (<kbd>Esc</kbd> closes panels).
 
@@ -389,33 +389,32 @@ The **Check** workflow runs the [essential tests](docs/TESTING.md) on every pull
 
 It builds nothing. After a push to `main`:
 
-| What changed | What runs | Time |
-|---|---|---|
-| The documentation (README.md, `docs/`) | link check, then the wiki | under a minute |
-| Code, and the latest commit's message ends with `, check` (e.g. `payroll fixes, check`) | engine, company server and real browser, side by side | about 8 minutes |
-| Code, without `, check` at the end | no tests | — |
+| What changed | What runs |
+|---|---|
+| The documentation (README.md, `docs/`) | link check, then the wiki |
+| Code, and the latest commit's message ends with `, check` (e.g. `payroll fixes, check`) | engine, speed, company server and real browser, side by side |
+| Code, without `, check` at the end | no tests |
 
-The load and upgrade tests run before every build. Start Check under **Actions → Check → Run workflow** to tick what to run: load test, screenshots, soak, benchmark and wiki too. **Screenshots** retakes the guide's pictures, commits those that changed in your name, and updates the wiki. Every **Build / Release** run passes the essential tests first and stops if one fails.
+The load and upgrade tests run before every build. Start Check under **Actions → Check → Run workflow** to tick what to run: load test, screenshots, soak, benchmark and wiki too. **Screenshots** retakes the guide's pictures, commits those that changed in your name, and updates the wiki. Every **Build / Release** run runs the essential tests beside its builds, on the server image it publishes, and publishes nothing if one fails.
 
 The wiki is written from `docs/` and README.md: write the guides there. Edits made on the wiki itself are lost at the next update.
 
-### <img src="docs/icons/release.svg" width="22"/> Build / Release: publish, or build only
+### <img src="docs/icons/release.svg" width="22"/> Build / Release: publish a release
 
 1. On GitHub, open **Actions → Build / Release → Run workflow** and pick the branch.
 2. Fill in the form:
 
    | Field | What to enter |
    |---|---|
-   | **Tag** | The version, e.g. `v1.2.0`. A suffix such as `v1.2.0-beta.1` makes a **pre-release**. You need a tag to publish; without one, *Build only* makes a development build. |
-   | **Mode** | **Publish release** (default): tests, builds and publishes the release with every file. It also pushes the company server image and updates the web app on GitHub Pages.<br>**Build only**: tests and builds; download the files from the run's **Artifacts**. Nothing is published, and the server image is not made (it is built only to publish). |
+   | **Tag** | The version, e.g. `v1.2.0`. A suffix such as `v1.2.0-beta.1` makes a **pre-release**. Left empty, it takes the next patch after the newest release (v1.2.3 → v1.2.4). |
    | **Platforms** | Tick what to build: Windows, macOS, Linux, Android, iOS, Web, and the company server image. |
 
-3. Click **Run workflow**.
+3. Click **Run workflow**. It tests, builds and publishes the release with every file, pushes the company server image and updates the web app on GitHub Pages.
 
 The release page lists every download with its size and a direct link, then the changes since the last release. `SHA256SUMS.txt` holds a checksum for each file.
 
-- **From a terminal** with the [GitHub CLI](https://cli.github.com): `gh workflow run release.yml -f tag=v1.2.0`. For a test build: `gh workflow run release.yml -f mode="Build only" -f ios=false`.
-- **Safety checks.** Before anything is built, the workflow refuses a tag that is already published, a tag on another commit, or a publish request without a tag. Publishing tags the commit the run was started on. If an earlier run left an unpublished release for the same tag, it is replaced.
+- **From a terminal** with the [GitHub CLI](https://cli.github.com): `gh workflow run release.yml -f tag=v1.2.0`.
+- **Safety checks.** Before anything is built, the workflow refuses a tag that is already published or a tag on another commit. Nothing is published unless every test passed and every chosen platform built. Publishing tags the commit the run was started on. If an earlier run left an unpublished release for the same tag, it is replaced.
 - **Pre-releases** don't become the "latest" release. They don't move the server image's `:latest` tag or update GitHub Pages. The installers and the Android app carry the plain number (1.2.0), because Windows and macOS installers take numbers only; the web app and the server image show the full version (1.2.0-beta.1).
 - **Server image.** It is published as `ghcr.io/<owner>/jerp-server:<version>`, and `:latest` for regular releases. A new package starts private: to let others pull it without signing in, make it public under **Packages → jerp-server → Package settings**.
 
@@ -631,7 +630,7 @@ Create a contract with an amount per billing period and set it to *Active*. **Bi
 Yes, in one of two ways. **Payroll rules** calculate it in JERP from tax brackets, allowances and contributions: there are templates for the UK, US federal payroll and China, and you can enter those of other countries. Or a **payroll provider** calculates it, and JERP exports the month's data and books the results; use this where the rules need certified software or formulas, as in Germany. JERP sends no reports to the authorities, and the rates have to be checked and renewed every year. See [Payroll by the rules of your country](docs/guide/people-and-recruiting.md#payroll-by-the-rules-of-your-country).
 
 **What is not included?**
-Several companies in one data set, payroll in other currencies (invoices, bills, orders, credit notes and bank accounts can be in other currencies; SEPA files are in euros, see [Other currencies](docs/guide/finance.md#other-currencies)), official payroll reports to the authorities, workflow rules of your own, a portal for suppliers (there is one for customers on the company server), routings and capacity planning in manufacturing, and posting jobs to external job boards. E-mail goes out from the company server (documents, password links, notifications); the desktop and browser editions print documents or open them in your mail program.
+Several companies in one data set, payroll in other currencies (invoices, bills, orders, credit notes and bank accounts can be in other currencies; SEPA files are in euros, see [Other currencies](docs/guide/finance.md#other-currencies)), official payroll reports to the authorities, and posting jobs to external job boards. E-mail goes out from the company server (documents, password links, notifications); the desktop and browser editions print documents or open them in your mail program.
 
 **I forgot the admin password.**
 Another administrator can set a new one under **Users & roles**. If there is none, restore a backup.
@@ -640,4 +639,4 @@ Another administrator can set a new one under **Users & roles**. If there is non
 
 ## 📄 License
 
-[MIT](LICENSE) © 2026 JERP contributors.
+[MIT](LICENSE) © 2026 Javad Mazyar.

@@ -30,11 +30,11 @@ nothing has to be compiled on yours. Start it by hand (Actions → Check → Run
 workflow) and tick what to run: `quick`, `server`, `browser` and `scale` are
 ticked already, `screenshots`, `soak`, `bench` and the wiki can be added. A
 push to `main` updates the wiki when documentation changed, and runs `quick`,
-`server` and `browser` (about 8 minutes) when code changed and the latest
+`server` and `browser` when code changed and the latest
 commit's message ends with `, check`, e.g. `git commit -m "payroll fixes,
 check"`. Every pull request runs the four essential ones, and every
-**Build / Release** run (including *Build only*) passes them first and builds
-nothing if one fails.
+**Build / Release** run runs them beside its builds,
+on the server image it publishes, and publishes nothing if one fails.
 
 - **Screenshots** retakes the pictures in `docs/screenshots/` and commits
   those whose pixels changed to the branch it ran on, in the name of whoever

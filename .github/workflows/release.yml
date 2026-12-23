@@ -1,36 +1,23 @@
 name: Build / Release
 
-# Started by hand from the Actions tab: pick the branch, the tag, the platforms, and
-# whether to publish a release or only build the files.
-#
-#   Publish release  tests, builds, then publishes a GitHub release with every file,
-#                    pushes the company server image and updates the web app on
-#                    GitHub Pages. A tag with a suffix (v1.2.0-beta.1) becomes a
-#                    pre-release: no :latest image and no Pages update.
-#   Build only       tests and builds; download the files from the run's Artifacts.
-#                    Without a tag it is a development build.
-#                    Publishing without a tag takes the next patch version
-#                    after the newest release (v1.2.3 -> v1.2.4).
+# Started by hand from the Actions tab: pick the branch, the tag and the platforms.
+# It tests, builds, then publishes a GitHub release with every file, pushes the
+# company server image and updates the web app on GitHub Pages. A tag with a
+# suffix (v1.2.0-beta.1) becomes a pre-release: no :latest image and no Pages
+# update. Without a tag it takes the next patch version after the newest
+# release (v1.2.3 -> v1.2.4).
 #
 # The essential tests (check.yml) run beside the builds, to save time: nothing
 # is published unless every test passed and every chosen platform built.
 #
 # From a terminal:  gh workflow run release.yml -f tag=v1.2.0
-#                   gh workflow run release.yml -f mode="Build only" -f ios=false
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Version tag, such as v1.2.0 or v1.2.0-beta.1. Empty - Publish takes the next patch after the last release (v1.2.3 to v1.2.4); Build only makes a development build.
+        description: Version tag, such as v1.2.0 or v1.2.0-beta.1. Empty - the next patch after the last release (v1.2.3 to v1.2.4).
         type: string
         default: ''
-      mode:
-        description: What to do with the files
-        type: choice
-        options:
-          - Publish release
-          - Build only
-        default: Publish release
       windows:
         description: Windows (.msi, -setup.exe)
         type: boolean
@@ -67,8 +54,8 @@ env:
   CARGO_TERM_COLOR: always
 
 concurrency:
-  # Test builds may run side by side; releases run one at a time.
-  group: ${{ inputs.mode == 'Build only' && format('build-{0}', github.run_id) || 'release' }}
+  # Releases run one at a time.
+  group: release
   cancel-in-progress: false
 
 jobs:
@@ -88,13 +75,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-          MODE: ${{ inputs.mode }}
           PLATFORMS: >-
             windows=${{ inputs.windows }} macos=${{ inputs.macos }} linux=${{ inputs.linux }}
             android=${{ inputs.android }} ios=${{ inputs.ios }} web=${{ inputs.web }} server=${{ inputs.server }}
         run: |
           tag="${TAG// /}"
-          if [[ -z "$tag" && "$MODE" == 'Publish release' ]]; then
+          if [[ -z "$tag" ]]; then
             # No tag: the next patch version after the newest published release
             # (v1.2.3 -> v1.2.4); the version in Cargo.toml when there is none yet.
             last=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 200 \
@@ -108,28 +94,24 @@ jobs:
               echo "::notice::No tag entered and no release yet: publishing $tag from Cargo.toml."
             fi
           fi
-          if [[ -n "$tag" ]]; then
-            [[ "$tag" == v* ]] || tag="v$tag"
-            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-              echo "::error::$tag is not a version tag. Use the form v1.2.3 or v1.2.3-beta.1."
-              exit 1
-            fi
+          [[ "$tag" == v* ]] || tag="v$tag"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::$tag is not a version tag. Use the form v1.2.3 or v1.2.3-beta.1."
+            exit 1
           fi
           if [[ "$PLATFORMS" != *=true* ]]; then
             echo '::error::Select at least one platform.'
             exit 1
           fi
-          if [[ "$MODE" == 'Publish release' ]]; then
-            if [[ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" == false ]]; then
-              echo "::error::$tag is already published. Choose a new tag."
-              exit 1
-            fi
-            # A tag that already exists must point at the commit being built.
-            tagged=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f 1)
-            if [[ -n "$tagged" && "$tagged" != "$GITHUB_SHA" ]]; then
-              echo "::error::$tag already exists on another commit (${tagged::7}). Choose a new tag, or run the workflow from that commit."
-              exit 1
-            fi
+          if [[ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" == false ]]; then
+            echo "::error::$tag is already published. Choose a new tag."
+            exit 1
+          fi
+          # A tag that already exists must point at the commit being built.
+          tagged=$(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f 1)
+          if [[ -n "$tagged" && "$tagged" != "$GITHUB_SHA" ]]; then
+            echo "::error::$tag already exists on another commit (${tagged::7}). Choose a new tag, or run the workflow from that commit."
+            exit 1
           fi
           prerelease=false
           [[ "$tag" == *-* ]] && prerelease=true
@@ -142,12 +124,9 @@ jobs:
             echo "semver=$version"
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
-          if [[ "$MODE" == 'Build only' && "$PLATFORMS" == *server=true* ]]; then
-            echo '::notice::Build only does not make the company server image: it is built and pushed only when publishing. The Check jobs build it from the same Dockerfile.'
-          fi
           chosen=$(tr ' ' '\n' <<< "$PLATFORMS" | sed -n 's/=true$//p' | paste -sd, - | sed 's/,/, /g')
           {
-            echo "### $MODE: ${tag:-development build}"
+            echo "### Release $tag"
             echo "Commit \`${GITHUB_SHA::7}\` on \`$GITHUB_REF_NAME\`. Platforms: $chosen."
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -459,7 +438,7 @@ jobs:
     needs: [plan, checks, web, desktop-platforms, desktop, android, ios, server-image]
     # Platforms left out are skipped; that must not hold the release back.
     if: >-
-      always() && inputs.mode != 'Build only' && needs.plan.result == 'success'
+      always() && needs.plan.result == 'success'
       && needs.checks.result == 'success'
       && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-24.04

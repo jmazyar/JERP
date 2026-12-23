@@ -4,11 +4,11 @@
 #  Every test of docs/TESTING.md, on GitHub's computers, and the wiki.
 #
 #  A push to main:
-#    documentation changed (README.md, docs/)  → link check, then the wiki
-#                                                (seconds), always
-#    code changed, and the latest commit's      → engine, company server and
-#    message ends with ", check"                   real browser in parallel
-#    (e.g. "payroll fixes, check")                 (~6 minutes)
+#    documentation changed (README.md, docs/)  → link check, then the wiki,
+#                                                always
+#    code changed, and the latest commit's      → engine, speed, company server
+#    message ends with ", check"                   and real browser in parallel
+#    (e.g. "payroll fixes, check")
 #  Other pushes run no tests.
 #  Every pull request runs the four essential ones, and so does every build
 #  (the Build / Release workflow, release.yml, beside its builds, on the very
