@@ -5,7 +5,8 @@ name: Build / Release
 # company server image and updates the web app on GitHub Pages. A tag with a
 # suffix (v1.2.0-beta.1) becomes a pre-release: no :latest image and no Pages
 # update. Without a tag it takes the next patch version after the newest
-# release (v1.2.3 -> v1.2.4).
+# release (v1.2.3 -> v1.2.4). After publishing it retakes the guides' pictures
+# if the app changed since they were taken, and updates the wiki.
 #
 # The essential tests (check.yml) run beside the builds, to save time: nothing
 # is published unless every test passed and every chosen platform built.
@@ -67,8 +68,11 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       semver: ${{ steps.plan.outputs.semver }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
+      screenshots: ${{ steps.plan.outputs.screenshots }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # history: when were the guides' pictures last taken?
       - name: Plan the run
         id: plan
         shell: bash
@@ -124,6 +128,15 @@ jobs:
             echo "semver=$version"
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
+          # The guides' pictures are taken again after publishing when the app
+          # (its screens, or the demo data they show) changed since they were.
+          shot=$(git log -1 --format=%H -- docs/screenshots)
+          screenshots=false
+          if [[ -z "$shot" ]] || ! git diff --quiet "$shot" HEAD -- ui index.html assets core ':!core/tests'; then
+            screenshots=true
+            echo "::notice::The app changed since the guides' pictures were taken: they are taken again after publishing."
+          fi
+          echo "screenshots=$screenshots" >> "$GITHUB_OUTPUT"
           chosen=$(tr ' ' '\n' <<< "$PLATFORMS" | sed -n 's/=true$//p' | paste -sd, - | sed 's/,/, /g')
           {
             echo "### Release $tag"
@@ -587,3 +600,20 @@ jobs:
           path: site
       - id: deploy
         uses: actions/deploy-pages@v5
+
+  # ── 9. The guides: new pictures if the app changed, then the wiki ─────────
+  # After publishing, so its commit (new pictures) cannot get in the release's way.
+  guides:
+    name: Guides
+    needs: [plan, release]
+    if: always() && needs.release.result == 'success'
+    uses: ./.github/workflows/check.yml
+    permissions:
+      contents: write # committing the pictures, pushing to the wiki
+    with:
+      engine: false
+      server: false
+      browser: false
+      scale: false
+      screenshots: ${{ needs.plan.outputs.screenshots == 'true' }}
+      wiki: true

@@ -409,7 +409,7 @@ The wiki is written from `docs/` and README.md: write the guides there. Edits ma
    | **Tag** | The version, e.g. `v1.2.0`. A suffix such as `v1.2.0-beta.1` makes a **pre-release**. Left empty, it takes the next patch after the newest release (v1.2.3 → v1.2.4). |
    | **Platforms** | Tick what to build: Windows, macOS, Linux, Android, iOS, Web, and the company server image. |
 
-3. Click **Run workflow**. It tests, builds and publishes the release with every file, pushes the company server image and updates the web app on GitHub Pages.
+3. Click **Run workflow**. It tests, builds and publishes the release with every file, pushes the company server image and updates the web app on GitHub Pages. Then it brings the guides up to date: if the app changed since the guides' pictures were taken, it takes them again and commits those that changed (pull before your next push), and it updates the wiki.
 
 The release page lists every download with its size and a direct link, then the changes since the last release. `SHA256SUMS.txt` holds a checksum for each file.
 
