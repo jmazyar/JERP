@@ -8,7 +8,7 @@
 
 Finance · Sales & CRM · Contracts · Customer service · Purchasing · Inventory · Planning · Manufacturing · Quality · Maintenance · HR · Payroll · Recruiting · Projects
 
-Built with **Rust** and **Tauri 2**. Runs on **Windows, macOS, Linux, the web, Android and iOS**.
+Built with **Rust** and **Tauri 2** by **Javad Mazyar**. Runs on **Windows, macOS, Linux, the web, Android and iOS**.
 
 [![Latest release](https://img.shields.io/github/v/release/jmazyar/JERP?label=latest%20release&logo=github&sort=semver)](https://github.com/jmazyar/JERP/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/jmazyar/JERP/total?logo=github)](https://github.com/jmazyar/JERP/releases)
