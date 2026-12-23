@@ -29,6 +29,8 @@ FIXED = {
     "docs/GUIDE.md": "User-guide",
     "docs/SERVER.md": "Server-guide",
     "docs/TESTING.md": "Testing",
+    "docs/RELEASING.md": "Building-and-releasing",
+    "docs/DEVELOPMENT.md": "Developing",
 }
 
 TITLES = {}  # guide pages: repository path → their heading, for the sidebar
@@ -177,7 +179,7 @@ def main(argv):
     guide = [p for p in names if p.startswith("docs/guide/")]
     sidebar = [f"**{link('README.md')}**", "", f"**{link('docs/GUIDE.md')}**", ""]
     sidebar += [f"- {link(p)}" for p in guide]
-    sidebar += ["", f"**{link('docs/SERVER.md')}**", "", f"**{link('docs/TESTING.md')}**", ""]
+    sidebar += ["", f"**{link('docs/SERVER.md')}**", "", f"**{link('docs/TESTING.md')}**", "", f"**{link('docs/RELEASING.md')}**", "", f"**{link('docs/DEVELOPMENT.md')}**", ""]
     (out / "_Sidebar.md").write_text("\n".join(sidebar))
     (out / "_Footer.md").write_text(
         f"This wiki is copied from the [documentation in the repository](https://github.com/{repo}/tree/{branch}/docs) "

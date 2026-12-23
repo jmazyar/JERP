@@ -31,8 +31,8 @@ workflow) and tick what to run: `quick`, `server`, `browser` and `scale` are
 ticked already, `screenshots`, `soak`, `bench` and the wiki can be added. A
 push to `main` updates the wiki when documentation changed, and runs `quick`,
 `server` and `browser` when code changed and the latest
-commit's message ends with `, check`, e.g. `git commit -m "payroll fixes,
-check"`. Every pull request runs the four essential ones, and every
+commit's message ends with `[check]`, e.g. `git commit -m "payroll fixes
+[check]"`. Every pull request runs the four essential ones, and every
 **Build / Release** run runs them beside its builds,
 on the server image it publishes, and publishes nothing if one fails.
 

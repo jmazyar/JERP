@@ -7,8 +7,8 @@
 #    documentation changed (README.md, docs/)  → link check, then the wiki,
 #                                                always
 #    code changed, and the latest commit's      → engine, speed, company server
-#    message ends with ", check"                   and real browser in parallel
-#    (e.g. "payroll fixes, check")
+#    message ends with "[check]"                   and real browser in parallel
+#    (e.g. "payroll fixes [check]")
 #  Other pushes run no tests.
 #  Every pull request runs the four essential ones, and so does every build
 #  (the Build / Release workflow, release.yml, beside its builds, on the very
@@ -136,15 +136,16 @@ jobs:
               *) code=true ;;
             esac
           done <<< "$files"
-          # Tests only when asked: the message ends with ", check" (any case,
-          # e.g. "payroll fixes, check").
+          # Tests only when asked: the message ends with "[check]" (any case,
+          # e.g. "payroll fixes [check]").
           shopt -s nocasematch
-          asked=false; [[ "$MESSAGE" =~ ,[[:space:]]*check[[:space:]]*$ ]] && asked=true
+          asked=false; trigger='\[check\][[:space:]]*$'
+          [[ "$MESSAGE" =~ $trigger ]] && asked=true
           tests=false; [ "$code" = true ] && [ "$asked" = true ] && tests=true
           echo "docs=$docs" >> "$GITHUB_OUTPUT"
           echo "tests=$tests" >> "$GITHUB_OUTPUT"
           {
-            echo "Documentation changed: **$docs**. Code changed: **$code**. Tests asked for (message ends with \", check\"): **$asked**."
+            echo "Documentation changed: **$docs**. Code changed: **$code**. Tests asked for (message ends with \"[check]\"): **$asked**."
             echo
             echo '```'
             echo "$files" | head -50
