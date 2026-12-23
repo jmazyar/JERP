@@ -154,7 +154,7 @@ jobs:
   # ── 1. The essential tests (check.yml): nothing is published if one fails ─
   checks:
     name: Check
-    needs: plan
+    needs: [plan, server-image]
     uses: ./.github/workflows/check.yml
     # Allowed, not given: each job of check.yml asks for what it needs (only
     # Screenshots and Wiki, never run here, write; the rest read).
@@ -162,6 +162,8 @@ jobs:
       contents: write
     with:
       scale: true
+      # The browser and load tests run the server image this release publishes.
+      image: server-image
 
   # ── 2. Web (static site, runs fully in the browser) ───────────────────────
   web:
@@ -213,7 +215,7 @@ jobs:
           all='[
             {"platform":"linux","name":"Linux x64","os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","artifact":"jerp-linux-x64"},
             {"platform":"windows","name":"Windows x64","os":"windows-latest","target":"x86_64-pc-windows-msvc","artifact":"jerp-windows-x64"},
-            {"platform":"macos","name":"macOS (Apple silicon and Intel)","os":"macos-latest","target":"universal-apple-darwin","artifact":"jerp-macos"}
+            {"platform":"macos","name":"macOS (Apple silicon and Intel)","os":"macos-15-intel","target":"universal-apple-darwin","artifact":"jerp-macos"}
           ]'
           chosen=$(jq -c --arg w "$WINDOWS" --arg m "$MACOS" --arg l "$LINUX" \
             '[.[] | select((.platform == "windows" and $w == "true") or (.platform == "macos" and $m == "true") or (.platform == "linux" and $l == "true"))]' <<< "$all")
@@ -394,17 +396,17 @@ jobs:
           path: out/*.ipa
           if-no-files-found: error
 
-  # ── 5b. The company server image, built now and pushed after publishing ──
+  # ── 5b. The company server image: tested by the checks, pushed after publishing
   server-image:
     name: Company server image
     needs: plan
-    if: ${{ inputs.server && inputs.mode != 'Build only' }}
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.plan.outputs.semver }}
     steps:
       - uses: actions/checkout@v5
       - name: Set version
+        if: ${{ env.VERSION != '' }}
         run: bash .github/scripts/set-version.sh "$VERSION"
       - uses: docker/setup-buildx-action@v4
       - uses: docker/build-push-action@v7
@@ -527,7 +529,7 @@ jobs:
   # for a release without a suffix.
   server:
     needs: [plan, release, server-image]
-    if: always() && needs.release.result == 'success' && needs.server-image.result == 'success'
+    if: always() && inputs.server && needs.release.result == 'success' && needs.server-image.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

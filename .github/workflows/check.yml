@@ -11,7 +11,8 @@
 #    (e.g. "payroll fixes, check")                 (~6 minutes)
 #  Other pushes run no tests.
 #  Every pull request runs the four essential ones, and so does every build
-#  (the Build / Release workflow, release.yml, runs them first).
+#  (the Build / Release workflow, release.yml, beside its builds, on the very
+#  server image it publishes).
 #  Start it by hand to tick what to run, load test, screenshots, soak, benchmark
 #  and wiki included: Actions → "Check" → Run workflow, or
 #    gh workflow run check.yml -f screenshots=true
@@ -84,6 +85,9 @@ on:
       bench: { type: boolean, default: false }
       bench_size: { type: string, default: "Large" }
       wiki: { type: boolean, default: false }
+      # An artifact holding jerp-server.tar (image jerp-server:release): the
+      # browser and load tests run it instead of building their own.
+      image: { type: string, default: "" }
 
 permissions:
   contents: read
@@ -332,6 +336,8 @@ jobs:
       # The server image is compiled quicker for the tests (same code; the
       # release workflow and Benchmark build it fully optimized).
       JERP_CARGO_PROFILE: ci
+      # In a release, the tests run the image it publishes instead of building.
+      BUILD: ${{ inputs.image && '--no-build' || '--build' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -339,6 +345,7 @@ jobs:
       # not have: it is kept between runs (dependencies change with Cargo.lock
       # only; JERP's own crates are always compiled again, see the Dockerfile).
       - name: Compile cache of the server image
+        if: ${{ !inputs.image }}
         id: image-cache
         uses: actions/cache@v5
         with:
@@ -346,6 +353,7 @@ jobs:
           key: image-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'docker/server.Dockerfile', '.dockerignore') }}
           restore-keys: image-${{ runner.os }}-
       - name: Hand the compile cache to Docker
+        if: ${{ !inputs.image }}
         uses: reproducible-containers/buildkit-cache-dance@v3
         with:
           cache-map: |
@@ -355,13 +363,23 @@ jobs:
               "image-cache/trunk": "/root/.cache/trunk"
             }
           skip-extraction: ${{ steps.image-cache.outputs.cache-hit }}
+      # In a release: the image the release publishes, already built.
+      - name: The release's server image
+        if: ${{ inputs.image }}
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ inputs.image }}
+          path: ${{ runner.temp }}/image
+      - name: Load the release's server image
+        if: ${{ inputs.image }}
+        run: docker load -i "$RUNNER_TEMP/image/jerp-server.tar" && docker tag jerp-server:release jerp-server
       - name: Start the company server with demo data
         run: |
           printf 'POSTGRES_PASSWORD=jerp-ci-db\nJERP_MODE=development\nJERP_START=demo\n' > ci.env
           mkdir -p backups && sudo chown 10001 backups
           set -o pipefail
           # Plain build output, to tell on the run's page how much the compile cache saved.
-          BUILDKIT_PROGRESS=plain docker compose -p jerp-ci --env-file ci.env up -d --build --wait db app 2>&1 | tee build.log
+          BUILDKIT_PROGRESS=plain docker compose -p jerp-ci --env-file ci.env up -d $BUILD --wait db app 2>&1 | tee build.log
           # Only a report: it never fails the step (a cache folder may be missing).
           set +o pipefail
           cached=$(du -sh image-cache/* 2>/dev/null | awk '{printf "%s %s  ", $2, $1}') || true
@@ -388,6 +406,8 @@ jobs:
       # The server image is compiled quicker for the tests (same code; the
       # release workflow and Benchmark build it fully optimized).
       JERP_CARGO_PROFILE: ci
+      # In a release, the tests run the image it publishes instead of building.
+      BUILD: ${{ inputs.image && '--no-build' || '--build' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -397,6 +417,7 @@ jobs:
       # not have: it is kept between runs (dependencies change with Cargo.lock
       # only; JERP's own crates are always compiled again, see the Dockerfile).
       - name: Compile cache of the server image
+        if: ${{ !inputs.image }}
         id: image-cache
         uses: actions/cache@v5
         with:
@@ -404,6 +425,7 @@ jobs:
           key: image-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'docker/server.Dockerfile', '.dockerignore') }}
           restore-keys: image-${{ runner.os }}-
       - name: Hand the compile cache to Docker
+        if: ${{ !inputs.image }}
         uses: reproducible-containers/buildkit-cache-dance@v3
         with:
           cache-map: |
@@ -413,6 +435,16 @@ jobs:
               "image-cache/trunk": "/root/.cache/trunk"
             }
           skip-extraction: ${{ steps.image-cache.outputs.cache-hit }}
+      # In a release: the image the release publishes, already built.
+      - name: The release's server image
+        if: ${{ inputs.image }}
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ inputs.image }}
+          path: ${{ runner.temp }}/image
+      - name: Load the release's server image
+        if: ${{ inputs.image }}
+        run: docker load -i "$RUNNER_TEMP/image/jerp-server.tar" && docker tag jerp-server:release jerp-server
       - name: Upgrade from the last release
         run: |
           printf 'POSTGRES_PASSWORD=jerp-ci-db\nJERP_MODE=development\nJERP_START=demo\n' > ci.env
@@ -438,12 +470,12 @@ jobs:
           JERP_IMAGE=jerp-server:upgrade-from docker compose -p jerp-ci --env-file ci.env up -d db app
           (cd server/tests && python3 upgrade.py before http://localhost:8080)
           docker compose -p jerp-ci --env-file ci.env rm -sf app
-          docker compose -p jerp-ci --env-file ci.env up -d --build --wait db app
+          docker compose -p jerp-ci --env-file ci.env up -d $BUILD --wait db app
           (cd server/tests && python3 upgrade.py after http://localhost:8080)
           docker compose -p jerp-ci --env-file ci.env down -v
       - name: Load test (50 people, a company with 20,000 more invoices)
         run: |
-          docker compose -p jerp-ci --env-file ci.env up -d --build --wait db app
+          docker compose -p jerp-ci --env-file ci.env up -d $BUILD --wait db app
           cd server/tests && python3 load.py http://localhost:8080 --users 50 --seconds 30 --invoices 20000
       - name: Server log
         if: always()
