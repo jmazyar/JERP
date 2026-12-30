@@ -136,6 +136,7 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
     // Not what workflow rules wrote (their log): only an edit of the settings
     // refuses a colleague's save over it.
     let settings_changed = jerp_core::workflows::settings_edited(undo.before().settings(), &data.db.settings);
+    let addons_changed = undo.before().settings().addons_off != data.db.settings.addons_off;
     let rule_mail = data.db.take_rule_mail();
     // Contents no document uses any more go with the change (a candidate
     // anonymized, a record deleted); those of new documents come with it.
@@ -154,6 +155,9 @@ async fn run_command(app: &App, data: &mut Data, user: Option<User>, token: Opti
             data.saved(keys, next);
             if settings_changed {
                 data.changed_at.insert(settings_key(), next);
+            }
+            if addons_changed {
+                data.changed_at.insert(addons_key(), next);
             }
         }
         // Nothing to write (every command adds to the audit log, so this is rare).
@@ -304,6 +308,7 @@ pub async fn run_system_from(app: &App, cmd: Command, as_user: &str, base: Optio
     let env = Envelope { user: as_user.to_string(), now: now(), cmd };
     let (outcome, undo) = data.db.execute_system(env)?;
     let settings_changed = jerp_core::workflows::settings_edited(undo.before().settings(), &data.db.settings);
+    let addons_changed = undo.before().settings().addons_off != data.db.settings.addons_off;
     let rule_mail = data.db.take_rule_mail();
     let released = released_files(undo.before(), &data.db);
     let none: Vec<FileContent> = Vec::new();
@@ -314,6 +319,9 @@ pub async fn run_system_from(app: &App, cmd: Command, as_user: &str, base: Optio
             data.saved(keys, next);
             if settings_changed {
                 data.changed_at.insert(settings_key(), next);
+            }
+            if addons_changed {
+                data.changed_at.insert(addons_key(), next);
             }
         }
         Ok(None) => {}
@@ -415,13 +423,23 @@ fn sets_access(cmd: &Command) -> bool {
     )
 }
 
+/// Marks when add-ons were last switched on or off: that changes what every
+/// screen holds, so their next update brings everything (see [`changes`]).
+fn addons_key() -> (String, Id) {
+    ("Addons".to_string(), 0)
+}
+
 /// What a screen showing revision `since` needs to be up to date: the
-/// changes only, or everything when they are not known (too old, signed out).
+/// changes only, or everything when they are not known (too old, signed out,
+/// add-ons switched on or off).
 pub fn changes(data: &Data, user: Option<&User>, since: &str, audit_after: &str) -> Delta {
     let since = since.parse::<u64>().ok().filter(|s| *s >= data.floor && *s <= data.rev);
     match (user, since) {
         // Their own account changed (perhaps their role): what they may see changed too.
-        (Some(u), Some(since)) if data.changed_at.get(&("User".to_string(), u.id)).is_none_or(|r| *r <= since) => {
+        (Some(u), Some(since))
+            if data.changed_at.get(&("User".to_string(), u.id)).is_none_or(|r| *r <= since)
+                && data.changed_at.get(&addons_key()).is_none_or(|r| *r <= since) =>
+        {
             let keys: Vec<(EntityKind, Id)> = data
                 .changes_after(since)
                 .iter()

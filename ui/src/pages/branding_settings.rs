@@ -185,7 +185,8 @@ pub fn BrandingSettingsCard(settings: RwSignal<Settings>) -> impl IntoView {
             </div>
             <p class="muted small pad">"Payment terms and bank details are printed on invoices by themselves; these texts come after them."</p>
         </div>
-        <div class="card">
+        // Only with recruiting (see Add-ons).
+        <div class="card" style:display=move || if settings.with(|s| s.module_on(jerp_core::Module::Recruiting)) { "" } else { "none" }>
             <div class="card-head"><h3>"Careers page"</h3></div>
             <p class="muted pad">"The public page where applicants see your open positions. It shows your logo and color; the introduction is under Recruiting & careers page."</p>
             <div class="look-row">

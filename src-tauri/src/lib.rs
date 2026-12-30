@@ -170,9 +170,11 @@ fn execute(state: tauri::State<'_, AppData>, req: String, audit_after: Option<St
     let Some(audit_after) = audit_after else {
         return json(&ExecResult { outcome, db: inner.db.view_for(user.as_ref()) });
     };
+    // Add-ons switched on or off: what the screen holds changed as a whole.
+    let addons_changed = undo.before().settings().addons_off != inner.db.settings.addons_off;
     let delta = match (&user, changed) {
         // Their own account changed (perhaps their role): send everything.
-        (Some(u), Some(keys)) if !keys.contains(&(EntityKind::User, u.id)) => {
+        (Some(u), Some(keys)) if !keys.contains(&(EntityKind::User, u.id)) && !addons_changed => {
             inner.db.delta(&keys, audit_after.parse().unwrap_or(0), u)
         }
         _ => Delta::full(inner.db.view_for(user.as_ref())),
