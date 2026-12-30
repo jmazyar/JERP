@@ -1509,6 +1509,15 @@ Probation period: 6 months. Vacation: 30 days per year."
     }
 
     fn authorize(&self, ctx: &Ctx, cmd: &Command) -> Result<(), String> {
+        // Nobody uses a switched-off add-on (see `addons`).
+        let module = match cmd {
+            // Applying on the careers page, and interview feedback.
+            Command::Apply { .. } | Command::RecordFeedback { .. } => Some(Module::Recruiting),
+            _ => cmd.module(),
+        };
+        if let Some(m) = module {
+            self.check_module_on(m)?;
+        }
         if matches!(cmd, Command::Apply { .. }) {
             return Ok(()); // public careers page
         }
@@ -1969,6 +1978,7 @@ Probation period: 6 months. Vacation: 30 days per year."
                     crate::numbering::check_number_format(label, format)?;
                 }
                 let mut s = settings;
+                crate::addons::check_addons(&mut s.addons_off)?;
                 s.currency = s.currency.trim().to_uppercase();
                 let company_currency = s.currency.clone();
                 crate::currency::check_currency_settings(&mut s.currencies, &company_currency, self)?;

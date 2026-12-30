@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use jerp_core::addons::{self, ADDONS};
 use jerp_core::{ApprovalLimit, Command, CreditRule, Database, DocSeq, EntityKind, ExpensePayout, ImportKind, Role, Settings};
 use leptos::prelude::*;
 
@@ -80,6 +81,32 @@ pub fn SettingsPage() -> impl IntoView {
                     {text("E-mail", |x| x.email.clone(), |x, v| x.email = v)}
                     {text("Phone", |x| x.phone.clone(), |x, v| x.phone = v)}
                 </div>
+            </div>
+            <div class="card">
+                <div class="card-head"><h3>"Add-ons"</h3></div>
+                <p class="muted small">"Switch on what your company uses. A switched-off add-on leaves the menu for everybody; its records are kept and come back when it is switched on again. Finance, sales, purchasing, inventory, HR and payroll are always on."</p>
+                {ADDONS.map(|m| {
+                    let (name, hint) = addons::describe(m);
+                    let initial = s.with_untracked(|x| x.module_on(m));
+                    view! {
+                        <label class="setting-row">
+                            <span class="setting-text"><strong>{name}</strong><span class="muted small">{hint}</span></span>
+                            <span class="switch">
+                                <input type="checkbox" aria-label=name prop:checked=initial on:change=move |ev| {
+                                    let on = event_target_checked(&ev);
+                                    s.update(|x| {
+                                        x.addons_off.retain(|o| *o != m);
+                                        if !on {
+                                            x.addons_off.push(m);
+                                            x.addons_off.sort();
+                                        }
+                                    });
+                                }/>
+                                <span class="slider"></span>
+                            </span>
+                        </label>
+                    }
+                }).collect_view()}
             </div>
             <div class="card">
                 <div class="card-head"><h3>"Finance & payroll"</h3></div>

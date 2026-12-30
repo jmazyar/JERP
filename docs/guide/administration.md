@@ -17,6 +17,18 @@
 
 Company name, address, tax number, currency, default VAT rate, payment terms, flat income-tax and social-security rates (used without [payroll rules](people-and-recruiting.md#payroll-by-the-rules-of-your-country)), the company's bank account for salary payment files, invoice footer, what happens to [orders over a credit limit](sales-and-crm.md#credit-limits), whether a [payroll provider](people-and-recruiting.md#payroll-through-a-provider) calculates the payroll, and theme (light or dark, remembered by each browser). Your logo, colors and the look of documents: see [Logo, colors and documents](#logo-colors-and-documents). Click **Save settings**.
 
+**Add-ons**: switch on what your company uses. Finance, sales and CRM, purchasing, inventory, HR and payroll are part of every company and always on. These can be switched off:
+
+| Add-on | What it brings |
+| --- | --- |
+| **Customer service** | Support cases with service levels, and the knowledge base. |
+| **Manufacturing** | Bills of materials, work orders, routings and work centers, material planning, quality inspections and plant maintenance. |
+| **Fixed assets** | The asset register with monthly depreciation. |
+| **Recruiting** | Jobs, the careers page, candidates, interviews and offers. |
+| **Projects** | Projects, tasks, timesheets and invoicing project hours. |
+
+All are on by default. A switched-off add-on is gone for everybody, administrators included: its pages leave the menu, its records leave lists and search, nobody can change them, and its [daily jobs](#company-settings) rest. With **Recruiting** off, the careers page and its link on the sign-in page are gone too. The records are kept, and come back when the add-on is switched on again.
+
 **Taxes**: the tax codes (code, rate, kind, VAT accounts, boxes of the VAT return, the note printed on invoices, active), the mappings that turn a code into another for customers and vendors abroad, and:
 
 | Setting | Default | What it means |

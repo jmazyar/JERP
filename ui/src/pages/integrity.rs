@@ -326,7 +326,7 @@ fn finding_row(f: Finding) -> impl IntoView {
     let record = match f.record {
         Some((kind, id)) => {
             let label = if f.label.is_empty() { format!("{} #{id}", jerp_core::meta(kind).singular) } else { f.label.clone() };
-            let can = st.user.with_untracked(|u| u.as_ref().is_some_and(|u| u.role.sees(kind)));
+            let can = st.user.with_untracked(|u| u.as_ref().is_some_and(|u| u.role.sees(kind))) && st.db.with_untracked(|d| d.module_on(kind.module()));
             let sub = jerp_core::meta(kind).singular;
             if can {
                 view! {

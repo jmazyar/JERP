@@ -60,7 +60,7 @@ fn allowed(act: &ActKind, user: &User, d: &Database) -> bool {
     match act {
         ActKind::Run(cmd) | ActKind::Confirm { cmd, .. } => match cmd {
             Command::Save { kind, .. } | Command::Delete { kind, .. } => can_edit_as(user, d, *kind),
-            _ => cmd.module().is_none_or(|m| role.can(m)),
+            _ => cmd.module().is_none_or(|m| role.can(m) && d.module_on(m)),
         },
         ActKind::Payment { .. } => role.can(Module::Finance),
         ActKind::Password { user_id, .. } => role == Role::Admin || user.id == *user_id,
@@ -71,10 +71,10 @@ fn allowed(act: &ActKind, user: &User, d: &Database) -> bool {
             EntityKind::LeaveRequest | EntityKind::ExpenseClaim => can_change(user, d, *kind, prefill),
             _ => can_edit_as(user, d, *kind),
         },
-        ActKind::Email { .. } | ActKind::Reject { .. } => role.can(EntityKind::Candidate.module()),
+        ActKind::Email { .. } | ActKind::Reject { .. } => role.can(Module::Recruiting) && d.module_on(Module::Recruiting),
         // Offered only to who may (see `for_record`).
         ActKind::Feedback { .. } => true,
-        ActKind::SendDocument { doc, .. } => role.can(doc.module()),
+        ActKind::SendDocument { doc, .. } => role.can(doc.module()) && d.module_on(doc.module()),
     }
 }
 

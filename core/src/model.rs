@@ -423,6 +423,8 @@ pub struct Settings {
     /// Workflow rules of your own ("when … if … then …"); what they did is
     /// kept apart ([`crate::db::Database::workflow_state`]).
     pub workflows: crate::workflows::WorkflowSettings,
+    /// The add-ons switched off (see [`crate::addons`]); empty: all on.
+    pub addons_off: Vec<Module>,
 }
 
 /// Company settings for the flow of goods.
@@ -552,6 +554,7 @@ impl Default for Settings {
             custom_fields: Vec::new(),
             currencies: Default::default(),
             workflows: Default::default(),
+            addons_off: Vec::new(),
         }
     }
 }

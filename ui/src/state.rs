@@ -491,8 +491,12 @@ pub fn interviews_only(user: &User, d: &Database) -> bool {
 
 /// May `user` open the page? Their role says so; interviewers outside
 /// recruiting open their own interviews; and every employee their own HR
-/// (self-service: time off, expenses, working time, certificates).
+/// (self-service: time off, expenses, working time, certificates). Nobody
+/// opens the pages of a switched-off add-on.
 pub fn opens(user: &User, d: &Database, page: Page) -> bool {
+    if !d.module_on(page.info().module) {
+        return false;
+    }
     page.allowed(user.role) || (page == Page::Interviews && interviews_only(user, d)) || self_service_page(user, d, page)
 }
 
@@ -535,7 +539,7 @@ pub fn own_field(user: &User, kind: EntityKind) -> Option<(&'static str, Option<
 /// May `user` create, change and delete records of `kind`: through their
 /// role, or their own through self-service? (same rule as the engine)
 pub fn can_edit_as(user: &User, d: &Database, kind: EntityKind) -> bool {
-    can_edit(user.role, kind) || d.self_service(user, kind)
+    d.module_on(kind.module()) && (can_edit(user.role, kind) || d.self_service(user, kind))
 }
 
 /// May `user` create, change or delete this record?
@@ -624,17 +628,21 @@ impl AppState {
 
     /// Reactive permission check.
     pub fn can(&self, module: Module) -> bool {
-        self.user.with(|u| u.as_ref().map(|u| u.role.can(module)).unwrap_or(false))
+        self.user.with(|u| u.as_ref().map(|u| u.role.can(module)).unwrap_or(false)) && self.db.with(|d| d.module_on(module))
     }
 
     /// Does the signed-in user get records of `kind`? (same rule as the engine)
     pub fn sees(&self, kind: EntityKind) -> bool {
-        self.user.with(|u| u.as_ref().is_some_and(|u| u.role.sees(kind)))
+        self.user.with(|u| u.as_ref().is_some_and(|u| u.role.sees(kind))) && self.db.with(|d| d.module_on(kind.module()))
     }
 
     /// May the signed-in user open this page? Interviewers outside
-    /// recruiting open their own interviews too.
+    /// recruiting open their own interviews too. Nobody opens the pages of a
+    /// switched-off add-on.
     pub fn allows(&self, page: Page) -> bool {
+        if !self.db.with(|d| d.module_on(page.info().module)) {
+            return false;
+        }
         self.user.with(|u| {
             u.as_ref().is_some_and(|u| {
                 page.allowed(u.role)

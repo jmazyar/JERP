@@ -142,7 +142,7 @@ pub fn App() -> impl IntoView {
                     </div>
                 }
                 .into_any()
-            } else if st.show_careers.get() && !signed_in.get() {
+            } else if st.show_careers.get() && !signed_in.get() && st.db.with(|d| d.module_on(Module::Recruiting)) {
                 view! { <Careers public=true/> }.into_any()
             } else if !signed_in.get() {
                 view! { <Login/> }.into_any()
@@ -288,9 +288,11 @@ fn Login() -> impl IntoView {
                             <Icon name="key"/>" Forgot password?"
                         </button>
                     })}
-                    <button type="button" class="link-btn center" on:click=move |_| st.show_careers.set(true)>
-                        <Icon name="globe"/>" View our careers page"
-                    </button>
+                    {move || st.db.with(|d| d.module_on(Module::Recruiting)).then(|| view! {
+                        <button type="button" class="link-btn center" on:click=move |_| st.show_careers.set(true)>
+                            <Icon name="globe"/>" View our careers page"
+                        </button>
+                    })}
                 </form>
                 {move || forgot.get().then(|| view! { <crate::account::ForgotPassword open=forgot info=info/> })}
                 {move || reset.get().map(|token| view! { <crate::account::ResetPassword token=token open=reset info=info/> })}
@@ -757,7 +759,7 @@ fn GlobalSearch() -> impl IntoView {
             .collect();
         st.db.with(|d| {
             for k in kinds {
-                let allowed = st.user.with_untracked(|u| u.as_ref().is_some_and(|u| u.role.sees(k)));
+                let allowed = d.module_on(k.module()) && st.user.with_untracked(|u| u.as_ref().is_some_and(|u| u.role.sees(k)));
                 if !allowed {
                     continue;
                 }

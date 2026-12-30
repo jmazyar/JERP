@@ -936,8 +936,13 @@ impl DailyJob {
     }
 
     /// The command this job runs on `today` (`None`: nothing to run today,
-    /// or the job is not a command: reminder proposals and e-mails).
+    /// or the job is not a command: reminder proposals and e-mails; or its
+    /// add-on is switched off).
     pub fn command(self, db: &Database, today: &str) -> Option<crate::db::Command> {
+        self.command_any(db, today).filter(|cmd| cmd.module().is_none_or(|m| db.module_on(m)))
+    }
+
+    fn command_any(self, db: &Database, today: &str) -> Option<crate::db::Command> {
         use crate::db::Command;
         match self {
             DailyJob::BillContracts => Some(Command::BillContracts { date: today.to_string() }),

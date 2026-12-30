@@ -23,18 +23,19 @@ For using JERP itself (sales, finance, HR and so on) see the [user guide](GUIDE.
 1. [What it is & requirements](#-what-it-is--requirements)
 2. [First install](#-first-install)
 3. [HTTPS](#-https)
-4. [Updating to a new version](#-updating-to-a-new-version)
-5. [Backups and restore](#-backups-and-restore)
-6. [Users, roles and sessions](#-users-roles-and-sessions)
-7. [E-mail](#-e-mail)
-8. [Daily jobs](#-daily-jobs)
-9. [Connecting other systems](#-connecting-other-systems)
-10. [Monitoring](#-monitoring)
-11. [How it behaves when something fails](#-how-it-behaves-when-something-fails)
-12. [Sizing and performance](#-sizing-and-performance)
-13. [Troubleshooting](#-troubleshooting)
-14. [Settings reference](#-settings-reference)
-15. [Testing a server](#-testing-a-server)
+4. [Several companies](#-several-companies)
+5. [Updating to a new version](#-updating-to-a-new-version)
+6. [Backups and restore](#-backups-and-restore)
+7. [Users, roles and sessions](#-users-roles-and-sessions)
+8. [E-mail](#-e-mail)
+9. [Daily jobs](#-daily-jobs)
+10. [Connecting other systems](#-connecting-other-systems)
+11. [Monitoring](#-monitoring)
+12. [How it behaves when something fails](#-how-it-behaves-when-something-fails)
+13. [Sizing and performance](#-sizing-and-performance)
+14. [Troubleshooting](#-troubleshooting)
+15. [Settings reference](#-settings-reference)
+16. [Testing a server](#-testing-a-server)
 
 ---
 
@@ -137,6 +138,12 @@ JERP_SECURE_COOKIE=0
 People then open `http://<server name>:8080`. In production, sign-in cookies are sent over HTTPS only, which is why `JERP_SECURE_COOKIE=0` is needed here. The server logs a warning when it runs this way.
 
 You can also put JERP behind your own reverse proxy instead of the bundled Caddy: forward everything to the `app` container on port 8080.
+
+---
+
+## 🏢 Several companies
+
+A JERP server holds one company. For each further company, set up a server of its own, as described above: its own machine, domain, database, backups, users, logo and settings. Nothing is shared between them, so each company can be updated, backed up and restored on its own.
 
 ---
 

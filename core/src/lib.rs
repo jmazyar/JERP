@@ -90,6 +90,7 @@
 //! same rules.
 
 pub mod accounting;
+pub mod addons;
 pub mod auth;
 pub mod automation;
 pub mod banking;

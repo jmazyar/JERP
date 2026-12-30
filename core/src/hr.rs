@@ -1227,9 +1227,10 @@ impl Database {
     }
 
     /// May `user` open records of `kind`? Their role says so, or
-    /// self-service does (for their own records).
+    /// self-service does (for their own records). Nobody does while its
+    /// add-on is switched off.
     pub fn user_sees(&self, user: &User, kind: EntityKind) -> bool {
-        user.role.sees(kind) || self.self_service_sees(user, kind)
+        self.module_on(kind.module()) && (user.role.sees(kind) || self.self_service_sees(user, kind))
     }
 
     /// May `user` see this record (its history and comments)? Their role
@@ -1237,7 +1238,7 @@ impl Database {
     /// own employee record, time off, expenses, working time, certificates,
     /// payslips or employment history.
     pub fn sees_record(&self, user: &User, kind: EntityKind, id: Id) -> bool {
-        user.role.sees(kind) || self.self_service_record(user, kind, id)
+        self.module_on(kind.module()) && (user.role.sees(kind) || self.self_service_record(user, kind, id))
     }
 
     /// May `user` open this one record (its history, say)? Seeing the kind is

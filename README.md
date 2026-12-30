@@ -57,6 +57,7 @@ JERP covers the everyday work of a small or mid-sized company in one fast, priva
 - **Connected.** Converting a lead creates the account, contact and opportunity. A quote made from an opportunity wins the deal when the customer confirms it. Delivering an order moves stock and books the cost of goods sold. Posting an invoice creates the journal entry. Hiring a candidate creates the employee record. You never type the same data twice.
 - **Correct.** Real double-entry bookkeeping, moving-average stock costing, locked posted documents and an audit log of every change.
 - **Private.** Offline-first. Your data stays on your device: in a local file in the desktop and mobile apps, or in browser storage in the web edition.
+- **Modular.** Finance, sales and CRM, purchasing, inventory, HR and payroll are always there. Customer service, manufacturing, fixed assets, recruiting and projects are add-ons that an administrator switches on or off for the company; switched off, they leave the menu and their records are kept.
 - **Ready to try.** Ships with a realistic demo company, *Aurora Lighting GmbH*, so you can explore every module in seconds.
 
 ---
@@ -362,7 +363,7 @@ Create a contract with an amount per billing period and set it to *Active*. **Bi
 Yes, in one of two ways. **Payroll rules** calculate it in JERP from tax brackets, allowances and contributions: there are templates for the UK, US federal payroll and China, and you can enter those of other countries. Or a **payroll provider** calculates it, and JERP exports the month's data and books the results; use this where the rules need certified software or formulas, as in Germany. JERP sends no reports to the authorities, and the rates have to be checked and renewed every year. See [Payroll by the rules of your country](docs/guide/people-and-recruiting.md#payroll-by-the-rules-of-your-country).
 
 **What is not included?**
-Several companies in one data set, payroll in other currencies (invoices, bills, orders, credit notes and bank accounts can be in other currencies; SEPA files are in euros, see [Other currencies](docs/guide/finance.md#other-currencies)), official payroll reports to the authorities, and posting jobs to external job boards. E-mail goes out from the company server (documents, password links, notifications); the desktop and browser editions print documents or open them in your mail program.
+Several companies in one data set (give each company [its own server](docs/SERVER.md#-several-companies) instead), payroll in other currencies (invoices, bills, orders, credit notes and bank accounts can be in other currencies; SEPA files are in euros, see [Other currencies](docs/guide/finance.md#other-currencies)), official payroll reports to the authorities, and posting jobs to external job boards. E-mail goes out from the company server (documents, password links, notifications); the desktop and browser editions print documents or open them in your mail program.
 
 **I forgot the admin password.**
 Another administrator can set a new one under **Users & roles**. If there is none, restore a backup.

@@ -512,6 +512,8 @@ impl Database {
             d.interviews = interviews;
             d.candidates = candidates;
         }
+        // Switched-off add-ons: nobody gets their records (see `addons`).
+        crate::addons::strip(&mut d, &self.settings);
         // Projects show which invoice billed their time, and no others.
         if !role.can(Module::Finance) && !role.can(Module::Sales) {
             keep_only(&mut d.invoices, |i| i.project_id.is_some());
@@ -714,7 +716,8 @@ impl Database {
     /// settings the careers and sign-in pages show.
     fn careers_view(&self) -> Database {
         // No date here: the careers page itself leaves out jobs past their closing date.
-        let jobs = self.jobs.iter().filter(|j| j.status == JobStatus::Published).map(Job::public_ad);
+        let recruiting = self.module_on(Module::Recruiting);
+        let jobs = self.jobs.iter().filter(|j| recruiting && j.status == JobStatus::Published).map(Job::public_ad);
         let jobs: Vec<Job> = jobs.collect();
         let named = |d: &&Department| jobs.iter().any(|j| j.department_id == Some(d.id));
         let s = &self.settings;
@@ -727,6 +730,8 @@ impl Database {
                 candidate_retention_months: s.candidate_retention_months,
                 // The look of the careers and sign-in pages: nothing secret.
                 branding: s.branding.clone(),
+                // Without recruiting there is no careers page.
+                addons_off: s.addons_off.clone(),
                 ..Default::default()
             },
             departments: self
