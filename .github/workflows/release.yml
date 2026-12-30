@@ -585,6 +585,7 @@ jobs:
     permissions:
       pages: write
       id-token: write
+      deployments: write # removing the earlier deployments
     concurrency:
       group: github-pages
     environment:
@@ -600,6 +601,22 @@ jobs:
           path: site
       - id: deploy
         uses: actions/deploy-pages@v5
+      # Only the site just deployed is kept in the repository's deployment list.
+      - name: Remove the earlier deployments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Newest first: the first one is this job's own deployment.
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/deployments?environment=github-pages&per_page=100" \
+            --jq '.[].id' | tail -n +2)
+          removed=0
+          for id in $ids; do
+            # Only an inactive deployment can be deleted.
+            gh api -X POST "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" -f state=inactive >/dev/null &&
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/deployments/$id" >/dev/null &&
+              removed=$((removed + 1))
+          done
+          echo "Removed $removed earlier deployments of the web app." >> "$GITHUB_STEP_SUMMARY"
 
   # ── 9. The guides: new pictures if the app changed, then the wiki ─────────
   # After publishing, so its commit (new pictures) cannot get in the release's way.

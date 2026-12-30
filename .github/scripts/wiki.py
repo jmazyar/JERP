@@ -33,6 +33,10 @@ FIXED = {
     "docs/DEVELOPMENT.md": "Developing",
 }
 
+# Pages for developers: their links are checked too, but the wiki is only for
+# using the app, so they stay in the repository and links to them point there.
+REPO_ONLY = {"docs/TESTING.md", "docs/RELEASING.md", "docs/DEVELOPMENT.md"}
+
 TITLES = {}  # guide pages: repository path → their heading, for the sidebar
 
 FENCE = re.compile(r"^\s*(```|~~~)")
@@ -128,7 +132,10 @@ def convert(path, text, names, anchors, repo, branch, problems, assets):
             if dest in names:
                 if frag and frag not in anchors[dest]:
                     problems.append(f"{path}:{n}: {dest} has no heading for #{frag}")
-                new = f"https://github.com/{repo}/wiki/{names[dest]}" + (f"#{frag}" if frag else "")
+                if dest in REPO_ONLY:
+                    new = f"https://github.com/{repo}/blob/{branch}/{dest}" + (f"#{frag}" if frag else "")
+                else:
+                    new = f"https://github.com/{repo}/wiki/{names[dest]}" + (f"#{frag}" if frag else "")
             elif (ROOT / dest).exists():
                 if dest.endswith(".md"):
                     problems.append(f"{path}:{n}: {dest} is not mirrored to the wiki")
@@ -167,7 +174,8 @@ def main(argv):
 
     out = Path(out_dir)
     for p, t in converted.items():
-        (out / f"{names[p]}.md").write_text(t)
+        if p not in REPO_ONLY:
+            (out / f"{names[p]}.md").write_text(t)
     for a in sorted(assets):
         (out / a).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / a, out / a)
@@ -179,13 +187,13 @@ def main(argv):
     guide = [p for p in names if p.startswith("docs/guide/")]
     sidebar = [f"**{link('README.md')}**", "", f"**{link('docs/GUIDE.md')}**", ""]
     sidebar += [f"- {link(p)}" for p in guide]
-    sidebar += ["", f"**{link('docs/SERVER.md')}**", "", f"**{link('docs/TESTING.md')}**", "", f"**{link('docs/RELEASING.md')}**", "", f"**{link('docs/DEVELOPMENT.md')}**", ""]
+    sidebar += ["", f"**{link('docs/SERVER.md')}**", ""]
     (out / "_Sidebar.md").write_text("\n".join(sidebar))
     (out / "_Footer.md").write_text(
         f"This wiki is copied from the [documentation in the repository](https://github.com/{repo}/tree/{branch}/docs) "
         "after every change. To correct a page, change it there.\n"
     )
-    print(f"Wrote {len(names)} pages and {len(assets)} pictures to {out}.")
+    print(f"Wrote {len(set(names) - REPO_ONLY)} pages and {len(assets)} pictures to {out}.")
     return 0
 
 
