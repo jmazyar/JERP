@@ -11,7 +11,7 @@
 //! back when the add-on is switched on again.
 
 use crate::db::Database;
-use crate::model::{EntityKind, Module, Settings};
+use crate::model::*;
 use crate::records::{with_type, Record};
 
 /// The areas a company may switch off. All are on in a new company and in
@@ -139,7 +139,7 @@ mod tests {
         assert!(DailyJob::ExpireQuotes.command(&db, "2026-12-30").is_some(), "the core keeps running");
         // Nor does the server run them by itself.
         let env = Envelope { user: "system".into(), now: "2026-12-30T03:00:00".into(), cmd: Command::RunMrp };
-        assert!(db.execute_system(env).unwrap_err().contains("Manufacturing is switched off"));
+        assert!(db.execute_system(env).err().unwrap_or_default().contains("Manufacturing is switched off"));
     }
 
     #[test]
