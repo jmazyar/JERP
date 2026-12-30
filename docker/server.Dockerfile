@@ -13,6 +13,9 @@ WORKDIR /src
 ARG BUILD_JOBS=
 # release (what is shipped), or ci: the same code compiled quicker, for tests.
 ARG CARGO_PROFILE=release
+# The build date the app shows (the release workflow sets it; there are no
+# version numbers). Empty: "development build".
+ARG JERP_BUILD=
 COPY . .
 # The web app is told that a company server sent it (meta jerp-server): if the
 # server cannot be reached it then says so instead of opening a local company.

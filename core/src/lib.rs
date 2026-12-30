@@ -91,6 +91,22 @@
 
 pub mod accounting;
 pub mod addons;
+
+/// When this build was made (`YYYY-MM-DD`), set by the release workflow
+/// through `JERP_BUILD`: there are no version numbers, the one release is
+/// "latest". `None`: built elsewhere (a developer's machine, the checks).
+pub const BUILD: Option<&str> = match option_env!("JERP_BUILD") {
+    Some(date) if !date.is_empty() => Some(date),
+    _ => None,
+};
+
+/// [`BUILD`] for people: "built 2026-12-31", or "development build".
+pub fn build_label() -> String {
+    match BUILD {
+        Some(date) => format!("built {date}"),
+        None => "development build".to_string(),
+    }
+}
 pub mod auth;
 pub mod automation;
 pub mod banking;

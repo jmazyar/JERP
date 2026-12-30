@@ -8,7 +8,7 @@
 #    scripts/test.sh quick     lints + engine tests                 (~5 min)
 #    scripts/test.sh server    company server: multi-user, outages, backups
 #    scripts/test.sh browser   the web app in a real browser (Chromium)
-#    scripts/test.sh scale     load test (50 people) and upgrade from a release
+#    scripts/test.sh scale     load test (50 people) and upgrade from the published release
 #    scripts/test.sh full      all of the above, as CI does         (~30 min)
 #    scripts/test.sh soak      long random testing (PROPTEST_CASES=2000)
 #    scripts/test.sh bench     a large company under load: memory, latency,
@@ -129,11 +129,10 @@ screenshots() {
 }
 
 scale() {
-  local last
-  local from=HEAD
-  # A tag on this very commit is this release, not the one to upgrade from.
-  [ -n "$(git tag --points-at HEAD)" ] && from=HEAD^
-  last=$(git describe --tags --abbrev=0 "$from" 2>/dev/null || true)
+  # The one published release ("latest"; there are no versions), from its source.
+  local last=
+  git fetch -q --force origin 'refs/tags/latest:refs/tags/latest' 2>/dev/null || true
+  git rev-parse -q --verify refs/tags/latest >/dev/null && last=latest
   if [ -n "$last" ]; then
     prepare
     mkdir "$WORK/old" && git archive "$last" | tar -x -C "$WORK/old"
@@ -142,14 +141,14 @@ scale() {
       || sed -i.bak "s|^WORKDIR /src\$|&\nENV CARGO_BUILD_JOBS=$JOBS|" "$WORK/old/docker/server.Dockerfile"
     docker build -q --build-arg BUILD_JOBS="$JOBS" -t jerp-server:upgrade-from -f "$WORK/old/docker/server.Dockerfile" "$WORK/old" >/dev/null
     JERP_IMAGE=jerp-server:upgrade-from up --no-build
-    step "Upgrade from $last (before)" sh -c "cd server/tests && python3 upgrade.py before http://localhost:$PORT"
+    step "Upgrade from the published release (before)" sh -c "cd server/tests && python3 upgrade.py before http://localhost:$PORT"
     stack rm -sf app >/dev/null
     up
-    step "Upgrade from $last (after)" sh -c "cd server/tests && python3 upgrade.py after http://localhost:$PORT"
+    step "Upgrade from the published release (after)" sh -c "cd server/tests && python3 upgrade.py after http://localhost:$PORT"
     stop
     docker image rm jerp-server:upgrade-from >/dev/null 2>&1 || true
   else
-    say "No release tag yet: skipping the upgrade test"
+    say "No release yet: skipping the upgrade test"
   fi
   start
   step "Load test (50 people, 20,000 more invoices)" sh -c "cd server/tests && python3 load.py http://localhost:$PORT --users 50 --seconds 30 --invoices 20000"

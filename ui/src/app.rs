@@ -566,7 +566,7 @@ fn Sidebar() -> impl IntoView {
                         <Icon name="undo"/>" This device's data"
                     </button>
                 })}
-                <span class="muted small">{if api::is_tauri() { "Desktop edition" } else if api::is_server() { "Company server" } else { "Web edition" }} " · v" {env!("CARGO_PKG_VERSION")}</span>
+                <span class="muted small">{if api::is_tauri() { "Desktop edition" } else if api::is_server() { "Company server" } else { "Web edition" }}  " · " {jerp_core::build_label()}</span>
             </div>
         </aside>
     }

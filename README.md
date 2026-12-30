@@ -10,7 +10,7 @@ Finance · Sales & CRM · Contracts · Customer service · Purchasing · Invento
 
 Built with **Rust** and **Tauri 2** by **Javad Mazyar**. Runs on **Windows, macOS, Linux, the web, Android and iOS**.
 
-[![Latest release](https://img.shields.io/github/v/release/jmazyar/JERP?label=latest%20release&logo=github&sort=semver)](https://github.com/jmazyar/JERP/releases/latest)
+[![Latest release](https://img.shields.io/github/release-date/jmazyar/JERP?label=latest%20release&logo=github)](https://github.com/jmazyar/JERP/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/jmazyar/JERP/total?logo=github)](https://github.com/jmazyar/JERP/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -181,16 +181,16 @@ You can start without a server and move later: export a backup from the app and 
 
 ### Option A: Download the app (recommended)
 
-1. Open the repository's **Releases** page on GitHub.
+1. Open the [release](https://github.com/jmazyar/JERP/releases/latest): there is one, always the newest build, and the files keep their names, so the links below always give the newest.
 2. Download the file for your device:
 
 | | Platform | File |
 |---|---|---|
-| <img src="docs/icons/desktop.svg" width="24"/> | Windows 10/11 | `JERP_x.y.z_x64_en-US.msi` or `JERP_x.y.z_x64-setup.exe` |
-| <img src="docs/icons/desktop.svg" width="24"/> | macOS | `JERP_x.y.z_universal.dmg` (Apple silicon and Intel) |
-| <img src="docs/icons/desktop.svg" width="24"/> | Linux | `.AppImage` (any distro), `.deb` (Debian/Ubuntu) or `.rpm` (Fedora/openSUSE) |
-| <img src="docs/icons/mobile.svg" width="24"/> | Android | `JERP-android-universal.apk` |
-| <img src="docs/icons/web.svg" width="24"/> | Web | open **https://jmazyar.github.io/JERP/**, or host `JERP-web-x.y.z.zip` on any static web server |
+| <img src="docs/icons/desktop.svg" width="24"/> | Windows 10/11 | [`JERP-windows-x64.msi`](https://github.com/jmazyar/JERP/releases/latest/download/JERP-windows-x64.msi) or [`JERP-windows-x64-setup.exe`](https://github.com/jmazyar/JERP/releases/latest/download/JERP-windows-x64-setup.exe) |
+| <img src="docs/icons/desktop.svg" width="24"/> | macOS | [`JERP-macos.dmg`](https://github.com/jmazyar/JERP/releases/latest/download/JERP-macos.dmg) (Apple silicon and Intel) |
+| <img src="docs/icons/desktop.svg" width="24"/> | Linux | [`JERP-linux-x64.AppImage`](https://github.com/jmazyar/JERP/releases/latest/download/JERP-linux-x64.AppImage) (any distro), [`.deb`](https://github.com/jmazyar/JERP/releases/latest/download/JERP-linux-x64.deb) (Debian/Ubuntu) or [`.rpm`](https://github.com/jmazyar/JERP/releases/latest/download/JERP-linux-x64.rpm) (Fedora/openSUSE) |
+| <img src="docs/icons/mobile.svg" width="24"/> | Android | [`JERP-android-universal.apk`](https://github.com/jmazyar/JERP/releases/latest/download/JERP-android-universal.apk) |
+| <img src="docs/icons/web.svg" width="24"/> | Web | open **https://jmazyar.github.io/JERP/**, or host [`JERP-web.zip`](https://github.com/jmazyar/JERP/releases/latest/download/JERP-web.zip) on any static web server |
 
 3. Install and start JERP, then sign in with **admin / admin**.
 4. Change the admin password under **Users & roles → Set password**.
@@ -213,7 +213,7 @@ Point your domain's DNS at the server, open **https://&lt;your domain&gt;** and 
 
 Without the `https` profile, JERP is only reachable on the server computer itself (**http://localhost:8080**). To try it out with demo data, set `JERP_MODE=development` and `JERP_START=demo`. Never use development mode for real data.
 
-**Without building:** each release also publishes a ready-made image. Set `JERP_IMAGE=ghcr.io/jmazyar/jerp-server:latest` in `.env`, then run `docker compose pull app && docker compose --profile https up -d`.
+**Without building:** the release also publishes a ready-made image. Set `JERP_IMAGE=ghcr.io/jmazyar/jerp-server:latest` in `.env`, then run `docker compose pull app && docker compose --profile https up -d`.
 
 **From the desktop or Android app:** an administrator of the app's own data (on a new installation *admin* / *admin*) opens **Data & backup → Company server**, enters the server's address and clicks **Connect**; other roles cannot. The app then opens the server every time it starts, and everyone signs in there with their own account. **Use this device's data instead** (on the sign-in screen) or **This device's data** (at the bottom of the sidebar) switches back and forgets the address. The device's own data is kept. See [Connect the app to the company server](docs/guide/administration.md#connect-the-app-to-the-company-server).
 
@@ -228,7 +228,7 @@ Without the `https` profile, JERP is only reachable on the server computer itsel
 | `JERP_BACKUP_AT`, `JERP_BACKUP_DAYS`, `JERP_TIMEZONE` | Time of the nightly database backup, how many days to keep, time zone |
 | `JERP_BACKUP_EXPORT_AT`, `JERP_BACKUP_EXPORT_KEEP` | Time of the server's daily JERP backup (`.json.gz`; empty: none) and how many to keep (default `02:30`, 14) |
 | `JERP_BIND`, `JERP_PORT`, `JERP_SECURE_COOKIE` | Without HTTPS on a trusted network only: `JERP_BIND=0.0.0.0` and `JERP_SECURE_COOKIE=0` |
-| `JERP_IMAGE` | A released image to use instead of building, e.g. `ghcr.io/jmazyar/jerp-server:1.2.0` |
+| `JERP_IMAGE` | The released image to use instead of building: `ghcr.io/jmazyar/jerp-server:latest` |
 | `JERP_LOG` | `json` for JSON log lines |
 | `JERP_METRICS_TOKEN` | If set, `/metrics` asks for `Authorization: Bearer <token>` |
 

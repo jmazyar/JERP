@@ -14,7 +14,7 @@ containers, so nothing gets installed on your computer.
 | `scripts/test.sh quick` | Documentation links, lints, every engine test, the server and desktop unit tests, and the integrity speed test | ~5 min | Before every commit |
 | `scripts/test.sh server` | Company server with several users, outages and backups | ~5 min | After changing the server or the sync |
 | `scripts/test.sh browser` | The web app in a real browser | ~5 min | After changing the user interface |
-| `scripts/test.sh scale` | Load test, and upgrade from the last release | ~10 min | Before a release |
+| `scripts/test.sh scale` | Load test, and upgrade from the published release | ~10 min | Before a release |
 | `scripts/test.sh full` | `quick`, `server`, `browser` and `scale` | ~30 min | Before a release; nearly the same as CI (see below) |
 | `scripts/test.sh soak` | Random testing with 2,000 cases per property | ~20 min | Now and then, and after changing the rules |
 | `scripts/test.sh bench` | Benchmark of a large company under load: memory, request times, lock waits, start-up time (not part of `full` or CI) | ~12 min | Before changing how the server keeps or saves data; after a big change to it |
@@ -451,7 +451,7 @@ also check that the web files are served gzip-compressed.
 - **Load:** 50 people work at the same time for 30 seconds on a company with
   20,000 extra invoices (`--invoices 100000` for a big company). It fails if a request
   fails or takes too long.
-- **Upgrade:** a database written by the last released server keeps working
+- **Upgrade:** a database written by the published server (`:latest`) keeps working
   after the update, with every change kept.
 - **Benchmark (`scripts/test.sh bench`, by hand only):** restores a company
   grown to 10,000 more employees, 100,000 more invoices, a million more stock

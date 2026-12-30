@@ -376,7 +376,7 @@ async fn run() -> Result<(), String> {
         sso: Arc::new(sso::Sso::from_env(production)),
         invitations: Arc::default(),
     };
-    app.events.info(format!("JERP server {} started", env!("CARGO_PKG_VERSION")));
+    app.events.info(format!("JERP server ({}) started", jerp_core::build_label()));
     match app.load_sessions().await {
         Ok(n) if n > 0 => tracing::info!("{n} session(s) continue from before the restart"),
         Ok(_) => {}
@@ -565,8 +565,9 @@ async fn metrics_page(State(app): State<App>, headers: HeaderMap) -> Response {
     ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], app.metrics.render(&gauges)).into_response()
 }
 
-/// `GET /version`: the program and data format versions.
+/// `GET /version`: when the program was built (there are no version
+/// numbers) and the data format version.
 async fn version() -> impl IntoResponse {
-    let body = serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "schema_version": SCHEMA_VERSION });
+    let body = serde_json::json!({ "build": jerp_core::build_label(), "schema_version": SCHEMA_VERSION });
     ([(header::CONTENT_TYPE, "application/json")], body.to_string())
 }

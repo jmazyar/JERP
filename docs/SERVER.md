@@ -155,17 +155,17 @@ A JERP server holds one company. For each further company, set up a server of it
 docker compose exec -T db pg_dump -U jerp --format=custom jerp > backups/before-update.dump
 ```
 
-**2a. Building from source:** get the new version of the repository, then rebuild.
+**2a. Building from source:** get the newest code of the repository, then rebuild.
 
 ```sh
 git pull
 docker compose --profile https up -d --build
 ```
 
-**2b. Using the released image:** each release publishes a server image to GitHub Container Registry. Set it in `.env`:
+**2b. Using the released image:** the release publishes a server image to GitHub Container Registry. Set it in `.env`:
 
 ```sh
-JERP_IMAGE=ghcr.io/jmazyar/jerp-server:latest    # or a fixed version, e.g. :1.2.0
+JERP_IMAGE=ghcr.io/jmazyar/jerp-server:latest
 ```
 
 ```sh
@@ -173,13 +173,13 @@ docker compose pull app
 docker compose --profile https up -d
 ```
 
-`latest` follows real releases (not pre-releases). A fixed version number lets you decide when to update.
+There is one release, and no version numbers: `latest` is always the newest build, and older images are not kept. You decide when to update by when you run these two commands.
 
-**What happens on start.** The server updates its database tables by itself. You do not need to run any migration commands. JERP is new, so no data format upgrades exist yet; when a later version changes the format, it will upgrade the stored data and imported backups on start the same way.
+**What happens on start.** The server updates its database tables by itself. You do not need to run any migration commands. JERP is new, so no data format upgrades exist yet; when a later build changes the format, it will upgrade the stored data and imported backups on start the same way.
 
-**Check:** `curl http://localhost:8080/version` shows the program version and the data format version. People stay signed in across the restart.
+**Check:** `curl http://localhost:8080/version` shows when the program was built and the data format version; so does the server console. People stay signed in across the restart.
 
-**Going back.** A backup made by a newer version is refused by an older one. If you need to return to the previous version, restore the backup you took in step 1.
+**Going back.** A backup made by a newer build is refused by an older one. Older images are not kept: to return to an earlier build, build the server from an earlier commit of the repository (step 2a, after `git checkout <commit>`) and restore the backup you took in step 1.
 
 ---
 
@@ -692,7 +692,7 @@ Set these in `.env` next to `docker-compose.yml`, then run `docker compose --pro
 | `JERP_BACKUP_AT` | Time of the daily backup | `02:30` |
 | `JERP_BACKUP_DAYS` | Days to keep backups | `14` |
 | `JERP_TIMEZONE` | Time zone of the backup schedule, e.g. `Europe/Berlin` | `UTC` |
-| `JERP_IMAGE` | A released image instead of building, e.g. `ghcr.io/jmazyar/jerp-server:1.2.0` | `jerp-server` (built locally) |
+| `JERP_IMAGE` | The released image instead of building: `ghcr.io/jmazyar/jerp-server:latest` | `jerp-server` (built locally) |
 | `JERP_LOG` | `json` for JSON log lines, `text` otherwise | `text` |
 | `JERP_METRICS_TOKEN` | If set, `/metrics` needs `Authorization: Bearer <token>` | open |
 | `JERP_MAX_REQUEST_MB` | Largest request in MB, e.g. a backup being imported | `256` |

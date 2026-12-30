@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Writes the release page text for a tag: an introduction and a downloads table.
-# Usage: release-notes.sh <tag> <repository> <dist-folder>
+# Writes the text of the one release, "latest": the build date, an
+# introduction and a downloads table. There are no version numbers.
+# Usage: release-notes.sh <build date, YYYY-MM-DD> <repository> <dist-folder>
 # SERVER=true adds the company server image to the table.
 set -euo pipefail
 
-tag=$1
+build=$1
 repository=$2
 dist=$3
-base="https://github.com/$repository/releases/download/$tag"
-image="ghcr.io/${repository%%/*}/jerp-server:${tag#v}"
+base="https://github.com/$repository/releases/download/latest"
+image="ghcr.io/${repository%%/*}/jerp-server:latest"
 image="${image,,}"
 
 size() {
@@ -29,6 +30,8 @@ row() {
 }
 
 cat <<INTRO
+Built on $(date -u -d "$build" '+%-d %B %Y'). The app shows this date at the bottom of its menu.
+
 JERP is all-in-one business software: ERP, CRM and HR (with payroll and recruiting) in one app, for desktop, mobile, the web and a company server.
 
 ## Downloads
@@ -44,7 +47,7 @@ row "Linux (Debian, Ubuntu)" "" '*.deb'
 row "Linux (Fedora, openSUSE)" "" '*.rpm'
 row "Android" "Allow installing from this source when asked." '*.apk'
 row "iOS" "For TestFlight and the App Store." '*.ipa'
-row "Web" "Static site: unzip onto any web server." 'JERP-web-*.zip'
+row "Web" "Static site: unzip onto any web server." 'JERP-web.zip'
 if [[ "${SERVER:-false}" == true ]]; then
   echo "| Company server | \`docker pull $image\` | | Run it with docker compose: see the README. |"
 fi
@@ -59,5 +62,5 @@ cat <<OUTRO
 2. Sign in as **admin** with the password **admin**, then change it under **Users & roles → Set password**.
 3. Try the demo company first, or start fresh under **Data & backup**.
 
-For a team, run the company server: see the [server guide](https://github.com/$repository/blob/$tag/docs/SERVER.md).
+For a team, run the company server: see the [server guide](https://github.com/$repository/blob/main/docs/SERVER.md).
 OUTRO

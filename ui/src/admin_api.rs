@@ -7,7 +7,8 @@ use crate::api;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusReply {
-    pub version: String,
+    /// When the server was built: "built 2026-12-31" (there are no version numbers).
+    pub build: String,
     pub schema_version: u32,
     /// "production" or "development".
     pub mode: String,
@@ -184,7 +185,7 @@ mod tests {
     #[test]
     fn replies_match_the_contract() {
         let status: StatusReply = serde_json::from_str(
-            r#"{"version":"1.0.0","schema_version":4,"mode":"production","started_at":"2026-12-14T10:00:00",
+            r#"{"build":"built 2026-12-31","schema_version":4,"mode":"production","started_at":"2026-12-14T10:00:00",
             "uptime_seconds":3600,"revision":1797226208228,"records":728,
             "database":{"reachable":true,"maintenance":null},"sessions":3,
             "commands":{"ok":120,"conflict":2,"refused":5,"failed":0,"p95_ms":14.0},

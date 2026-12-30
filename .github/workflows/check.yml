@@ -43,7 +43,7 @@ on:
         type: boolean
         default: true
       scale:
-        description: "Load test, and upgrade from the last release"
+        description: "Load test, and upgrade from the published release"
         type: boolean
         default: true
       screenshots:
@@ -401,7 +401,7 @@ jobs:
 
   # ── 4. Scale and upgrades (slow) ──────────────────────────────────────────
   scale:
-    name: Load test and upgrade from the last release
+    name: Load test and upgrade from the published release
     if: ${{ github.event_name == 'pull_request' || inputs.scale }}
     env:
       # The server image is compiled quicker for the tests (same code; the
@@ -413,7 +413,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0 # tags, for the upgrade test
+          fetch-depth: 0 # the published release's source, for the upgrade test
       # The image compiles in Docker, whose compile cache a fresh runner does
       # not have: it is kept between runs (dependencies change with Cargo.lock
       # only; JERP's own crates are always compiled again, see the Dockerfile).
@@ -446,26 +446,23 @@ jobs:
       - name: Load the release's server image
         if: ${{ inputs.image }}
         run: docker load -i "$RUNNER_TEMP/image/jerp-server.tar" && docker tag jerp-server:release jerp-server
-      - name: Upgrade from the last release
+      - name: Upgrade from the published release
         run: |
           printf 'POSTGRES_PASSWORD=jerp-ci-db\nJERP_MODE=development\nJERP_START=demo\n' > ci.env
           mkdir -p backups && sudo chown 10001 backups
-          # The release before this commit: a tag on this very commit is the
-          # release being built (Build / Release), not the one to upgrade from.
-          from=HEAD; [ -n "$(git tag --points-at HEAD)" ] && from=HEAD^
-          last=$(git describe --tags --abbrev=0 "$from" 2>/dev/null || true)
-          if [ -z "$last" ]; then echo "No release yet: skipping the upgrade test"; exit 0; fi
-          echo "Upgrading from $last"
-          # The image that release published, as companies run it; built from
-          # the release's source only when there is none (12 minutes saved).
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/jerp-server:${last#v}"
+          # The one published release ("latest"; there are no versions): its
+          # image, as companies run it. In Build / Release it is still the
+          # previous one here, as the new image is pushed after the tests.
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/jerp-server:latest"
           if docker pull -q "$image"; then
             docker tag "$image" jerp-server:upgrade-from
-          else
-            echo "::notice title=Upgrade test::No published image $image: building $last from its source."
+          elif git rev-parse -q --verify refs/tags/latest >/dev/null; then
+            echo "::notice title=Upgrade test::No published image $image: building the release from its source."
             # Outside the workspace, so the new image's build context stays clean.
-            old="$RUNNER_TEMP/old" && mkdir "$old" && git archive "$last" | tar -x -C "$old"
+            old="$RUNNER_TEMP/old" && mkdir "$old" && git archive latest | tar -x -C "$old"
             docker build -q -t jerp-server:upgrade-from -f "$old/docker/server.Dockerfile" "$old"
+          else
+            echo "No release yet: skipping the upgrade test"; exit 0
           fi
           # Older images may lack the health check: upgrade.py waits for the server itself.
           JERP_IMAGE=jerp-server:upgrade-from docker compose -p jerp-ci --env-file ci.env up -d db app

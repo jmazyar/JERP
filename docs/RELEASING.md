@@ -31,30 +31,27 @@ The load and upgrade tests run before every build. Start Check under **Actions �
 
 The wiki is written from `docs/` and README.md: write the guides there. Edits made on the wiki itself are lost at the next update.
 
-## <img src="icons/release.svg" width="22"/> Build / Release: publish a release
+## <img src="icons/release.svg" width="22"/> Build / Release: publish the release
+
+There is one release, **latest**, and each run replaces it: no version numbers, no version tags, and the files have the same names every time (for example `JERP-windows-x64.msi`), so download links keep working. The app shows the date it was built instead, at the bottom of the menu ("built 2026-12-31"), and so does the server console and `/version`.
 
 1. On GitHub, open **Actions → Build / Release → Run workflow** and pick the branch.
-2. Fill in the form:
+2. Tick the **platforms** to build: Windows, macOS, Linux, Android, iOS, Web, and the company server image.
+3. Click **Run workflow**. It tests and builds, then replaces the release, pushes the company server image and updates the web app on GitHub Pages. Then it brings the guides up to date: if the app changed since the guides' pictures were taken, it takes them again and commits those that changed (pull before your next push), and it updates the wiki.
 
-   | Field | What to enter |
-   |---|---|
-   | **Tag** | The version, e.g. `v1.2.0`. A suffix such as `v1.2.0-beta.1` makes a **pre-release**. Left empty, it takes the next patch after the newest release (v1.2.3 → v1.2.4). |
-   | **Platforms** | Tick what to build: Windows, macOS, Linux, Android, iOS, Web, and the company server image. |
+The release page starts with the build date, then lists every download with its size and a direct link. `SHA256SUMS.txt` holds a checksum for each file.
 
-3. Click **Run workflow**. It tests, builds and publishes the release with every file, pushes the company server image and updates the web app on GitHub Pages, keeping only that newest deployment of it. Then it brings the guides up to date: if the app changed since the guides' pictures were taken, it takes them again and commits those that changed (pull before your next push), and it updates the wiki.
-
-The release page lists every download with its size and a direct link, then the changes since the last release. `SHA256SUMS.txt` holds a checksum for each file.
-
-- **From a terminal** with the [GitHub CLI](https://cli.github.com): `gh workflow run release.yml -f tag=v1.2.0`.
-- **Safety checks.** Before anything is built, the workflow refuses a tag that is already published or a tag on another commit. Nothing is published unless every test passed and every chosen platform built. Publishing tags the commit the run was started on. If an earlier run left an unpublished release for the same tag, it is replaced.
-- **Pre-releases** don't become the "latest" release. They don't move the server image's `:latest` tag or update GitHub Pages. The installers and the Android app carry the plain number (1.2.0), because Windows and macOS installers take numbers only; the web app and the server image show the full version (1.2.0-beta.1).
-- **Server image.** It is published as `ghcr.io/<owner>/jerp-server:<version>`, and `:latest` for regular releases. A new package starts private: to let others pull it without signing in, make it public under **Packages → jerp-server → Package settings**.
+- **From a terminal** with the [GitHub CLI](https://cli.github.com): `gh workflow run release.yml`.
+- **Only one of each.** Publishing removes every other release and its tag, the earlier GitHub Pages deployments and the earlier server images, so only the newest of each is left.
+- **Safety checks.** Nothing is published unless every test passed and every chosen platform built. The files are uploaded to a draft first; only then does the previous release go and the draft become **latest**, so the downloads are missing only for a moment. If the workflow files on `main` changed after the commit being built, GitHub does not let the run create the tag: the run stops before removing anything, and you start it again from the latest commit.
+- **Server image.** It is published as `ghcr.io/<owner>/jerp-server:latest`. A new package starts private: to let others pull it without signing in, make it public under **Packages → jerp-server → Package settings**.
+- **Updating installed apps.** The installers keep the same internal version number, and installing a newer build over an older one replaces it. On Android this works only with your own signing key (see below).
 
 ## One-time repository setup
 
 | What | Where | Why |
 |---|---|---|
-| **Actions permissions** | Settings → Actions → General → Workflow permissions → *Read and write* | lets the release job create tags, releases and the server image |
+| **Actions permissions** | Settings → Actions → General → Workflow permissions → *Read and write* | lets the release job replace the release and its tag, and push the server image |
 | **GitHub Pages** | Settings → Pages → Source: *GitHub Actions* | lets the release job publish the web edition |
 | `ANDROID_KEYSTORE_BASE64` `ANDROID_KEYSTORE_PASSWORD` `ANDROID_KEY_ALIAS` `ANDROID_KEY_PASSWORD` | Settings → Secrets → Actions | signs the APK with your key. Without them a temporary test key is used: fine for testing, but users cannot update to a later APK signed with a different key |
 | `APPLE_DEVELOPMENT_TEAM` (plus a signing certificate) | Settings → Secrets → Actions | needed only for iOS |

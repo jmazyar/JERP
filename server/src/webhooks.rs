@@ -193,7 +193,7 @@ async fn post(client: &reqwest::Client, hook: &HookRow, delivery: i64, event: &s
     let r = client
         .post(&hook.url)
         .header("content-type", "application/json")
-        .header("user-agent", concat!("JERP-Webhook/", env!("CARGO_PKG_VERSION")))
+        .header("user-agent", "JERP-Webhook")
         .header("x-jerp-event", event)
         .header("x-jerp-delivery", delivery.to_string())
         .header("x-jerp-signature", signature(&hook.secret, body))

@@ -265,7 +265,7 @@ pub fn ServerConsole() -> impl IntoView {
                                 view! { <span class="badge green">"Off"</span> }.into_any()
                             }}
                         </div>
-                        <div class="health-item"><span class="muted small">"Version"</span><strong>{format!("{} · schema {}", s.version, s.schema_version)}</strong></div>
+                        <div class="health-item"><span class="muted small">"Build"</span><strong>{format!("{} · schema {}", s.build, s.schema_version)}</strong></div>
                         <div class="health-item"><span class="muted small">"Mode"</span><strong>{fmt::humanize(&s.mode)}</strong></div>
                         <div class="health-item"><span class="muted small">"Uptime"</span><strong title=fmt::datetime(&s.started_at)>{fmt::duration(s.uptime_seconds)}</strong></div>
                         <div class="health-item"><span class="muted small">"Data revision"</span><strong class="mono">{s.revision.to_string()}</strong></div>

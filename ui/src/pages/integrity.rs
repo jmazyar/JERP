@@ -135,7 +135,7 @@ pub fn IntegrityPage() -> impl IntoView {
         let doc = serde_json::json!({
             "kind": "JERP diagnostic report",
             "generated_at": api::now(),
-            "app_version": env!("CARGO_PKG_VERSION"),
+            "app_build": jerp_core::build_label(),
             "edition": edition(),
             "summary": {
                 "critical": r.count(Severity::Critical),

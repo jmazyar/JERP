@@ -343,7 +343,7 @@ async fn status(app: &App) -> Result<String, Failure> {
     let (ok, failed) = m.sign_ins();
     let (write_wait, read_wait) = (m.lock_wait_ms(metrics::Lock::Write), m.lock_wait_ms(metrics::Lock::Read));
     let body = object!({
-        "version": env!("CARGO_PKG_VERSION"),
+        "build": jerp_core::build_label(),
         "schema_version": SCHEMA_VERSION,
         "mode": if app.cfg.production { "production" } else { "development" },
         "started_at": app.started_at,
