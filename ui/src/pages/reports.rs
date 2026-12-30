@@ -257,7 +257,7 @@ pub fn Reports() -> impl IntoView {
                 let pct = |p: Option<f64>| p.map(|p| format!("{p:.1} %")).unwrap_or_default();
                 // Of the revenue whose cost is known, as on each row.
                 let costed = revenue - uncosted;
-                let total_pct = (costed.abs() > 0.005).then(|| (costed - cost) / costed * 100.0);
+                let total_pct = (costed.abs() > 0.005).then_some((costed - cost) / costed * 100.0);
                 let body = rows
                     .iter()
                     .map(|r| {
