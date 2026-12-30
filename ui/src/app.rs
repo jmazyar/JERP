@@ -142,7 +142,7 @@ pub fn App() -> impl IntoView {
                     </div>
                 }
                 .into_any()
-            } else if st.show_careers.get() && !signed_in.get() && st.db.with(|d| d.module_on(Module::Recruiting)) {
+            } else if st.show_careers.get() && !signed_in.get() && st.module_on(Module::Recruiting) {
                 view! { <Careers public=true/> }.into_any()
             } else if !signed_in.get() {
                 view! { <Login/> }.into_any()
@@ -288,7 +288,7 @@ fn Login() -> impl IntoView {
                             <Icon name="key"/>" Forgot password?"
                         </button>
                     })}
-                    {move || st.db.with(|d| d.module_on(Module::Recruiting)).then(|| view! {
+                    {move || st.module_on(Module::Recruiting).then(|| view! {
                         <button type="button" class="link-btn center" on:click=move |_| st.show_careers.set(true)>
                             <Icon name="globe"/>" View our careers page"
                         </button>

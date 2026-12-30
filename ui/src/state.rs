@@ -553,6 +553,9 @@ pub fn can_change(user: &User, d: &Database, kind: EntityKind, record: &Value) -
 #[derive(Clone, Copy)]
 pub struct AppState {
     pub db: RwSignal<Database>,
+    /// The add-ons switched off: changes only when the setting does, so what
+    /// depends on it is not drawn again on every change of the data.
+    addons_off: Memo<Vec<Module>>,
     pub ready: RwSignal<bool>,
     pub load_error: RwSignal<Option<String>>,
     pub user: RwSignal<Option<User>>,
@@ -599,8 +602,10 @@ impl AppState {
                 .unwrap_or(false)
         });
         let start = hash_page();
+        let db = RwSignal::new(Database::default());
         AppState {
-            db: RwSignal::new(Database::default()),
+            db,
+            addons_off: Memo::new(move |_| db.with(|d| d.settings.addons_off.clone())),
             ready: RwSignal::new(false),
             load_error: RwSignal::new(None),
             user: RwSignal::new(None),
@@ -626,21 +631,26 @@ impl AppState {
         self.user.with_untracked(|u| u.as_ref().map(|u| u.username.clone())).unwrap_or_else(|| "guest".into())
     }
 
+    /// Is this area switched on for the company? (see Add-ons; reactive)
+    pub fn module_on(&self, module: Module) -> bool {
+        self.addons_off.with(|off| !off.contains(&module))
+    }
+
     /// Reactive permission check.
     pub fn can(&self, module: Module) -> bool {
-        self.user.with(|u| u.as_ref().map(|u| u.role.can(module)).unwrap_or(false)) && self.db.with(|d| d.module_on(module))
+        self.user.with(|u| u.as_ref().map(|u| u.role.can(module)).unwrap_or(false)) && self.module_on(module)
     }
 
     /// Does the signed-in user get records of `kind`? (same rule as the engine)
     pub fn sees(&self, kind: EntityKind) -> bool {
-        self.user.with(|u| u.as_ref().is_some_and(|u| u.role.sees(kind))) && self.db.with(|d| d.module_on(kind.module()))
+        self.user.with(|u| u.as_ref().is_some_and(|u| u.role.sees(kind))) && self.module_on(kind.module())
     }
 
     /// May the signed-in user open this page? Interviewers outside
     /// recruiting open their own interviews too. Nobody opens the pages of a
     /// switched-off add-on.
     pub fn allows(&self, page: Page) -> bool {
-        if !self.db.with(|d| d.module_on(page.info().module)) {
+        if !self.module_on(page.info().module) {
             return false;
         }
         self.user.with(|u| {

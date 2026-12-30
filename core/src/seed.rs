@@ -1100,7 +1100,7 @@ impl Seeder {
                 priority,
                 origin,
                 opened_on: day(opened),
-                resolved_on: resolved.map(&day).unwrap_or_default(),
+                resolved_on: resolved.map(day).unwrap_or_default(),
                 description: desc.into(),
                 resolution: resolution.into(),
                 ..Default::default()
