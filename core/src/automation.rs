@@ -751,6 +751,8 @@ impl Database {
         if on(NoticeKind::Rule) {
             out.extend(crate::workflows::notices_for(self, user, today));
         }
+        // Nothing about records of a switched-off add-on (see `addons`).
+        out.retain(|n| n.record_kind.is_none_or(|k| self.module_on(k.module())));
         out
     }
 
@@ -901,6 +903,17 @@ impl DailyJob {
             DailyJob::ExpireQuotes => "Expire old quotations",
             DailyJob::PurgePersonalData => "Anonymize inactive contacts and leads",
             DailyJob::RecurringEntries => "Recurring journal entries and deferred revenue",
+        }
+    }
+
+    /// The add-on the job belongs to (`None`: part of every company).
+    pub fn addon(self) -> Option<crate::Module> {
+        use crate::Module;
+        match self {
+            DailyJob::Depreciation => Some(Module::Assets),
+            DailyJob::PurgeCandidates => Some(Module::Recruiting),
+            DailyJob::Mrp | DailyJob::Maintenance => Some(Module::Manufacturing),
+            _ => None,
         }
     }
 

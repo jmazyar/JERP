@@ -300,7 +300,7 @@ input.num { text-align: right; }
 .check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-2); }
 .check input { width: 16px; height: 16px; accent-color: var(--brand); }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; cursor: pointer; border-top: 1px solid var(--border); }
-.card-head + .setting-row { border-top: 0; }
+.card-head + .setting-row, .card-head + div > .setting-row:first-child { border-top: 0; }
 .limit-row { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; padding: 12px 0; border-top: 1px solid var(--border); }
 .limit-row .field { flex: 1 1 150px; }
 .limit-row .check { min-height: 40px; }

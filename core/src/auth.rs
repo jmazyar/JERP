@@ -557,7 +557,9 @@ impl Database {
         }
         // Employment history, leavers, working time and certificates.
         self.people_view(&mut d, &sight);
-        keep_only(&mut d.comments, |c| role.sees(c.record_kind) || self.self_service_record(u, c.record_kind, c.record_id));
+        keep_only(&mut d.comments, |c| {
+            self.module_on(c.record_kind.module()) && (role.sees(c.record_kind) || self.self_service_record(u, c.record_kind, c.record_id))
+        });
         keep_only(&mut d.attachments, |a| self.sees_document(u, &sight, a));
         // Fields of your own that only some roles see.
         self.hide_custom(&mut d, role);

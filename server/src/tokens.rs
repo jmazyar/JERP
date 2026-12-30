@@ -137,6 +137,9 @@ async fn read(app: App, kind: &str, id: Option<Id>, q: &HashMap<String, String>,
         };
         // The role's kinds, and the user's own records through self-service;
         // the view below leaves out every record they may not see.
+        if let Err(e) = data.db.check_module_on(kind.module()) {
+            return answer(StatusCode::FORBIDDEN, e);
+        }
         if !data.db.user_sees(&user, kind) {
             return answer(StatusCode::FORBIDDEN, format!("The role {} cannot see this kind of record", user.role));
         }

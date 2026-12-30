@@ -520,12 +520,13 @@ pub fn Reports() -> impl IntoView {
                     }
                 };
                 let centers = st.db.with(|d| d.dimension_report(&f, &t, false));
-                let projects = st.db.with(|d| d.dimension_report(&f, &t, true));
+                // Projects is an add-on (see Add-ons).
+                let projects = st.db.with(|d| d.module_on(jerp_core::Module::Projects).then(|| d.dimension_report(&f, &t, true)));
                 view! {
                     <div class="statement">
                         <div class="statement-head"><h3>"Cost centers & projects"</h3><span class="muted">{format!("{} – {}", fmt::date(&f), fmt::date(&t))}</span></div>
                         {table("Cost centers", centers, EntityKind::CostCenter)}
-                        {table("Projects", projects, EntityKind::Project)}
+                        {projects.map(|p| table("Projects", p, EntityKind::Project))}
                         <p class="muted small">"Income and expense accounts posted with a cost center or project: invoice and bill lines, journal entries and payroll."</p>
                     </div>
                 }

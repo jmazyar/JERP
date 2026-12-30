@@ -27,7 +27,7 @@ Company name, address, tax number, currency, default VAT rate, payment terms, fl
 | **Recruiting** | Jobs, the careers page, candidates, interviews and offers. |
 | **Projects** | Projects, tasks, timesheets and invoicing project hours. |
 
-All are on by default. A switched-off add-on is gone for everybody, administrators included: its pages leave the menu, its records leave lists and search, nobody can change them, and its [daily jobs](#company-settings) rest. With **Recruiting** off, the careers page and its link on the sign-in page are gone too. The records are kept, and come back when the add-on is switched on again.
+All are on by default. A switched-off add-on is gone for everybody, administrators included: its pages leave the menu, its records leave lists, search, reports and the API, and nobody can change them. Its settings, daily jobs and [workflow rules](#workflow-rules) rest. With **Recruiting** off, the careers page and its link on the sign-in page are gone too. The records are kept, and come back when the add-on is switched on again.
 
 **Taxes**: the tax codes (code, rate, kind, VAT accounts, boxes of the VAT return, the note printed on invoices, active), the mappings that turn a code into another for customers and vendors abroad, and:
 

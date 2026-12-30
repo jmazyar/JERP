@@ -205,8 +205,10 @@ pub fn JobSettingsCard(settings: RwSignal<Settings>) -> impl IntoView {
                 DailyJob::PurgePersonalData => "Anonymizes contacts and leads untouched for the retention period of the sales settings (privacy).",
                 DailyJob::RecurringEntries => "Posts the recurring journal entries that are due, with the reversal of accruals, and releases deferred revenue month by month (Company settings → Finance).",
             };
+            // The jobs of a switched-off add-on rest (see Add-ons).
+            let shown = move || if s.with(|x| job.addon().is_none_or(|m| x.module_on(m))) { "" } else { "none" };
             view! {
-                <label class="setting-row">
+                <label class="setting-row" style:display=shown>
                     <span class="setting-text"><strong>{job.label()}</strong><span class="muted small">{hint}</span></span>
                     <span class="switch">
                         <input type="checkbox" aria-label=job.label() prop:checked=on

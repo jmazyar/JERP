@@ -1541,7 +1541,7 @@ fn changed_records(db: &Database, journal: &Journal, rules: &[WorkflowRule]) -> 
 /// entries that no longer fit in the kept log.
 pub(crate) fn after_command(db: &mut Database, ctx: &Ctx, journal: &mut Journal, date_run: Option<&str>, out: &mut Outcome) -> Vec<AuditEntry> {
     let mut dropped = Vec::new();
-    let rules: Vec<WorkflowRule> = db.settings.workflows.rules.iter().filter(|r| r.active && !r.trigger.is_date()).cloned().collect();
+    let rules: Vec<WorkflowRule> = db.settings.workflows.rules.iter().filter(|r| r.active && db.module_on(r.kind.module()) && !r.trigger.is_date()).cloned().collect();
     if !rules.is_empty() {
         let events = changed_records(db, journal, &rules);
         for rule in &rules {
@@ -1577,7 +1577,7 @@ pub(crate) fn after_command(db: &mut Database, ctx: &Ctx, journal: &mut Journal,
 /// The date rules on `date`: each acts on the records whose date is due,
 /// once per date. Returns what was done, as one sentence.
 fn run_dates(db: &mut Database, ctx: &Ctx, journal: &mut Journal, date: &str, dropped: &mut Vec<AuditEntry>) -> String {
-    let rules: Vec<WorkflowRule> = db.settings.workflows.rules.iter().filter(|r| r.active && r.trigger.is_date()).cloned().collect();
+    let rules: Vec<WorkflowRule> = db.settings.workflows.rules.iter().filter(|r| r.active && db.module_on(r.kind.module()) && r.trigger.is_date()).cloned().collect();
     let ids: HashSet<u32> = db.settings.workflows.rules.iter().map(|r| r.id).collect();
     // Marks of records whose window closed, or of rules that are gone.
     db.workflow_state.fired.retain(|m| ids.contains(&m.rule) && m.keep_till.as_str() >= date);
@@ -1757,6 +1757,9 @@ pub(crate) fn notices_for(db: &Database, user: &User, today: &str) -> Vec<Notice
 /// What `user` gets of the rules: administrators everything, others only
 /// their own notices (without the other people they went to).
 pub(crate) fn view(d: &mut Database, user: &User) {
+    // Nobody gets notices about records of a switched-off add-on (see `addons`).
+    let settings = &d.settings;
+    d.workflow_state.notices.retain(|n| n.record_kind.is_none_or(|k| settings.module_on(k.module())));
     if user.role == Role::Admin {
         return;
     }

@@ -47,7 +47,7 @@ impl Database {
     }
 
     /// Refuse what belongs to a switched-off add-on.
-    pub(crate) fn check_module_on(&self, m: Module) -> Result<(), String> {
+    pub fn check_module_on(&self, m: Module) -> Result<(), String> {
         if self.module_on(m) {
             return Ok(());
         }
@@ -120,6 +120,9 @@ mod tests {
         let e = run(&mut db, "admin", Command::Save { kind: EntityKind::Project, record }).unwrap_err();
         assert!(e.contains("Projects is switched off") && e.contains("Add-ons"), "{e}");
 
+        // Nor the bell, nor the daily e-mail.
+        assert!(db.notifications_for(&admin, "2026-12-30").iter().all(|n| n.record_kind.is_none_or(|k| db.module_on(k.module()))));
+
         // The data was kept: switched on again, everything is back.
         switch_off(&mut db, Vec::new()).unwrap();
         assert_eq!(db.view_for(Some(&admin)).projects.len(), projects);
@@ -134,6 +137,9 @@ mod tests {
         assert!(DailyJob::Mrp.command(&db, "2026-12-30").is_none());
         assert!(DailyJob::Maintenance.command(&db, "2026-12-30").is_none());
         assert!(DailyJob::ExpireQuotes.command(&db, "2026-12-30").is_some(), "the core keeps running");
+        // Nor does the server run them by itself.
+        let env = Envelope { user: "system".into(), now: "2026-12-30T03:00:00".into(), cmd: Command::RunMrp };
+        assert!(db.execute_system(env).unwrap_err().contains("Manufacturing is switched off"));
     }
 
     #[test]

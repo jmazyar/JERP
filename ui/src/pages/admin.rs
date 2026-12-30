@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use jerp_core::addons::{self, ADDONS};
-use jerp_core::{ApprovalLimit, Command, CreditRule, Database, DocSeq, EntityKind, ExpensePayout, ImportKind, Role, Settings};
+use jerp_core::{ApprovalLimit, Command, CreditRule, Database, DocSeq, EntityKind, ExpensePayout, ImportKind, Module, Role, Settings};
 use leptos::prelude::*;
 
 use crate::api;
@@ -53,6 +53,12 @@ pub fn SettingsPage() -> impl IntoView {
                 </span>
             </label>
         }
+    };
+
+    // Shown while the add-on is on in the form (see the Add-ons card).
+    let shown = move |m: Module| move || if s.with(|x| x.module_on(m)) { "" } else { "none" };
+    let addon_toggle = move |m: Module, label: &'static str, hint: &'static str, get: fn(&Settings) -> bool, put: fn(&mut Settings, bool)| {
+        view! { <div style:display=shown(m)>{toggle(label, hint, get, put)}</div> }
     };
 
     let save = move |_| {
@@ -202,7 +208,7 @@ pub fn SettingsPage() -> impl IntoView {
                     }
                 })}
             </div>
-            <div class="card">
+            <div class="card" style:display=shown(Module::Recruiting)>
                 <div class="card-head"><h3>"Recruiting & careers page"</h3></div>
                 <div class="form-grid">
                     <label class="field wide">
@@ -220,25 +226,25 @@ pub fn SettingsPage() -> impl IntoView {
             </div>
             <div class="card">
                 <div class="card-head"><h3>"Approval rules"</h3></div>
-                {toggle("Offers need approval", "A manager or HR approves an offer before it is sent and before the candidate is hired.",
+                {addon_toggle(Module::Recruiting, "Offers need approval", "A manager or HR approves an offer before it is sent and before the candidate is hired.",
                     |x| x.require_offer_approval, |x, v| x.require_offer_approval = v)}
-                {toggle("Candidates must accept before they are hired", "Without this, an approved offer is enough.",
+                {addon_toggle(Module::Recruiting, "Candidates must accept before they are hired", "Without this, an approved offer is enough.",
                     |x| x.require_candidate_acceptance, |x, v| x.require_candidate_acceptance = v)}
-                {toggle("Changed offers need approval again", "Changing an approved offer ends its approval.",
+                {addon_toggle(Module::Recruiting, "Changed offers need approval again", "Changing an approved offer ends its approval.",
                     |x| x.require_reapproval_on_change, |x, v| x.require_reapproval_on_change = v)}
                 {toggle("People may approve their own requests", "Time off, expenses, purchase requests, hours and offers. Needed when only one person can approve; the audit log points it out.",
                     |x| x.allow_self_approval, |x, v| x.allow_self_approval = v)}
                 {toggle("Managers approve anyone's time off", "Off: a manager approves or rejects only the time off of the people who report to them, directly or through others. HR and administrators decide all.",
                     |x| x.managers_approve_any_leave, |x, v| x.managers_approve_any_leave = v)}
-                {toggle("Hours need approval", "Only hours approved by the project manager are invoiced.",
+                {addon_toggle(Module::Projects, "Hours need approval", "Only hours approved by the project manager are invoiced.",
                     |x| x.require_time_approval, |x, v| x.require_time_approval = v)}
                 {toggle("Salaries are paid by a second person", "Whoever runs the payroll of a month cannot pay it too.",
                     |x| x.payroll_needs_second_person, |x, v| x.payroll_needs_second_person = v)}
                 {toggle("Refunds are paid by a second person", "Whoever issues a credit note cannot refund it too.",
                     |x| x.refund_needs_second_person, |x, v| x.refund_needs_second_person = v)}
-                {toggle("Project managers create draft invoices", "For the projects they manage. Finance checks and posts them.",
+                {addon_toggle(Module::Projects, "Project managers create draft invoices", "For the projects they manage. Finance checks and posts them.",
                     |x| x.project_managers_can_invoice, |x, v| x.project_managers_can_invoice = v)}
-                {toggle("Everyone on projects creates draft invoices", "Every role with access to projects, not only finance and the project manager.",
+                {addon_toggle(Module::Projects, "Everyone on projects creates draft invoices", "Every role with access to projects, not only finance and the project manager.",
                     |x| x.employees_can_invoice_projects, |x, v| x.employees_can_invoice_projects = v)}
             </div>
             <ApprovalLimits settings=s/>

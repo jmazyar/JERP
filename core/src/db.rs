@@ -1395,6 +1395,15 @@ Probation period: 6 months. Vacation: 30 days per year."
         self.audit_scrubs.clear();
         self.audit_unscrubbed.clear();
         self.rule_mail.clear();
+        // Nobody uses a switched-off add-on, nor the server by itself (see `addons`).
+        let module = match &env.cmd {
+            // Applying on the careers page, and interview feedback.
+            Command::Apply { .. } | Command::RecordFeedback { .. } => Some(Module::Recruiting),
+            cmd => cmd.module(),
+        };
+        if let Some(m) = module {
+            self.check_module_on(m)?;
+        }
         if check {
             self.authorize(&ctx, &env.cmd)?;
         }
@@ -1509,15 +1518,6 @@ Probation period: 6 months. Vacation: 30 days per year."
     }
 
     fn authorize(&self, ctx: &Ctx, cmd: &Command) -> Result<(), String> {
-        // Nobody uses a switched-off add-on (see `addons`).
-        let module = match cmd {
-            // Applying on the careers page, and interview feedback.
-            Command::Apply { .. } | Command::RecordFeedback { .. } => Some(Module::Recruiting),
-            _ => cmd.module(),
-        };
-        if let Some(m) = module {
-            self.check_module_on(m)?;
-        }
         if matches!(cmd, Command::Apply { .. }) {
             return Ok(()); // public careers page
         }
